@@ -83,6 +83,10 @@ class LibraryCache(
 
     private val chapterStates = mutableMapOf<Int, MutableStateFlow<Cached<List<ChapterSummary>>>>()
 
+    // The fiction as each chapter-list response described it. Every response carries it, with the
+    // chapter counts as they are now; the screen otherwise only has the row it was opened from (#562).
+    private val chapterFictions = mutableMapOf<Int, MutableStateFlow<FictionSummary?>>()
+
     // Server-issued cursors only. A device clock can be wrong, and advancing a cursor before every
     // sparse pull succeeds would skip whatever the failed pull was meant to carry (#110).
     private var libraryCursor: String? = null
@@ -108,6 +112,18 @@ class LibraryCache(
 
     private fun chapterState(fictionId: Int) =
         chapterStates.getOrPut(fictionId) { MutableStateFlow(Cached()) }
+
+    /**
+     * The fiction as of its last chapter pull: title, cover, and the ready / failed counts that move
+     * while chapters convert. Null until a pull has answered. A fiction screen reads its counts from
+     * here so "12 / 40 ready" and RETRY 3 FAILED follow the conversions instead of staying as they
+     * were the moment it was opened (#562).
+     */
+    fun chapterFiction(fictionId: Int): StateFlow<FictionSummary?> =
+        chapterFictionState(fictionId).asStateFlow()
+
+    private fun chapterFictionState(fictionId: Int) =
+        chapterFictions.getOrPut(fictionId) { MutableStateFlow(null) }
 
     private suspend fun writeSnapshot(library: LibraryResponse) {
         val store = snapshots ?: return
@@ -207,6 +223,7 @@ class LibraryCache(
                 )
                 val latest = state.value.value ?: chapters
                 state.value = Cached(value = mergeChapterDelta(latest, update))
+                chapterFictionState(fictionId).value = update.fiction
                 update.serverTime?.let { chapterCursors[fictionId] = it }
             }
         }
@@ -334,6 +351,9 @@ class LibraryCache(
                 response.copy(fictions = response.fictions.replacing(fiction))
             },
         )
+        // The fiction screen reads its header from here, so an edit must land here too or the old
+        // title would show until the next pull.
+        chapterFictions[fiction.id]?.let { it.value = fiction }
     }
 
     /** Untouched rows come back by identity, so Compose skips redrawing them. */
@@ -357,11 +377,20 @@ class LibraryCache(
         refreshChapters(fictionId)
     }
 
-    fun refreshChapters(fictionId: Int) {
-        chapterJobs[fictionId]?.cancel()
+    /**
+     * Pull this fiction's chapters again.
+     *
+     * [quiet] is for refreshes nobody asked for — opening a screen that already has the list, the
+     * app coming back to the front, the timer while chapters convert (#562). It does not draw the
+     * progress bar, and a failure leaves the list exactly as it was rather than putting an error
+     * over it: being offline is not news every thirty seconds.
+     */
+    fun refreshChapters(fictionId: Int, quiet: Boolean = false) {
         val state = chapterState(fictionId)
+        if (quiet && chapterJobs[fictionId]?.isActive == true) return
+        chapterJobs[fictionId]?.cancel()
         chapterJobs[fictionId] = scope.launch {
-            state.value = state.value.copy(isRefreshing = true, error = null, errorDetails = null)
+            if (!quiet) state.value = state.value.copy(isRefreshing = true, error = null, errorDetails = null)
             val next = runCatching {
                 chapterMutex(fictionId).withLock {
                     val current = state.value.value
@@ -388,10 +417,12 @@ class LibraryCache(
                     // runCatching swallows cancellation from clear(); don't write a signed-out list (#444).
                     ensureActive()
                     runCatching { writeChapters(fictionId, response) }
+                    chapterFictionState(fictionId).value = response.fiction
                     Cached(value = response.chapters)
                 },
                 onFailure = { failure ->
                     val current = state.value
+                    if (quiet && current.hasContent) return@fold current
                     if (current.hasContent) return@fold current.failedWith(failure, "Could not load chapters")
                     // Nothing in memory, as on a cold start offline: the saved list, with the reason
                     // it is not fresh shown above it (#486).
@@ -421,13 +452,49 @@ class LibraryCache(
         val ids = chapterIds.toSet()
         state.value = state.value.copy(
             value = current.map { chapter ->
-                if (chapter.resolvedChapterId !in ids) {
-                    chapter
-                } else {
-                    chapter.copy(playback = (chapter.playback ?: PlaybackInfo()).copy(isPlayed = played))
+                when {
+                    chapter.resolvedChapterId !in ids -> chapter
+                    played -> chapter.copy(playback = (chapter.playback ?: PlaybackInfo()).copy(isPlayed = true))
+                    // What the server does to an unplayed chapter: back to the start, never heard.
+                    // Keeping the old position here made Play resume mid-chapter, kept "12m left" on
+                    // the row and kept the book counting as started (#562).
+                    else -> chapter.withRecordedPlayback(positionSeconds = 0.0, played = false, lastListenedAt = null)
                 }
             },
         )
+    }
+
+    /**
+     * Fold in a position the player has just recorded for [chapterId] (#562).
+     *
+     * The service records one every fifteen seconds while playing and on every pause. Nothing
+     * carried it into a loaded chapter list, which kept the positions it was fetched with for as long
+     * as the process lived: the header's time remaining stood still through hours of listening, and
+     * RESUME or a row's Play started from a position already listened past — whose next save then
+     * overwrote the real one on the server. The row is rewritten the way the server will store it,
+     * so it reads the same before and after the next pull. A list not loaded is left alone.
+     */
+    fun applyProgress(
+        fictionId: Int,
+        chapterId: Int,
+        positionSeconds: Double,
+        played: Boolean,
+        listenedAt: String?,
+    ) {
+        scope.launch {
+            val state = chapterStates[fictionId] ?: return@launch
+            val current = state.value.value ?: return@launch
+            if (current.none { it.resolvedChapterId == chapterId }) return@launch
+            state.value = state.value.copy(
+                value = current.map { chapter ->
+                    if (chapter.resolvedChapterId != chapterId) {
+                        chapter
+                    } else {
+                        chapter.withRecordedPlayback(positionSeconds, played, listenedAt)
+                    }
+                },
+            )
+        }
     }
 
     /** Drop everything on sign-out, so the next account does not see the previous one's library. */
@@ -443,6 +510,44 @@ class LibraryCache(
         _library.value = Cached()
         chapterStates.values.forEach { it.value = Cached() }
         chapterStates.clear()
+        chapterFictions.values.forEach { it.value = null }
+        chapterFictions.clear()
         synchronized(chapterMutexes) { chapterMutexes.clear() }
+    }
+}
+
+/**
+ * This chapter with its playback replaced by [positionSeconds] / [played] — the row the server
+ * returns for that state, down to `remaining_seconds` and `remaining_label` (`mobile.py`: duration
+ * minus position, never negative, zero when the duration is unknown).
+ */
+internal fun ChapterSummary.withRecordedPlayback(
+    positionSeconds: Double,
+    played: Boolean,
+    lastListenedAt: String?,
+): ChapterSummary {
+    val duration = audioDuration?.takeIf { it > 0.0 }
+    val remaining = if (duration == null) 0.0 else (duration - positionSeconds).coerceAtLeast(0.0)
+    return copy(
+        playback = (playback ?: PlaybackInfo()).copy(
+            positionSeconds = positionSeconds,
+            isPlayed = played,
+            lastListenedAt = lastListenedAt,
+            remainingSeconds = remaining,
+            remainingLabel = serverClockLabel(remaining),
+        ),
+    )
+}
+
+/** `_format_seconds` in the server's `fictions.py`: "4:07", or "1:02:03" from an hour up. */
+internal fun serverClockLabel(seconds: Double): String {
+    val total = seconds.toLong().coerceAtLeast(0)
+    val hours = total / 3600
+    val minutes = (total % 3600) / 60
+    val rest = total % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, rest)
+    } else {
+        "%d:%02d".format(minutes, rest)
     }
 }

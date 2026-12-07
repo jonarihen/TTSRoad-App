@@ -19,6 +19,19 @@ Notable changes to the TTSRoad Android client.
   carried you to wherever that book belonged. HOME's book rail had the same jump. Both now keep
   your settings in memory between visits, and on a cold start wait for them before drawing the
   list. (#560)
+- A book's screen now keeps up while it's open. Before, nothing on it moved until you left, pulled
+  to refresh on HOME or BROWSE, and came back: the time remaining stayed at "10h" through ten
+  chapters of listening, and new or newly converted chapters did not change the counts. (#562)
+  - Every position the player saves updates the chapter list right away, offline too. Each row's
+    time left, the header's played count and time remaining, and RESUME all follow it. RESUME no
+    longer starts from a position you have already listened past.
+  - The header's numbers come from the book's own chapters rather than the shelf's figures.
+  - The ready and failed counts, and RETRY N FAILED, follow each chapter refresh.
+  - The screen refreshes quietly when you open it and when you return to the app. It also
+    refreshes every 30 seconds while any chapter is still converting.
+  - Pull-to-refresh on a book also updates HOME and BROWSE.
+  - Marking a chapter unplayed puts it back to the start, as the server does, instead of keeping
+    the old position and its time left.
 
 ## 0.22.0 — 2026-11-24
 

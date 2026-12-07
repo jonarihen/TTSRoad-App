@@ -184,6 +184,7 @@ import dk.perspektiva.ttsroad.core.userMessage
 import dk.perspektiva.ttsroad.data.AudiobookExportRow
 import dk.perspektiva.ttsroad.data.AudiobookExportsResponse
 import dk.perspektiva.ttsroad.data.ChapterFilter
+import dk.perspektiva.ttsroad.data.ChapterStatus
 import dk.perspektiva.ttsroad.data.Bookmark
 import dk.perspektiva.ttsroad.data.CapabilityCatalog
 import dk.perspektiva.ttsroad.data.ChapterSummary
@@ -359,7 +360,6 @@ import dk.perspektiva.ttsroad.player.estimateLastHeard
 import dk.perspektiva.ttsroad.player.listeningSpanAtSpeed
 import dk.perspektiva.ttsroad.player.remainingMs
 import dk.perspektiva.ttsroad.player.remainingMsAtSpeed
-import dk.perspektiva.ttsroad.player.toFictionListeningSummary
 import dk.perspektiva.ttsroad.player.BookmarkMarker
 import dk.perspektiva.ttsroad.player.bookmarkMarkers
 import dk.perspektiva.ttsroad.player.markerAt
@@ -1731,20 +1731,46 @@ private fun FictionScreen(
             ?: libraryState.value?.followingIds?.contains(fiction.id)
             ?: fiction.following
     }
-    // Unlike the chapter endpoint, the library request carries the server's one-query progress
-    // aggregate. Prefer the freshest loaded row, then the navigation snapshot, and only compute
-    // from chapters when talking to an older server that sent no aggregate at all (#163).
-    val libraryProgress = remember(libraryState, browseState, fiction.id, fiction.progress) {
-        browseState.value?.fictions?.firstOrNull { it.id == fiction.id }?.progress
-            ?: libraryState.value?.fictions?.firstOrNull { it.id == fiction.id }?.progress
-            ?: fiction.progress
+    // The fiction as of the last chapter pull (#562). `fiction` is the row this screen was opened
+    // from, and its counts — "12 / 40 ready", RETRY 3 FAILED — stood still while chapters converted
+    // underneath it. Shelf membership and the library's own aggregate are not in a chapter
+    // response, so those stay as navigation handed them over.
+    val pulledFiction by remember(fiction.id) { cache.chapterFiction(fiction.id) }
+        .collectAsStateWithLifecycle()
+    val shownFiction = remember(fiction, pulledFiction) {
+        pulledFiction?.copy(following = fiction.following, progress = fiction.progress) ?: fiction
     }
     var didAutoScroll by remember(fiction.id) { mutableStateOf(false) }
     // Held here so an in-place row update cannot scroll a 500-row list back to the top.
     val listState = rememberLazyListState()
     val playerState by playbackController.state.collectAsStateWithLifecycle()
 
-    LaunchedEffect(fiction.id) { cache.ensureChapters(fiction.id) }
+    // Pulled once per process, the list never heard of anything after that: a new chapter, a
+    // conversion finishing, a position reached on another device (#562). So it is pulled again —
+    // quietly, keeping what is on screen — whenever this screen is shown or the app comes back to
+    // the front, and every half minute while any chapter is still being converted. With delta sync
+    // each of those asks only for what moved. Positions this phone records need none of it: the
+    // player hands them to the cache as it saves them (`LibraryCache.applyProgress`).
+    var inForeground by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        inForeground = true
+        onPauseOrDispose { inForeground = false }
+    }
+    val converting = chapterState.value.orEmpty().any {
+        it.status == ChapterStatus.Pending || it.status == ChapterStatus.Processing
+    }
+    LaunchedEffect(fiction.id, inForeground, converting) {
+        if (!inForeground) return@LaunchedEffect
+        if (cache.chapters(fiction.id).value.hasContent) {
+            cache.refreshChapters(fiction.id, quiet = true)
+        } else {
+            cache.ensureChapters(fiction.id)
+        }
+        while (converting) {
+            delay(ConvertingChaptersRefreshMs)
+            cache.refreshChapters(fiction.id, quiet = true)
+        }
+    }
 
     // The marks in *this* book (#121). `bookmarks()` has taken a fiction id since bookmarks
     // shipped and had never been passed one, so the only view of a mark was a flat account-wide
@@ -1949,7 +1975,13 @@ private fun FictionScreen(
                 isRefreshing = chapterState.isRefreshing,
                 error = chapterState.error,
                 errorDetails = chapterState.errorDetails,
-                onRefresh = { cache.refreshChapters(fiction.id) },
+                onRefresh = {
+                    cache.refreshChapters(fiction.id)
+                    // HOME's and BROWSE's cards carry this book's progress too; leaving them for a
+                    // separate pull there is what sent people out of the book to refresh (#562).
+                    cache.refreshLibrary()
+                    if (cache.browseAll.value.hasContent) cache.refreshBrowseAll()
+                },
             ) {
                 LazyColumn(
                     state = listState,
@@ -1958,7 +1990,7 @@ private fun FictionScreen(
                 ) {
                     item {
                         FictionDetailHeader(
-                            fiction = fiction,
+                            fiction = shownFiction,
                             chapters = chapters,
                             onPlay = { chapter ->
                                 scope.launch {
@@ -2002,17 +2034,19 @@ private fun FictionScreen(
                             downloadSummary = remember(chapters, downloadState) {
                                 fictionDownloadSummary(chapters, downloadState)
                             },
-                            listeningSummary = remember(chapters, libraryProgress) {
-                                libraryProgress?.toFictionListeningSummary()
-                                    ?: fictionListeningSummary(chapters)
-                            },
+                            // From the chapters on this screen rather than the library's
+                            // aggregate (#562). The aggregate exists so the shelf need not fetch
+                            // every book's chapters (#163); here they are loaded already, and the
+                            // player keeps their positions current, so the time remaining moves
+                            // as you listen instead of when HOME or BROWSE is next refreshed.
+                            listeningSummary = remember(chapters) { fictionListeningSummary(chapters) },
                             playbackSpeed = playerState.speed,
                             isMaintaining = isMaintaining,
                             // Admin-only, because the server's route is. The count above it is not
                             // gated — a non-admin still sees that something failed, they just
                             // cannot be the one to requeue it.
                             onRetryFailed = if (
-                                capabilities.fictionMaintenance && isAdmin && fiction.errorChapters > 0
+                                capabilities.fictionMaintenance && isAdmin && shownFiction.errorChapters > 0
                             ) {
                                 {
                                     maintain(
@@ -2346,7 +2380,7 @@ private fun FictionScreen(
                         null
                     },
                     onRetryFailed = if (
-                        capabilities.fictionMaintenance && isAdmin && fiction.errorChapters > 0
+                        capabilities.fictionMaintenance && isAdmin && shownFiction.errorChapters > 0
                     ) {
                         {
                             showMaintenance = false
@@ -7543,6 +7577,13 @@ internal fun ChapterRow(
 }
 
 /** What the chapter row's long press and its ⋮ button both open. */
+/**
+ * How often a fiction screen pulls its chapters while any of them is still being converted (#562).
+ * A conversion takes a minute or more, so half a minute shows each one finishing without asking
+ * the server for much: with delta sync a pull is only the rows that moved.
+ */
+private const val ConvertingChaptersRefreshMs = 30_000L
+
 private const val ChapterActionsLabel = "Chapter actions"
 
 /** The narrowest screen on which the chapter row's ⋮ still leaves the title readable. */
