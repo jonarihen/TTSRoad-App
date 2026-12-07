@@ -12,6 +12,13 @@ Notable changes to the TTSRoad Android client.
   resumes the chapter you left part-way through most recently, or else the one after the furthest
   you have heard, as the car's "Resume" row does. Batch downloads start from the same chapter.
   (#558)
+- Going back to BROWSE from a book returns you to the books you were looking at. Before, it
+  often landed somewhere in the middle or near the bottom of a long list. On every return, the
+  grid was briefly laid out in the default title order before your stored sort, tab and filters
+  loaded, so the saved scroll position landed on the wrong book. The list then re-sorted and
+  carried you to wherever that book belonged. HOME's book rail had the same jump. Both now keep
+  your settings in memory between visits, and on a cold start wait for them before drawing the
+  list. (#560)
 
 ## 0.22.0 — 2026-11-24
 
