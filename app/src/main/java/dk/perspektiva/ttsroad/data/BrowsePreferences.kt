@@ -9,16 +9,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 
 /**
  * How the browse grid was last left: its order, its tag filter and which scope tab was open.
@@ -97,27 +91,6 @@ class BrowsePreferences(private val context: Context) {
                 sources = stored[Keys.Sources].orEmpty().toSet(),
             )
         }
-
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    /**
-     * [settings] as last read, kept for the life of the process: null only until the store has been
-     * read once, and from then on the answer is there on the first frame (#560).
-     *
-     * That first frame is the whole point. BROWSE and HOME lay their lists out in this order, and
-     * Compose restores a saved scroll index onto whatever list that frame holds. Collected straight
-     * off [settings] with a null initial value, every return from a book laid the list out once in
-     * the *default* order, put the restored index into it, and then — the real order arriving a
-     * moment later — kept that wrong book in view as the list re-sorted under it. With a non-default
-     * sort, scope or filter that is a random place in the list, every time.
-     *
-     * Stopped a few seconds after the last screen lets go, as any stateIn; the value is kept.
-     */
-    val loaded: StateFlow<BrowseSettings?> = settings.stateIn(
-        scope = scope,
-        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000),
-        initialValue = null,
-    )
 
     suspend fun current(): BrowseSettings = settings.first()
 
