@@ -48,14 +48,14 @@ class LibraryCacheLiveProgressTest {
         .setHeader("Content-Type", "application/json")
         .setBody(body)
 
-    private fun cache(): LibraryCache = runBlocking {
+    private fun cache(unsent: () -> List<UnsentPosition> = { emptyList() }): LibraryCache = runBlocking {
         val repository = TtsRoadRepository(
             FakeSessionStore(SessionState(serverUrl = server.url("/").toString(), token = "token")),
         )
         server.enqueue(json("""{"api_version":1,"capabilities":{"delta_sync":true},"limits":{}}"""))
         repository.refreshCurrentCapabilities()
         server.takeRequest()
-        LibraryCache(repository)
+        LibraryCache(repository, unsentPositions = { unsent() })
     }
 
     private fun chapterJson(id: Int, position: Double = 0.0, played: Boolean = false) =
@@ -126,6 +126,46 @@ class LibraryCacheLiveProgressTest {
         val summary = fictionListeningSummary(cache.loaded())
         assertEquals(1, summary.played)
         assertEquals(600.0, summary.remainingSeconds, 0.0)
+    }
+
+    @Test
+    fun `a pull that lands before the backlog is sent keeps the newer local position`() {
+        // #562 review: listened offline to 450 s, back online, the screen's automatic pull answers
+        // before the flush has sent it — the server still says 0. The list must not go back to 0.
+        var unsent = emptyList<UnsentPosition>()
+        val cache = cache { unsent }
+        enqueueChapters(chapterJson(1))
+        cache.refreshChapters(7)
+        cache.loaded()
+
+        cache.applyProgress(7, 1, positionSeconds = 450.0, played = false, listenedAt = "2026-12-07T10:00:00Z")
+        cache.rowWhen(1) { it.resolvedPositionSeconds == 450.0 }
+        unsent = listOf(UnsentPosition(1, 450.0, played = false, recordedAt = "2026-12-07T10:00:00Z"))
+        enqueueChapters(chapterJson(1, position = 0.0), serverTime = "t2", delta = true)
+        cache.refreshChapters(7)
+
+        val row = cache.loaded().single()
+        assertEquals(450.0, row.resolvedPositionSeconds, 0.0)
+        assertEquals(450.0, resumeChapterIn(listOf(row))!!.startPositionSeconds, 0.0)
+
+        // Once the server holds it the backlog is empty, and the server's answer is the truth again.
+        unsent = emptyList()
+        enqueueChapters(chapterJson(1, position = 455.0), serverTime = "t3", delta = true)
+        cache.refreshChapters(7)
+        assertEquals(455.0, cache.rowWhen(1) { it.resolvedPositionSeconds == 455.0 }.resolvedPositionSeconds, 0.0)
+    }
+
+    @Test
+    fun `the newest unsent position for a chapter is the one laid over the pull`() {
+        val rows = listOf(ChapterSummary(id = 1, fictionId = 7, audioDuration = 600.0))
+        val overlaid = rows.withUnsent(
+            listOf(
+                UnsentPosition(1, 100.0, played = false, recordedAt = "a"),
+                UnsentPosition(1, 200.0, played = false, recordedAt = "b"),
+            ),
+        )
+        assertEquals(200.0, overlaid.single().resolvedPositionSeconds, 0.0)
+        assertEquals("b", overlaid.single().playback?.lastListenedAt)
     }
 
     @Test

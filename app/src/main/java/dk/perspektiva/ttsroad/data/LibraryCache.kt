@@ -62,6 +62,12 @@ class LibraryCache(
     private val accountKey: suspend () -> String? = { null },
     /** Keys a snapshot of this same account may still carry (see `historyAccountKeys`). */
     private val formerAccountKeys: suspend () -> Collection<String> = { emptyList() },
+    /**
+     * Positions this phone has recorded for a fiction and not yet got the server to hold (#562
+     * review). Laid over every chapter pull: the server's answer is older than these by definition,
+     * and a pull landing before the backlog flushes must not take the list back to it.
+     */
+    private val unsentPositions: suspend (fictionId: Int) -> List<UnsentPosition> = { emptyList() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -222,7 +228,7 @@ class LibraryCache(
                     updatedSince = chapterCursors[fictionId],
                 )
                 val latest = state.value.value ?: chapters
-                state.value = Cached(value = mergeChapterDelta(latest, update))
+                state.value = Cached(value = mergeChapterDelta(latest, update).withUnsent(unsentPositions(fictionId)))
                 chapterFictionState(fictionId).value = update.fiction
                 update.serverTime?.let { chapterCursors[fictionId] = it }
             }
@@ -407,7 +413,7 @@ class LibraryCache(
                         response.chapters
                     } else {
                         mergeChapterDelta(latest, response)
-                    }
+                    }.withUnsent(unsentPositions(fictionId))
                     response.serverTime?.let { chapterCursors[fictionId] = it }
                     // The merged list, not the delta, is what a later offline open should see.
                     response.copy(chapters = chapters, total = chapters.size, delta = false)
@@ -417,6 +423,10 @@ class LibraryCache(
                     // runCatching swallows cancellation from clear(); don't write a signed-out list (#444).
                     ensureActive()
                     runCatching { writeChapters(fictionId, response) }
+                    // Again: that runCatching swallows a cancellation from clear() too, and a sign-out
+                    // landing during the write must not leave this account's fiction for the next
+                    // one to read (#562 review).
+                    ensureActive()
                     chapterFictionState(fictionId).value = response.fiction
                     Cached(value = response.chapters)
                 },
@@ -513,6 +523,27 @@ class LibraryCache(
         chapterFictions.values.forEach { it.value = null }
         chapterFictions.clear()
         synchronized(chapterMutexes) { chapterMutexes.clear() }
+    }
+}
+
+/** A position recorded on this phone and not yet acknowledged by the server. */
+data class UnsentPosition(
+    val chapterId: Int,
+    val positionSeconds: Double,
+    val played: Boolean,
+    /** When it was heard, as sent with it (`client_updated_at`). */
+    val recordedAt: String?,
+)
+
+/** These rows with every unsent position laid over them — the newest one per chapter wins. */
+internal fun List<ChapterSummary>.withUnsent(positions: List<UnsentPosition>): List<ChapterSummary> {
+    if (positions.isEmpty()) return this
+    // Oldest first from the store, so the last per chapter is the newest.
+    val byChapter = positions.associateBy { it.chapterId }
+    return map { chapter ->
+        byChapter[chapter.resolvedChapterId]
+            ?.let { chapter.withRecordedPlayback(it.positionSeconds, it.played, it.recordedAt) }
+            ?: chapter
     }
 }
 
