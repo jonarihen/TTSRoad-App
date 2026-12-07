@@ -9,6 +9,7 @@ import dk.perspektiva.ttsroad.data.ChapterListPreferences
 import dk.perspektiva.ttsroad.data.DownloadPreferences
 import dk.perspektiva.ttsroad.data.FictionSpeedPreferences
 import dk.perspektiva.ttsroad.data.LibraryCache
+import dk.perspektiva.ttsroad.data.UnsentPosition
 import dk.perspektiva.ttsroad.data.ChapterListStore
 import dk.perspektiva.ttsroad.data.LibrarySnapshotStore
 import dk.perspektiva.ttsroad.data.LocalReaderPreferences
@@ -38,6 +39,7 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 object ServiceLocator {
@@ -286,6 +288,15 @@ object ServiceLocator {
                 chapterLists = ChapterListStore(context.applicationContext),
                 accountKey = { historyAccountKey(tokenStore(context).current()) },
                 formerAccountKeys = { historyAccountKeys(tokenStore(context).current()) },
+                // This account's own backlog only: another account's chapter ids mean nothing here.
+                unsentPositions = { fictionId ->
+                    val session = tokenStore(context).current()
+                    withContext(Dispatchers.IO) {
+                        pendingProgress(context).pendingFor(session)
+                            .filter { it.fictionId == fictionId }
+                            .map { UnsentPosition(it.chapterId, it.positionSeconds, it.isPlayed, it.clientUpdatedAt) }
+                    }
+                },
             ).also { libraryCache = it }
         }
 

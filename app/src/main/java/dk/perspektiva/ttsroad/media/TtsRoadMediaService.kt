@@ -105,6 +105,7 @@ import dk.perspektiva.ttsroad.player.shouldWriteBreadcrumb
 import dk.perspektiva.ttsroad.player.classifyPlaybackError
 import dk.perspektiva.ttsroad.player.retryDelayMs
 import dk.perspektiva.ttsroad.player.skipTargetMs
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1210,7 +1211,7 @@ class TtsRoadMediaService : MediaLibraryService() {
         // carried an unstamped position the server could not order against one reached in the
         // browser meanwhile, and so overwrote it. The queue is what makes the position survive
         // being offline, and the stamp is what lets the server decide who is actually newer.
-        return withContext(Dispatchers.IO) {
+        val recorded = withContext(Dispatchers.IO) {
             // The owner is the session the check passed against, so the entry can only ever be
             // sent as that account (see PendingProgress.ownedBy).
             val owner = tokenStore.current()
@@ -1225,6 +1226,18 @@ class TtsRoadMediaService : MediaLibraryService() {
             )
             true
         }
+        if (recorded) {
+            // The chapter list a screen has open follows the player as it saves, offline too, rather
+            // than keeping the positions it was fetched with until the next pull (#562).
+            ServiceLocator.libraryCache(applicationContext).applyProgress(
+                fictionId = fictionId,
+                chapterId = chapterId,
+                positionSeconds = position / 1000.0,
+                played = isPlayed,
+                listenedAt = Instant.ofEpochMilli(observedAt).toString(),
+            )
+        }
+        return recorded
     }
 
     /**
