@@ -1450,7 +1450,8 @@ internal fun LibraryScreen(
     // Null is the DataStore-loading placeholder. It must stay distinguishable from the genuine
     // default (`Title`): after process restoration, briefly treating it as a real change would
     // reset a saved rail position before the persisted order arrives.
-    val loadedSettings by browsePrefs.settings.collectAsStateWithLifecycle(initialValue = null)
+    // `loaded` holds the stored order already when HOME comes back from a book (#560).
+    val loadedSettings by browsePrefs.loaded.collectAsStateWithLifecycle()
     val settings = loadedSettings ?: BrowseSettings()
     var sortSheetOpen by rememberSaveable { mutableStateOf(false) }
     // Hoisted out of the rail so the reorder effect below can reach it. The applied sort is saved
@@ -1471,6 +1472,10 @@ internal fun LibraryScreen(
             details = state.errorDetails,
             onRetry = cache::refreshLibrary,
         )
+
+        // As on BROWSE: the book rail is never laid out in the default order while the stored one
+        // is still being read, or its restored position lands on the wrong book (#560).
+        loadedSettings == null -> LoadingPane(padding)
 
         else -> {
             val fictionForChapter: (ChapterSummary) -> FictionSummary? = { chapter ->
@@ -7727,8 +7732,9 @@ internal fun FictionsScreen(
     // always done with the same three (localStorage, `ttsroadInitLibraryControls`). See
     // BrowsePreferences for why rememberSaveable was not enough.
     val browsePrefs = remember { ServiceLocator.browsePreferences(context) }
-    val loadedSettings by browsePrefs.settings
-        .collectAsStateWithLifecycle(initialValue = null)
+    // `loaded`, not `settings`: it already holds the stored order when this screen comes back from
+    // a book, so the grid is never laid out in the default order first (#560).
+    val loadedSettings by browsePrefs.loaded.collectAsStateWithLifecycle()
     val settings = loadedSettings ?: BrowseSettings()
     var sortSheetOpen by rememberSaveable { mutableStateOf(false) }
     var tagSheetOpen by rememberSaveable { mutableStateOf(false) }
@@ -7766,6 +7772,11 @@ internal fun FictionsScreen(
             details = state.errorDetails,
             onRetry = refresh,
         )
+
+        // Only on a cold start, for the moment the store takes to read. Drawing the grid in the
+        // default order meanwhile is exactly what threw a restored scroll position to a random
+        // book: the saved index lands in the wrong list, then the real order moves that book (#560).
+        loadedSettings == null -> LoadingPane(padding)
 
         else -> {
             val tagChoices = remember(fictions) { fictions.availableTags() }
