@@ -2,7 +2,7 @@
 
 Notable changes to the TTSRoad Android client.
 
-## Unreleased
+## 0.22.1 — 2026-12-07
 
 ### Fixed
 
