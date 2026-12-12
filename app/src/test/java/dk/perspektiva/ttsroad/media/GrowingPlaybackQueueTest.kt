@@ -49,6 +49,11 @@ class GrowingPlaybackQueueTest {
             index = 0
             publish()
         }
+        /** What Media3 does with a replaced item whose URI is the same: the entry stays, its item changes. */
+        fun edit(at: Int, item: MediaItem) {
+            entries = entries.toMutableList().apply { set(at, get(at).buildUpon().setMediaItem(item).build()) }
+            publish()
+        }
         override fun getState(): State = State.Builder()
             .setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
             .setPlaylist(entries).setCurrentMediaItemIndex(index)
@@ -743,6 +748,56 @@ class GrowingPlaybackQueueTest {
         flushed.complete(Unit)
         ended.join()
         assertEquals(0, advances)
+    }
+
+    // #568. A cover, title or author edited mid-playback is written into the queue's items where
+    // they stand. That makes the ended item a different MediaItem and the same entry, and the end
+    // of a book must not mistake the one for the other: the first would leave the book finished and
+    // nothing playing, the second would take the next book off Up Next and never play it.
+    private fun renamed(item: MediaItem) = item.buildUpon()
+        .setMediaMetadata(item.mediaMetadata.buildUpon().setAlbumTitle("Renamed").build())
+        .build()
+
+    @Test fun `a book edited during the final progress flush still advances`() = runTest {
+        val player = QueuePlayer(listOf(item(1)))
+        player.state = Player.STATE_ENDED
+        val flushed = CompletableDeferred<Unit>()
+        var advances = 0
+        val queue = GrowingPlaybackQueue(player, this, { 1 }, { listOf(item(1)) },
+            { advances++; null }, { true }, { _, _, _ -> flushed.await() })
+        val ended = launch(start = CoroutineStart.UNDISPATCHED) { queue.refresh(true) }
+        player.edit(0, renamed(item(1)))
+        flushed.complete(Unit)
+        ended.join()
+        assertEquals(1, advances)
+    }
+
+    @Test fun `a book edited during the server advance still takes the handoff`() = runTest {
+        val player = QueuePlayer(listOf(item(1)))
+        player.state = Player.STATE_ENDED
+        val response = CompletableDeferred<MediaItem?>()
+        val queue = GrowingPlaybackQueue(player, this, { 1 }, { listOf(item(1)) },
+            { response.await() }, { true })
+        val ended = launch(start = CoroutineStart.UNDISPATCHED) { queue.refresh(true) }
+        player.edit(0, renamed(item(1)))
+        response.complete(item(9, 2))
+        ended.join()
+        assertEquals("chapter:9", player.currentMediaItem!!.mediaId)
+        assertTrue(player.playWhenReady)
+    }
+
+    @Test fun `a book edited while its last chapter is loading still resumes a late successor`() = runTest {
+        val player = QueuePlayer(listOf(item(1)))
+        player.state = Player.STATE_ENDED
+        val loaded = CompletableDeferred<List<MediaItem>>()
+        val queue = GrowingPlaybackQueue(player, this, { 1 }, { loaded.await() },
+            { fail("Must not advance"); null }, { true })
+        val ended = launch(start = CoroutineStart.UNDISPATCHED) { queue.refresh(true) }
+        player.edit(0, renamed(item(1)))
+        loaded.complete(listOf(item(1), item(2)))
+        ended.join()
+        assertEquals("chapter:2", player.currentMediaItem!!.mediaId)
+        assertEquals("Renamed", player.getMediaItemAt(0).mediaMetadata.albumTitle.toString())
     }
 
     @Test fun `pause or sleep during advance installs first handoff paused without another pop`() = runTest {

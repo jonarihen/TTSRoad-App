@@ -683,8 +683,12 @@ private fun TtsRoadApp(
                 onReplaceScreen = { backStack = backStack.replaceTop(it) },
                 // A fiction rides *in* the stack, so an edit has to be written back into every entry
                 // holding it — otherwise the screen under the editor, and the top bar that reads its
-                // title, keep showing what the source used to say.
-                onFictionUpdated = { backStack = backStack.withFiction(it) },
+                // title, keep showing what the source used to say. The queue holds a third copy, in
+                // the items it was built from, and the player is drawn from that one (#568).
+                onFictionUpdated = {
+                    backStack = backStack.withFiction(it)
+                    playbackController.adoptFictionEdit(it)
+                },
                 onBack = { backStack = backStack.popScreen() },
                 repository = repository,
                 playbackController = playbackController,

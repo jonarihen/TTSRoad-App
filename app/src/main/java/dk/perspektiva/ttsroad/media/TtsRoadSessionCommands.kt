@@ -32,6 +32,14 @@ object TtsRoadSessionCommands {
     internal val installQueueCommand = SessionCommand("dk.perspektiva.ttsroad.INSTALL_QUEUE", Bundle.EMPTY)
     internal val verifyQueueCommand = SessionCommand("dk.perspektiva.ttsroad.VERIFY_QUEUE", Bundle.EMPTY)
 
+    /**
+     * "This book was just edited": its cover, title and author, to be written into the queue's
+     * items of it (#568). The arguments are a [QueuedFictionEdit]. The app's own controller only,
+     * like the two above — it rewrites what every other controller is shown.
+     */
+    internal val adoptFictionEditCommand =
+        SessionCommand("dk.perspektiva.ttsroad.ADOPT_FICTION_EDIT", Bundle.EMPTY)
+
     @OptIn(UnstableApi::class)
     internal fun verifyQueue(player: Player, args: Bundle): SessionResult {
         val expected = args.getStringArrayList("media_ids") ?: return SessionResult(SessionError.ERROR_BAD_VALUE)

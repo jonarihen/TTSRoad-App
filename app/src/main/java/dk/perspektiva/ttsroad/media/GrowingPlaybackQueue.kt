@@ -108,6 +108,21 @@ internal class GrowingPlaybackQueue(
         }
     }
 
+    /**
+     * Which entry of the queue is current, by its place in the timeline rather than by what its
+     * item says.
+     *
+     * "Is this still the chapter that ended?" has to be asked of the entry. A book edited while it
+     * plays has its items replaced where they stand (#568): the [MediaItem] is then a different
+     * one — new cover, same chapter — and comparing items would read that as the listener having
+     * moved on, in the one place where the answer decides whether the next book starts.
+     */
+    private fun currentEntry(): Any? {
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return null
+        return timeline.getWindow(player.currentMediaItemIndex, Timeline.Window()).uid
+    }
+
     private fun shouldPoll(): Boolean {
         if (!player.playWhenReady || player.mediaItemCount == 0) return false
         if (player.playbackState == Player.STATE_ENDED) return true
@@ -152,6 +167,7 @@ internal class GrowingPlaybackQueue(
         val requestedQueue = queueIdentity()
         val requestedSession = sessionKey() ?: return null
         val requestedItem = player.currentMediaItem
+        val requestedEntry = currentEntry()
         val endedPosition = player.currentPosition.coerceAtLeast(0L)
         val endedDuration = player.duration.takeIf { it > 0 }
         return mutex.withLock {
@@ -162,7 +178,7 @@ internal class GrowingPlaybackQueue(
             if (endedEvent && requestedItem != null) {
                 saveEndedProgress(requestedItem, endedPosition, endedDuration)
                 if (sessionKey() != requestedSession || queueIdentity() != requestedQueue ||
-                    player.currentMediaItem != requestedItem
+                    currentEntry() != requestedEntry
                 ) return null
             }
             val unchanged = ReconciledQueue(requestedQueue)
@@ -208,7 +224,7 @@ internal class GrowingPlaybackQueue(
                 player.prepare()
                 return reconciled
             }
-            if (!endedEvent || player.currentMediaItem != requestedItem) return reconciled
+            if (!endedEvent || currentEntry() != requestedEntry) return reconciled
             pendingHandoff?.let {
                 pendingHandoff = null
                 installHandoff(it.item)
@@ -227,7 +243,7 @@ internal class GrowingPlaybackQueue(
             } ?: return reconciled
             if (sessionKey() != requestedSession || queueIdentity() != beforeAdvance) return null
             if (player.playbackState != Player.STATE_ENDED ||
-                player.currentMediaItem != requestedItem || player.currentPosition != endedPosition
+                currentEntry() != requestedEntry || player.currentPosition != endedPosition
             ) {
                 pendingHandoff = PendingHandoff(requestedSession, beforeAdvance, next)
                 return reconciled

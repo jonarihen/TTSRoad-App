@@ -26,6 +26,7 @@ import kotlinx.coroutines.ensureActive
 import dk.perspektiva.ttsroad.data.sanitizeSpeed
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackCommand
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackMessage
+import dk.perspektiva.ttsroad.media.QueuedFictionEdit
 import dk.perspektiva.ttsroad.media.TtsRoadMediaItems
 import dk.perspektiva.ttsroad.media.TtsRoadMediaService
 import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
@@ -382,6 +383,23 @@ class PlaybackController internal constructor(
             }
         }
         return false
+    }
+
+    /**
+     * Tell the queue that [fiction] was just edited, so what is playing shows the cover, title and
+     * author the server now has (#568).
+     *
+     * The queue's items were built when playback started and say what was true then. Sent whether
+     * or not this book is the one playing: the service knows what is in its queue, and an edit to
+     * a book that is not there changes nothing. With no controller there is no queue to correct.
+     */
+    fun adoptFictionEdit(fiction: FictionSummary) {
+        val controller = controller?.takeIf { it.isConnected } ?: return
+        if (controller.mediaItemCount == 0) return
+        controller.sendCustomCommand(
+            TtsRoadSessionCommands.adoptFictionEditCommand,
+            QueuedFictionEdit.of(fiction).toBundle(),
+        )
     }
 
     /**

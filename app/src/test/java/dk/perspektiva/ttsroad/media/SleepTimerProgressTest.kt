@@ -12,6 +12,7 @@ import dk.perspektiva.ttsroad.player.SleepTimerAction
 import dk.perspektiva.ttsroad.player.SleepTimerController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,12 +25,14 @@ private class TimerStopPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
     private var reason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
     private var ended = false
     private var index = 0
+    private var bookTitle: String? = null
     var seeks = 0
 
     override fun getState(): State = State.Builder()
         .setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
         .setPlaylist(listOf(10, 11).map {
-            FakePlayer.item("chapter:$it", durationMs = 300_000L).buildUpon().setIsSeekable(true).build()
+            FakePlayer.item("chapter:$it", fictionTitle = bookTitle, durationMs = 300_000L)
+                .buildUpon().setIsSeekable(true).build()
         })
         .setCurrentMediaItemIndex(index)
         .setContentPositionMs(position)
@@ -43,6 +46,12 @@ private class TimerStopPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
         ready = false
         reason = Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
         ended = lastItem
+        invalidateState()
+    }
+
+    /** The book edited mid-playback (#568): the same entries, each with a different item. */
+    fun edit(title: String) {
+        bookTitle = title
         invalidateState()
     }
 
@@ -110,6 +119,47 @@ class SleepTimerProgressTest {
             assertFalse(timer.state.value.isArmed)
             assertFalse(reached(player, progress, lastItem))
         }
+    }
+
+    // #568. An edited book has its queue items replaced where they stand, so the chapter a timer
+    // stopped on is afterwards a different MediaItem. It is still the chapter the timer stopped on.
+    @Test
+    fun `a book edited after the timer stopped keeps the chapter unplayed`() {
+        for (lastItem in listOf(false, true)) {
+            val player = TimerStopPlayer()
+            val timer = SleepTimerController().apply { armEndOfChapter(20_000L) }
+            val progress = SleepTimerProgress(player, timer)
+            player.addListener(progress)
+            timer.tick(0L, true, 20_000L)
+            player.boundary(lastItem)
+            assertEquals(SleepTimerAction.Expire, timer.tick(20_000L, false, 0L))
+            progress.expired()
+            val stopped = player.currentMediaItem!!
+
+            player.edit("Renamed")
+
+            assertNotEquals(stopped, player.currentMediaItem)
+            assertFalse(timer.state.value.isArmed)
+            assertFalse(reached(player, progress, lastItem))
+            // A save that picked the item up before the edit is asking about the same chapter.
+            assertTrue(progress.deferPlayedMark(stopped))
+        }
+    }
+
+    @Test
+    fun `a save that began before an edit is still about the chapter that is playing`() {
+        val player = TimerStopPlayer()
+        val timer = SleepTimerController().apply { armEndOfChapter(20_000L) }
+        val progress = SleepTimerProgress(player, timer)
+        player.addListener(progress)
+        val captured = player.currentMediaItem!!
+
+        player.edit("Renamed")
+
+        assertNotEquals(captured, player.currentMediaItem)
+        assertTrue(progress.deferPlayedMark(captured))
+        // The other chapter of the queue is not the one the timer will stop on, edited or not.
+        assertFalse(progress.deferPlayedMark(player.getMediaItemAt(1)))
     }
 
     @Test

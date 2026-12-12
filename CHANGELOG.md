@@ -2,6 +2,15 @@
 
 Notable changes to the TTSRoad Android client.
 
+## Unreleased
+
+### Fixed
+
+- A cover changed while its book is playing now shows in the player straight away. The book's own
+  screen updated, but the mini player, the player screen, the notification, Android Auto and the
+  widget kept the old cover until playback was started again. The same goes for a title or author
+  changed under Edit details. Playback is not interrupted by the change. (#568)
+
 ## 0.23.0 — 2026-12-12
 
 ### Added
