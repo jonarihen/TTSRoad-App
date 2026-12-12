@@ -1,8 +1,11 @@
 package dk.perspektiva.ttsroad
 
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -199,6 +202,92 @@ class VoiceFavouritesStateTest {
         advanceUntilIdle()
 
         assertEquals(listOf(brian, sonia), state.names)
+    }
+
+    @Test
+    fun `a read answered after a star was saved does not put the old list back`() = runTest {
+        // Review of #565. "Nothing unsaved" when the answer arrives says nothing about when the
+        // question was asked: this read left before the star and comes back after its save.
+        val slowRead = CompletableDeferred<List<String>>()
+        var reads = 0
+        val saved = mutableListOf<List<String>>()
+        val state = VoiceFavouritesState(
+            this,
+            load = { if (reads++ == 0) listOf(sonia) else slowRead.await() },
+            save = { saved += it; it },
+        )
+        state.refresh()
+
+        val reopened = launch { state.refresh() }
+        runCurrent()
+        state.toggle(brian)
+        advanceUntilIdle()
+        assertEquals(listOf(brian, sonia), state.names)
+
+        slowRead.complete(listOf(sonia))
+        reopened.join()
+
+        assertEquals(listOf(brian, sonia), state.names)
+
+        // And the tap after it builds on the star, not on the stale read — which is where the
+        // favourite would actually have been lost.
+        state.toggle(ryan)
+        advanceUntilIdle()
+
+        assertEquals(listOf(ryan, brian, sonia), saved.last())
+    }
+
+    @Test
+    fun `a read that was out while an earlier star finished saving is not adopted either`() = runTest {
+        val slowRead = CompletableDeferred<List<String>>()
+        val slowSave = CompletableDeferred<Unit>()
+        var reads = 0
+        val state = VoiceFavouritesState(
+            this,
+            load = { if (reads++ == 0) listOf(sonia) else slowRead.await() },
+            save = { slowSave.await(); it },
+        )
+        state.refresh()
+
+        // The tap comes first this time; the read and the write are then both out at once, and
+        // nothing says which of them the server answered first.
+        state.toggle(brian)
+        val reopened = launch { state.refresh() }
+        runCurrent()
+        slowSave.complete(Unit)
+        runCurrent()
+        slowRead.complete(listOf(sonia))
+        reopened.join()
+
+        assertEquals(listOf(brian, sonia), state.names)
+    }
+
+    @Test
+    fun `the read after a failed save does not overwrite a tap made while it was out`() = runTest {
+        val recovery = CompletableDeferred<List<String>>()
+        var reads = 0
+        var failing = true
+        val state = VoiceFavouritesState(
+            this,
+            load = { if (reads++ == 0) listOf(sonia) else recovery.await() },
+            save = { sent -> if (failing) null else sent },
+        )
+        state.refresh()
+
+        state.toggle(brian)
+        advanceUntilIdle()
+        // The first save has failed and its recovery read is out. The connection comes back and a
+        // second star is tapped and saved before that read answers.
+        failing = false
+        state.toggle(ryan)
+        advanceUntilIdle()
+        assertEquals(listOf(ryan, brian, sonia), state.names)
+
+        recovery.complete(listOf(sonia))
+        advanceUntilIdle()
+
+        assertEquals(listOf(ryan, brian, sonia), state.names)
+        assertNull(state.error)
     }
 
     @Test

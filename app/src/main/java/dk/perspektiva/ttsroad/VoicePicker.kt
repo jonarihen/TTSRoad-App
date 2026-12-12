@@ -95,11 +95,19 @@ internal class VoiceFavouritesState(
     private var latestTap = 0
     private var unsavedTaps = 0
 
+    // Moves on every tap and every write that finishes. A read that was out across either may have
+    // left the server before that write landed, however late its answer arrives.
+    private var changes = 0
+
     /** Read the account's list. Leaves what is on screen alone when it cannot be read. */
     suspend fun refresh() {
+        val before = changes
         val loaded = quietly { load() } ?: return
-        // A tap still being saved is newer than anything this read can return.
-        if (unsavedTaps == 0) names = loaded
+        // A tap still being saved is newer than anything this read can return — and so is one that
+        // was saved while the read was out: "nothing unsaved" at the moment the answer arrives says
+        // nothing about when the question was asked. Adopting it would put the old list back on
+        // screen, and the next tap would then write that old list over the star just saved.
+        if (unsavedTaps == 0 && before == changes) names = loaded
         available = true
     }
 
@@ -112,6 +120,7 @@ internal class VoiceFavouritesState(
         error = null
         val tap = ++latestTap
         unsavedTaps++
+        changes++
         scope.launch {
             try {
                 val stored = writes.withLock { quietly { save(wanted) } }
@@ -122,11 +131,16 @@ internal class VoiceFavouritesState(
                 } else {
                     // Not "put it back how it was": an earlier tap in the same burst may have
                     // landed. What the account holds is the only honest thing to show.
-                    quietly { load() }?.let { names = it }
+                    val held = quietly { load() }
+                    // The write lock is free by now, so a tap made while that read was out may
+                    // already have been saved. It owns the list, and it cleared this failure.
+                    if (tap != latestTap) return@launch
+                    held?.let { names = it }
                     error = "Could not save that favourite. Check the connection and try again."
                 }
             } finally {
                 unsavedTaps--
+                changes++
             }
         }
     }
