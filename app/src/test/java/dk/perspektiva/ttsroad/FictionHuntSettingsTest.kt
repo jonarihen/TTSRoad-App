@@ -32,7 +32,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.core.app.ActivityOptionsCompat
-import androidx.test.core.app.ApplicationProvider
 import dk.perspektiva.ttsroad.data.FakeSessionStore
 import dk.perspektiva.ttsroad.data.HuntReportOptions
 import dk.perspektiva.ttsroad.data.HuntReportWindow
@@ -42,7 +41,6 @@ import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import kotlinx.coroutines.runBlocking
@@ -60,7 +58,6 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -181,17 +178,17 @@ class FictionHuntSettingsTest {
         val name = registry.launched.single() as String
         assertTrue(name, name.matches(Regex("""ttsroad-fiction-hunt-\d{4}-\d{2}-\d{2}\.json""")))
 
-        val target = Uri.parse("content://documents/ttsroad-fiction-hunt.json")
-        val written = ByteArrayOutputStream()
-        shadowOf(ApplicationProvider.getApplicationContext<android.content.Context>().contentResolver)
-            .registerOutputStream(target, written)
+        val written = temp.newFile("ttsroad-fiction-hunt.json")
+        RecordingDocuments.reset(written)
+        Robolectric.setupContentProvider(RecordingDocuments::class.java, RecordingDocuments.Authority)
+        val target = Uri.parse("content://${RecordingDocuments.Authority}/ttsroad-fiction-hunt.json")
         compose.runOnUiThread { registry.dispatchResult(registry.requestCode, target) }
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Saved. Share it only with a service you trust.", ignoreCase = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
 
-        assertEquals(SmallReportFile, written.toString(Charsets.UTF_8.name()))
+        assertEquals(SmallReportFile, written.readText())
         // One request: the report carried across the picker was used, not fetched again.
         assertEquals(2, server.requestCount)
     }
@@ -231,15 +228,17 @@ class FictionHuntSettingsTest {
     }
 
     @Test
-    fun `a provider that refuses to truncate is written in plain w`() {
-        val fresh = temp.newFile("new-export.json")
-        RecordingDocuments.reset(fresh, refuseTruncate = true)
+    fun `a provider that refuses to truncate still leaves no tail`() {
+        // The fallback to plain "w" is the case where nothing else cuts the old file short, and
+        // its tail could hold notes from an export that included them.
+        val old = temp.newFile("old-export.json").apply { writeText("x".repeat(4_096)) }
+        RecordingDocuments.reset(old, refuseTruncate = true)
         Robolectric.setupContentProvider(RecordingDocuments::class.java, RecordingDocuments.Authority)
 
-        saveThrough(Uri.parse("content://${RecordingDocuments.Authority}/new-export.json"))
+        saveThrough(Uri.parse("content://${RecordingDocuments.Authority}/old-export.json"))
 
         assertEquals(listOf("wt", "w"), RecordingDocuments.modes)
-        assertEquals(SmallReportFile, fresh.readText())
+        assertEquals(SmallReportFile, old.readText())
     }
 
     /** Press Save, answer the picker with [target], and wait for the card to say it is done. */

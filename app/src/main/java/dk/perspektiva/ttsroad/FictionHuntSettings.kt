@@ -2,6 +2,7 @@ package dk.perspektiva.ttsroad
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +47,6 @@ import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.labelCase
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,9 +67,15 @@ import kotlinx.coroutines.withContext
  *
  * The report is held in memory only while the picker is open. It is not written to the app's
  * storage, and it is not put in saved state, which would be the wrong place for a document of
- * several megabytes. If the activity is recreated while the picker is open, the report is fetched
- * again with the same options. That is why the options *are* saved: a recreated screen must not
- * quietly fall back to "include my notes".
+ * several megabytes.
+ *
+ * **What this does not survive.** If the activity is recreated while the picker is open (the phone
+ * is rotated, or the process is reclaimed), the app's navigation starts again at Home, as it does
+ * on every screen. This card is then not there to take the picker's answer. The new file stays
+ * empty and nothing says it was saved. The listening-state backup and the EPUB export have the
+ * same limit, and the fix belongs to navigation rather than to any one of them. The `ready ?:
+ * fetch()` below and the saved options are for the day the card *is* recomposed after recreation.
+ * The report is then fetched again with the same options, and never quietly with notes put back.
  */
 @Composable
 internal fun FictionHuntSettings(repository: TtsRoadRepository) {
@@ -112,8 +118,7 @@ internal fun FictionHuntSettings(repository: TtsRoadRepository) {
             try {
                 val json = ready ?: fetch() ?: return@launch
                 withContext(Dispatchers.IO) {
-                    openTruncating(context.contentResolver, uri)?.use { it.write(json.toByteArray()) }
-                        ?: throw IOException("Could not write to that file.")
+                    writeReplacing(context.contentResolver, uri, json.toByteArray())
                 }
                 note = "Saved. Share it only with a service you trust."
             } catch (e: CancellationException) {
@@ -256,22 +261,38 @@ internal fun FictionHuntSection(
 }
 
 /**
- * Open [uri] for writing from the start, dropping whatever it held.
+ * Make [bytes] the whole of the file at [uri], replacing whatever it held.
  *
- * The picker can return an existing file the user chose to replace. Plain `"w"` does not truncate
- * on every document provider, so a shorter report written over a longer one would leave the old
- * file's tail after it, and the result would not be JSON. `"wt"` says what is meant. A provider that
- * refuses the mode gets `"w"`, which for the usual new, empty document is the same thing.
+ * The picker can return an existing file the user chose to replace, and plain `"w"` does not
+ * truncate on every document provider. A shorter report written over a longer one would keep the
+ * old file's tail. The result would not be JSON, and the tail could carry notes from an earlier
+ * export into one that was meant to leave them out.
+ *
+ * So `"wt"` is asked for first, and `"w"` is the fallback for a provider that refuses it. Either
+ * way, a file still longer than what was written is cut to length before it is closed. If that cut
+ * fails, the save fails, rather than reporting success over a file that is not what it says. A
+ * provider that hands out a pipe instead of a file receives exactly these bytes and has no tail.
  */
-private fun openTruncating(resolver: ContentResolver, uri: Uri): OutputStream? =
+private fun writeReplacing(resolver: ContentResolver, uri: Uri, bytes: ByteArray) {
+    val descriptor = openForWriting(resolver, uri) ?: throw IOException("Could not write to that file.")
+    ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
+        output.write(bytes)
+        val channel = output.channel
+        // Only a regular file has a length to read; a pipe reports none, or refuses.
+        val length = runCatching { channel.size() }.getOrDefault(0L)
+        if (length > bytes.size) channel.truncate(bytes.size.toLong())
+    }
+}
+
+private fun openForWriting(resolver: ContentResolver, uri: Uri): ParcelFileDescriptor? =
     try {
-        resolver.openOutputStream(uri, "wt")
+        resolver.openFileDescriptor(uri, "wt")
     } catch (_: FileNotFoundException) {
-        resolver.openOutputStream(uri)
+        resolver.openFileDescriptor(uri, "w")
     } catch (_: IllegalArgumentException) {
-        resolver.openOutputStream(uri)
+        resolver.openFileDescriptor(uri, "w")
     } catch (_: UnsupportedOperationException) {
-        resolver.openOutputStream(uri)
+        resolver.openFileDescriptor(uri, "w")
     }
 
 @Composable
