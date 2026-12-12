@@ -171,6 +171,18 @@ non-extractable Android Keystore key, stored as `enc1:<base64 nonce‖ciphertext
   binder with the playback URI stripped; `BrowserCallback.restoreItem` puts it back.
 - Audio URLs from the server are rewritten to the host the user actually logged in to
   (`rewriteHost`), because the backend builds them from its own configured `BASE_URL`.
+- An item says what its fiction looked like **when the queue was built**: cover (`artworkUri`),
+  title (`albumTitle`) and author (`artist`). Everything that draws "now playing" reads those, so
+  an edit made mid-playback has to be written into the queue — `PlaybackController.adoptFictionEdit`
+  sends `adoptFictionEditCommand`, and the service replaces each of that fiction's items with a
+  copy that differs only in metadata (`media/QueuedFictionEdit.kt`). Same URI, so Media3 updates
+  the item in place and the audio carries on. A new place that saves a fiction goes through
+  `onFictionUpdated` in `MainActivity`, which is where that call lives.
+- So a queue entry's `MediaItem` is **not** constant for the life of the queue, and "is this still
+  the same chapter?" must never be asked with `==` on items. Ask by timeline entry (the window
+  uid — `GrowingPlaybackQueue.currentEntry()`) or by media id (`SleepTimerProgress`). Both were
+  item comparisons, and an edit landing at the end of a book would have stopped the hand-off to
+  the next one, or let a sleep-timer stop be marked played.
 
 **Single-chapter selection expands to the whole fiction.** `onSetMediaItems` sees a one-item set
 (a tap in the Android Auto browse tree), fetches `chapters?playable_only=true`, and returns the full

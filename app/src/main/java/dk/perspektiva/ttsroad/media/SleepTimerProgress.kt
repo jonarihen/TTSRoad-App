@@ -31,8 +31,8 @@ internal class SleepTimerProgress(
     }
 
     fun deferPlayedMark(item: MediaItem): Boolean {
-        if (item == stoppedItem) return true
-        if (item != player.currentMediaItem) return false
+        if (item.isChapter(stoppedItem)) return true
+        if (!item.isChapter(player.currentMediaItem)) return false
         val state = timer.state.value
         if (!state.isArmed) return false
         if (state.mode == SleepTimerMode.EndOfChapter) return true
@@ -56,6 +56,17 @@ internal class SleepTimerProgress(
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        if (mediaItem != stoppedItem) stoppedItem = null
+        if (mediaItem?.isChapter(stoppedItem) != true) stoppedItem = null
     }
+
+    /**
+     * The same chapter, whatever its item says about its book at the moment.
+     *
+     * Asked by media id and not by comparing items: a book edited while it is in the queue has its
+     * items replaced where they stand (#568), so the chapter a timer stopped on is afterwards a
+     * different [MediaItem] — new cover, same chapter — and a stop that read as "another chapter"
+     * would stop being held back.
+     */
+    private fun MediaItem.isChapter(other: MediaItem?): Boolean =
+        other != null && mediaId == other.mediaId
 }

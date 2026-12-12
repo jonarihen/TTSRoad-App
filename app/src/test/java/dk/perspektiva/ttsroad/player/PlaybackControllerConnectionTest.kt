@@ -7,12 +7,17 @@ import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dk.perspektiva.ttsroad.core.ServiceLocator
+import dk.perspektiva.ttsroad.data.FictionSummary
+import dk.perspektiva.ttsroad.media.QueuedFictionEdit
+import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
 import java.time.Duration
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicReference
@@ -648,6 +653,70 @@ class PlaybackControllerConnectionTest {
             val fallback = controller.readAlongSample()!!
             assertFalse(fallback.exact)
             assertEquals(controller.reportedPositionMs(), fallback.positionMs)
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun `an edited book is sent to the session, and only while there is a queue to correct`() = runTest {
+        // #568. The queue's items say what the book looked like when playback started; the service
+        // rewrites them, and this is the message that asks it to.
+        val received = mutableListOf<android.os.Bundle>()
+        session.release()
+        session = MediaSession.Builder(context, player)
+            .setCallback(
+                object : MediaSession.Callback {
+                    override fun onConnect(
+                        session: MediaSession,
+                        controller: MediaSession.ControllerInfo,
+                    ): MediaSession.ConnectionResult =
+                        MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                            .setAvailableSessionCommands(
+                                MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                                    .add(TtsRoadSessionCommands.adoptFictionEditCommand)
+                                    .build(),
+                            )
+                            .build()
+
+                    override fun onCustomCommand(
+                        session: MediaSession,
+                        controller: MediaSession.ControllerInfo,
+                        customCommand: SessionCommand,
+                        args: android.os.Bundle,
+                    ): ListenableFuture<SessionResult> {
+                        received += args
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                },
+            )
+            .build()
+        val edited = FictionSummary(
+            id = 3,
+            title = "Magic-Smithing",
+            author = "Kosnik4",
+            coverImageUrl = "/cover/3.jpg?v=2",
+        )
+        // Nothing connected: nothing to correct, and nothing thrown.
+        controller(RecordingConnector()).adoptFictionEdit(edited)
+
+        val controller = connectedController()
+        try {
+            controller.adoptFictionEdit(edited)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(
+                listOf(QueuedFictionEdit(3, "Magic-Smithing", "Kosnik4", "/cover/3.jpg?v=2")),
+                received.map(QueuedFictionEdit::from),
+            )
+
+            player.entries = emptyList()
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            controller.adoptFictionEdit(edited)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(1, received.size)
         } finally {
             controller.release()
         }

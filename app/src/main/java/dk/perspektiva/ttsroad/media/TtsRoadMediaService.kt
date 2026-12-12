@@ -1148,6 +1148,29 @@ class TtsRoadMediaService : MediaLibraryService() {
         moveKeepAheadWindow(fictionId = fictionId, chapterId = chapterId)
     }
 
+    /**
+     * A book edited from the app while it is in the queue: give its items the new cover, title and
+     * author (#568).
+     *
+     * Done here, on the player, rather than by the screen that made the edit, because the player
+     * is what the notification, the lockscreen, the car and the widget are all drawn from — a
+     * screen could only have corrected itself. The cover is resolved against the signed-in server
+     * the way [TtsRoadMediaItems] resolved it when the items were built, and only items this
+     * session owns are touched: another account's queue is on its way out, and its fiction ids are
+     * not this server's.
+     */
+    private suspend fun adoptFictionEdit(sessionPlayer: Player, args: Bundle): SessionResult {
+        val edit = QueuedFictionEdit.from(args) ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
+        val current = tokenStore.current()
+        if (!current.isLoggedIn) return SessionResult(SessionError.ERROR_INVALID_STATE)
+        val changed = adoptFictionEdit(sessionPlayer, edit, edit.artworkFor(current.serverUrl)) {
+            ownsProgress(it, current)
+        }
+        // The widget is a note written on the playback paths, and a paused player has none coming.
+        if (changed > 0) publishNowPlaying(forcePlaying = null)
+        return SessionResult(SessionResult.RESULT_SUCCESS)
+    }
+
     private fun ownsProgress(mediaItem: MediaItem, current: SessionState): Boolean {
         val itemSession = mediaItem.mediaMetadata.extras?.getString("queue_session_key")
         return audioItemBelongsToSession(mediaItem, current) &&
@@ -1595,6 +1618,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                             if (controller.uid == android.os.Process.myUid()) {
                                 add(TtsRoadSessionCommands.verifyQueueCommand)
                                 add(TtsRoadSessionCommands.installQueueCommand)
+                                add(TtsRoadSessionCommands.adoptFictionEditCommand)
                             }
                         }
                         .add(TtsRoadSessionCommands.skipBackCommand)
@@ -1635,6 +1659,12 @@ class TtsRoadMediaService : MediaLibraryService() {
                     return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
                 }
                 return service.serviceScope.future { TtsRoadSessionCommands.awaitQueue(session.player, args) }
+            }
+            if (customCommand.customAction == TtsRoadSessionCommands.adoptFictionEditCommand.customAction) {
+                if (controller.uid != android.os.Process.myUid()) {
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+                }
+                return service.serviceScope.future { service.adoptFictionEdit(session.player, args) }
             }
             // Handled apart from the seeks below: these write to the server rather than the player,
             // so they answer asynchronously and never touch the playback position.
