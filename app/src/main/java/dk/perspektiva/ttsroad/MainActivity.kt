@@ -181,6 +181,7 @@ import kotlinx.coroutines.flow.map
 import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.core.ServiceLocator
 import dk.perspektiva.ttsroad.core.userMessage
+import dk.perspektiva.ttsroad.data.addFictionVoiceLabel
 import dk.perspektiva.ttsroad.data.AudiobookExportRow
 import dk.perspektiva.ttsroad.data.AudiobookExportsResponse
 import dk.perspektiva.ttsroad.data.ChapterFilter
@@ -196,14 +197,20 @@ import dk.perspektiva.ttsroad.data.FictionAddResult
 import dk.perspektiva.ttsroad.data.FictionEditResult
 import dk.perspektiva.ttsroad.data.FictionMetadataDraft
 import dk.perspektiva.ttsroad.data.FictionNotificationSettings
+import dk.perspektiva.ttsroad.data.defersRenarration
 import dk.perspektiva.ttsroad.data.notificationModeSummary
 import dk.perspektiva.ttsroad.data.FictionSort
 import dk.perspektiva.ttsroad.data.changedFieldLabels
 import dk.perspektiva.ttsroad.data.formatDiscardBody
+import dk.perspektiva.ttsroad.data.renarrateConfirmation
+import dk.perspektiva.ttsroad.data.renarrateSubtitle
+import dk.perspektiva.ttsroad.data.renarrateWarning
 import dk.perspektiva.ttsroad.data.shortVoiceName
 import dk.perspektiva.ttsroad.data.parseSyncLimit
 import dk.perspektiva.ttsroad.data.probeableBaseUrl
 import dk.perspektiva.ttsroad.data.SyncDirection
+import dk.perspektiva.ttsroad.data.SyncMode
+import dk.perspektiva.ttsroad.data.VoiceCatalogue
 import dk.perspektiva.ttsroad.data.InitialSync
 import dk.perspektiva.ttsroad.data.AddFictionOptions
 import dk.perspektiva.ttsroad.data.retainingKnownSources
@@ -224,7 +231,6 @@ import dk.perspektiva.ttsroad.data.MetadataFieldCoverImageUrl
 import dk.perspektiva.ttsroad.data.MetadataFieldDescription
 import dk.perspektiva.ttsroad.data.MetadataFieldTags
 import dk.perspektiva.ttsroad.data.MetadataFieldTitle
-import dk.perspektiva.ttsroad.data.PickedCover
 import dk.perspektiva.ttsroad.data.PickedEpub
 import dk.perspektiva.ttsroad.data.QueueAdvanceResponse
 import dk.perspektiva.ttsroad.data.QueueItem
@@ -234,7 +240,6 @@ import dk.perspektiva.ttsroad.data.QueueWhenEmptyStop
 import dk.perspektiva.ttsroad.data.sanitizeQueueWhenEmpty
 import dk.perspektiva.ttsroad.data.fictionMetadataPatch
 import dk.perspektiva.ttsroad.data.formatFictionTags
-import dk.perspektiva.ttsroad.data.readPickedCover
 import dk.perspektiva.ttsroad.data.readPickedEpub
 import dk.perspektiva.ttsroad.data.megabyteLabel
 import dk.perspektiva.ttsroad.data.formatExpiresIn
@@ -285,7 +290,6 @@ import dk.perspektiva.ttsroad.data.speedOptions
 import dk.perspektiva.ttsroad.data.canStepSpeed
 import dk.perspektiva.ttsroad.data.stepSpeed
 import dk.perspektiva.ttsroad.data.TextSpan
-import dk.perspektiva.ttsroad.data.VoiceChoice
 import dk.perspektiva.ttsroad.data.VolumeBoost
 import dk.perspektiva.ttsroad.data.formatReaderFontScale
 import dk.perspektiva.ttsroad.data.formatReaderLineHeight
@@ -309,10 +313,8 @@ import dk.perspektiva.ttsroad.data.parseChapterNumber
 import dk.perspektiva.ttsroad.data.chapterRowKeys
 import dk.perspektiva.ttsroad.data.chapterView
 import dk.perspektiva.ttsroad.data.fictionNarrationPatch
-import dk.perspektiva.ttsroad.data.initiallyExpandedVoiceLocale
 import dk.perspektiva.ttsroad.data.sortedForBrowsing
 import dk.perspektiva.ttsroad.data.voiceChangeConsequence
-import dk.perspektiva.ttsroad.data.voiceGroups
 import dk.perspektiva.ttsroad.data.voiceRateProblem
 import dk.perspektiva.ttsroad.data.withNarration
 import dk.perspektiva.ttsroad.download.ChapterDownload
@@ -353,10 +355,6 @@ import dk.perspektiva.ttsroad.player.breadcrumbSnapshot
 import dk.perspektiva.ttsroad.player.mergeBreadcrumbs
 import dk.perspektiva.ttsroad.player.SleepTimeMatch
 import dk.perspektiva.ttsroad.player.matchSleepTime
-import dk.perspektiva.ttsroad.player.lastHeardSnapshot
-import dk.perspektiva.ttsroad.player.LastHeard
-import dk.perspektiva.ttsroad.player.LastHeardKind
-import dk.perspektiva.ttsroad.player.estimateLastHeard
 import dk.perspektiva.ttsroad.player.listeningSpanAtSpeed
 import dk.perspektiva.ttsroad.player.remainingMs
 import dk.perspektiva.ttsroad.player.remainingMsAtSpeed
@@ -406,7 +404,9 @@ import kotlinx.coroutines.withContext
  * Server the user signed in to, so cover URLs built from the backend's BASE_URL can be pointed at
  * the address the phone can actually reach. See [ServerUrls.rewriteHost].
  */
-private val LocalServerUrl = staticCompositionLocalOf { "" }
+// Internal rather than private: the cover viewer lives in its own file and resolves cover
+// addresses against the same server every other cover on screen does.
+internal val LocalServerUrl = staticCompositionLocalOf { "" }
 
 class MainActivity : ComponentActivity() {
     // Notification taps that arrive while the activity is already running come through
@@ -1146,8 +1146,9 @@ internal fun MainScaffold(
 ) {
     val context = LocalContext.current
     // Chapters playback went on to finish after the moment just jumped back to, by fiction (#342).
-    // Held here rather than by the player because the library's "Resume there" banner raises it and
-    // the player answers it (#484). Sign-out leaves the scaffold, so no other account inherits it.
+    // Held here rather than by the player so it outlives a trip away from the player and back:
+    // the jump-back sheet raises it and the player answers it whenever it is next on screen
+    // (#484). Sign-out leaves the scaffold, so no other account inherits it.
     var playedAfterJump by remember { mutableStateOf<Map<Int, Set<Int>>>(emptyMap()) }
     // Saved UI state (scroll offsets, search text) is kept per stack entry, so returning to a
     // screen lands where it was left. Dropping an entry drops its state with it.
@@ -1237,7 +1238,6 @@ internal fun MainScaffold(
                     onOpenFiction = { onScreenChange(AppScreen.Fiction(it)) },
                     onOpenPlayer = { onScreenChange(AppScreen.Player) },
                     onBrowseFictions = { onRootChange(AppRoot.Browse) },
-                    onUnmarkOffer = { playedAfterJump = it },
                 )
 
                 AppScreen.Fictions -> FictionsScreen(
@@ -1279,6 +1279,9 @@ internal fun MainScaffold(
                     onOpenPlayer = { onScreenChange(AppScreen.Player) },
                     onOpenReader = { onScreenChange(it) },
                     onEditDetails = { onScreenChange(AppScreen.FictionEdit(screen.fiction)) },
+                    // A cover replaced from the book's own screen: the entry in the back stack
+                    // carries the fiction, and the editor opens from that entry.
+                    onFictionChanged = onFictionUpdated,
                     // The screen is about a fiction that no longer exists, so it cannot stay open.
                     onDeleted = popBackStack,
                 )
@@ -1413,35 +1416,11 @@ internal fun LibraryScreen(
     onOpenFiction: (FictionSummary) -> Unit,
     onOpenPlayer: () -> Unit,
     onBrowseFictions: () -> Unit,
-    onUnmarkOffer: (Map<Int, Set<Int>>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val cache = remember { ServiceLocator.libraryCache(context) }
     val state by cache.library.collectAsStateWithLifecycle()
-    // Only for the jump-back reload path: resuming a snapshot whose queue was cleared overnight
-    // has to refetch the fiction, which the cache does not cover.
-    val repository = remember { ServiceLocator.repository(context) }
-
-    // "You fell asleep at 23:49" — the app already knows when playback was last heard, so offer the
-    // jump instead of making the user open the jump-back sheet and hunt for the time.
-    val historyStore = remember { ServiceLocator.playbackHistory(context) }
-    val history by historyStore.snapshots.collectAsStateWithLifecycle()
-    val sleepTimerStop by remember { ServiceLocator.sleepTimerStops(context) }
-        .latest.collectAsStateWithLifecycle()
-    val playerState by playbackController.state.collectAsStateWithLifecycle()
-    // Survives the screen swap, so leaving and returning does not resurrect a dismissed banner.
-    var dismissedLastHeard by rememberSaveable { mutableStateOf(0L) }
-    var lastHeardError by remember { mutableStateOf<String?>(null) }
-    var lastHeardBusy by remember { mutableStateOf(false) }
-    val lastHeard = remember(history, sleepTimerStop, playerState.isPlaying, dismissedLastHeard) {
-        if (playerState.isPlaying) {
-            null
-        } else {
-            estimateLastHeard(history, System.currentTimeMillis(), sleepTimerStop)
-                ?.takeIf { it.snapshot.timestamp != dismissedLastHeard }
-        }
-    }
 
     // The shelf's order, shared with browse rather than stored separately. Someone who has chosen
     // "New chapters first" has chosen it for their books, not for one screen, and two independent
@@ -1510,33 +1489,10 @@ internal fun LibraryScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(28.dp),
                 ) {
-                    if (lastHeard != null) {
-                        item {
-                            LastHeardBanner(
-                                lastHeard = lastHeard,
-                                error = lastHeardError,
-                                busy = lastHeardBusy,
-                                onResume = {
-                                    if (!lastHeardBusy) {
-                                        lastHeardBusy = true
-                                        lastHeardError = null
-                                        scope.launch {
-                                            val failure = jumpBackAndOffer(
-                                                lastHeard.snapshot,
-                                                history,
-                                                onUnmarkOffer,
-                                            ) { jumpToSnapshot(it, playbackController, repository) }
-                                            lastHeardBusy = false
-                                            // Only open the player once there is something in it.
-                                            if (failure == null) onOpenPlayer() else lastHeardError = failure
-                                        }
-                                    }
-                                },
-                                onDismiss = { dismissedLastHeard = lastHeard.snapshot.timestamp },
-                            )
-                        }
-                    }
-
+                    // This list used to open with an "Audio stopped at 23:49 / RESUME THERE" card
+                    // (#564). The same jump is in the player's jump-back sheet, which is where a
+                    // listener who wants it goes looking; here it sat above the shelf every morning
+                    // for people who never pressed it.
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SectionHeader(
@@ -1685,6 +1641,8 @@ private fun FictionScreen(
     onOpenPlayer: () -> Unit,
     onOpenReader: (AppScreen.Reader) -> Unit,
     onEditDetails: () -> Unit = {},
+    /** Called with the server's copy after a cover is replaced from this screen. */
+    onFictionChanged: (FictionSummary) -> Unit = {},
     onDeleted: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -1740,6 +1698,9 @@ private fun FictionScreen(
     val shownFiction = remember(fiction, pulledFiction) {
         pulledFiction?.copy(following = fiction.following, progress = fiction.progress) ?: fiction
     }
+    // The gates the editor's own CHOOSE IMAGE sits behind: the routes exist, this account is the
+    // admin they are restricted to, and the server keeps a hand-picked cover from being overwritten.
+    val canChangeCover = capabilities.fictionManagement && isAdmin && shownFiction.supportsMetadataEditing
     var didAutoScroll by remember(fiction.id) { mutableStateOf(false) }
     // Held here so an in-place row update cannot scroll a 500-row list back to the top.
     val listState = rememberLazyListState()
@@ -1781,6 +1742,20 @@ private fun FictionScreen(
     // running two at once is never what anyone meant.
     var isMaintaining by remember(fiction.id) { mutableStateOf(false) }
     var showMaintenance by remember(fiction.id) { mutableStateOf(false) }
+    // Saveable, unlike the sheets around it: the photo picker is another app's screen, and coming
+    // back from it after a rotation should land on the cover that was being replaced.
+    var showCover by rememberSaveable(fiction.id) { mutableStateOf(false) }
+    val coverChange = rememberCoverChange(fiction.id, repository) { saved ->
+        // The same three places an edit reaches from the editor: both library lists and this
+        // screen's header through the cache, and the entry in the back stack.
+        cache.applyFiction(saved)
+        // The upload answers with the fiction's own row, which knows nothing of this account's
+        // shelf or progress. The cache keeps those when it adopts a row; the back stack is given
+        // the same courtesy, or the screen under the viewer would forget it was being followed.
+        onFictionChanged(
+            saved.copy(following = fiction.following, progress = saved.progress ?: fiction.progress),
+        )
+    }
     var showPollScope by remember(fiction.id) { mutableStateOf(false) }
     val notificationsAvailable = capabilities.backlogNotifications && isFollowing
     val notificationState = rememberFictionNotificationSettings(
@@ -1997,6 +1972,16 @@ private fun FictionScreen(
                                     playbackController.playQueue(chapters, chapter.resolvedChapterId, fiction)
                                     onOpenPlayer()
                                 }
+                            },
+                            // Nothing to open for a reader when there is no cover; an admin still
+                            // gets the door, because that is where one is chosen.
+                            onOpenCover = if (
+                                canChangeCover ||
+                                ServerUrls.resolveCoverOrNull(shownFiction.coverImageUrl, serverUrl) != null
+                            ) {
+                                { showCover = true }
+                            } else {
+                                null
                             },
                             isFollowing = isFollowing,
                             isFollowBusy = isFollowBusy,
@@ -2379,6 +2364,7 @@ private fun FictionScreen(
                     } else {
                         null
                     },
+                    renarrationIsDeferred = capabilities.defersRenarration,
                     onRetryFailed = if (
                         capabilities.fictionMaintenance && isAdmin && shownFiction.errorChapters > 0
                     ) {
@@ -2485,6 +2471,23 @@ private fun FictionScreen(
                 )
             }
 
+            if (showCover) {
+                CoverViewerDialog(
+                    imageUrl = shownFiction.coverImageUrl,
+                    title = shownFiction.title,
+                    onDismiss = {
+                        showCover = false
+                        // "Cover updated." has been read once the viewer is closed. A refusal that
+                        // arrives after closing is kept, so it is there on the next look.
+                        coverChange.acknowledge()
+                    },
+                    onChangeCover = if (canChangeCover) coverChange.pick else null,
+                    isUploading = coverChange.isUploading,
+                    message = coverChange.message,
+                    isError = coverChange.isError,
+                )
+            }
+
             if (confirmRotateFeed) {
                 ConfirmDialog(
                     title = labelCase("Regenerate this feed link?"),
@@ -2512,15 +2515,14 @@ private fun FictionScreen(
             if (confirmReconvert) {
                 ConfirmDialog(
                     title = labelCase("Re-narrate every chapter?"),
-                    body = "All ${fiction.totalChapters} chapters are converted again from " +
-                        "scratch. That is ${fiction.totalChapters} conversions of server time and " +
-                        "outbound requests, and every chapter already downloaded on a phone " +
-                        "becomes an out-of-date copy. Saved positions and bookmarks are not touched.",
+                    // What this costs changed with server 1.6.0: finished chapters now keep
+                    // playing until each is redone. The wording follows the server signed in to.
+                    body = renarrateWarning(shownFiction.totalChapters, capabilities.defersRenarration),
                     confirmLabel = labelCase("Re-narrate"),
                     onDismiss = { confirmReconvert = false },
                     onConfirm = {
                         confirmReconvert = false
-                        maintain(describe = { "Requeued ${it.resetCount ?: 0} chapters." }) {
+                        maintain(describe = ::renarrateConfirmation) {
                             repository.reconvertAllChapters(fiction.id)
                         }
                     },
@@ -3167,6 +3169,11 @@ internal fun PlayerScreenBody(
     onOpenQueue: () -> Unit,
     onToggleSkipSilence: () -> Unit = {},
     modifier: Modifier = Modifier,
+    /**
+     * Open the cover on its own (#564). Null when there is no cover, and then the artwork is the
+     * decoration it always was rather than a control that opens nothing.
+     */
+    onOpenCover: (() -> Unit)? = null,
 ) {
     // Track the drag locally and only seek on release, so scrubbing does not spam the player.
     var dragMs by remember { mutableStateOf<Float?>(null) }
@@ -3270,7 +3277,21 @@ internal fun PlayerScreenBody(
                     fallback = playerState.fictionTitle ?: playerState.title,
                     modifier = Modifier
                         .height(CompactCoverHeight)
-                        .aspectRatio(0.7f),
+                        .aspectRatio(0.7f)
+                        .then(
+                            onOpenCover?.let { open ->
+                                Modifier
+                                    .clickable(
+                                        onClickLabel = "view it larger",
+                                        role = Role.Button,
+                                        onClick = open,
+                                    )
+                                    .semantics {
+                                        contentDescription =
+                                            "Cover of ${playerState.fictionTitle ?: playerState.title}"
+                                    }
+                            } ?: Modifier,
+                        ),
                 )
                 Spacer(modifier = Modifier.width(16.dp))
                 PlayerTitleBlock(
@@ -3285,17 +3306,18 @@ internal fun PlayerScreenBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(vertical = 20.dp),
+                    .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                // Largest portrait cover that fits both the width and the leftover height.
-                val coverWidth = minOf(maxWidth, maxHeight * 0.7f)
-                CoverFill(
+                // The full width and whatever height is left, with the cover cropped to it (#564).
+                // This used to be the largest *whole* cover that fitted, which on a phone is a
+                // function of the leftover height alone: 67 dp wide on a 360 dp screen.
+                PlayerArtwork(
                     imageUrl = playerState.coverImageUrl,
                     fallback = playerState.fictionTitle ?: playerState.title,
-                    modifier = Modifier
-                        .width(coverWidth)
-                        .aspectRatio(0.7f),
+                    maxWidth = maxWidth,
+                    maxHeight = maxHeight,
+                    onOpen = onOpenCover,
                 )
             }
             PlayerTitleBlock(
@@ -3554,6 +3576,8 @@ private fun PlayerScreen(
     // should show where you are, not the last thing you went looking for.
     var queueQuery by remember(showChapters) { mutableStateOf("") }
     var showJumpBack by remember { mutableStateOf(false) }
+    // The player crops its artwork to the room it has (#564); this is the whole of it.
+    var showCover by remember { mutableStateOf(false) }
     LaunchedEffect(showJumpBack) {
         if (!showJumpBack) return@LaunchedEffect
         remoteBreadcrumbs = runCatching {
@@ -3610,6 +3634,15 @@ private fun PlayerScreen(
             playbackController.clearTransientFeedback()
         }
     }
+    if (showCover) {
+        // View only. Replacing a cover is done from the book's screen, where it is clear which
+        // book is meant; from here it would be whichever one happened to be playing.
+        CoverViewerDialog(
+            imageUrl = playerState.coverImageUrl,
+            title = playerState.fictionTitle ?: playerState.title,
+            onDismiss = { showCover = false },
+        )
+    }
     PlayerScreenBody(
         playerState = playerState,
         skipIntervalMs = skipIntervalMs,
@@ -3621,6 +3654,11 @@ private fun PlayerScreen(
         canJumpBack = jumpBackOptions.isNotEmpty(),
         canOpenQueue = capabilities.queue,
         bookmarkMarkers = markers,
+        onOpenCover = if (ServerUrls.resolveCoverOrNull(playerState.coverImageUrl, LocalServerUrl.current) != null) {
+            { showCover = true }
+        } else {
+            null
+        },
         onRetry = playbackController::retry,
         onSeek = playbackController::seekTo,
         onPreviousChapter = playbackController::skipToPreviousChapter,
@@ -4385,77 +4423,6 @@ internal fun SleepTimerOption(
         }
     }
     HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-}
-
-/**
- * "Audio stopped at 23:49 — Ashes of Aether — Ch 7 — 1:12:34" (or "Sleep timer set at"), above the library's continue-listening
- * section. Shown only when nothing is playing and the last snapshot is old enough to be a different
- * sitting, so it reads as catching up after a night rather than a rewind offer mid-listen.
- */
-@Composable
-private fun LastHeardBanner(
-    lastHeard: LastHeard,
-    error: String?,
-    busy: Boolean,
-    onResume: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val context = LocalContext.current
-    val snapshot = lastHeard.snapshot
-    AarisCard {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Labelled for what the time actually is (#332): the moment the listener last set the
-            // sleep timer, or — with no better estimate — the moment the audio stopped.
-            MetaText(
-                text = when (lastHeard.kind) {
-                    LastHeardKind.TimerSet -> "// Sleep timer set at"
-                    LastHeardKind.AudioStopped -> "// Audio stopped at"
-                    LastHeardKind.LastTouched -> "// Last touched around"
-                },
-                color = AarisColor.Accent,
-            )
-            Text(
-                text = formatClockTime(context, snapshot.timestamp),
-                style = MaterialTheme.typography.titleLarge,
-            )
-            if (lastHeard.kind != LastHeardKind.AudioStopped) {
-                MetaText(
-                    text = (if (lastHeard.kind == LastHeardKind.LastTouched) "Estimated; the audio kept playing until " else "Timer stopped the audio at ") +
-                        formatClockTime(context, lastHeard.stoppedAtMs),
-                    color = AarisColor.Muted,
-                )
-            }
-            MetaText(
-                text = listOfNotNull(
-                    snapshot.fictionTitle,
-                    snapshot.title,
-                    formatDuration(snapshot.positionMs),
-                ).joinToString(" · "),
-                color = AarisColor.Muted,
-            )
-            if (busy) {
-                LinearProgressIndicator(
-                    color = AarisColor.Accent,
-                    trackColor = AarisColor.Line,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            error?.let { ErrorLine(it) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onResume, enabled = !busy, shape = RectangleShape) {
-                    Text(if (error != null) labelCase("Retry") else labelCase("Resume there"))
-                }
-                TextButton(onClick = onDismiss) {
-                    Text(labelCase("Dismiss"))
-                }
-            }
-        }
-    }
 }
 
 /**
@@ -7898,7 +7865,9 @@ internal fun FictionsScreen(
                                 canUploadEpub = capabilities.epubUpload,
                                 maxEpubBytes = capabilities.effectiveMaxEpubBytes,
                                 canPickVoice = canPickVoice(capabilities, isAdmin),
-                                loadVoices = { repository.voices() },
+                                loadVoices = { repository.voiceCatalogue() },
+                                loadFavourites = { repository.voiceFavourites() },
+                                saveFavourites = { repository.setVoiceFavourites(it) },
                                 onAdd = { url, options ->
                                     repository.addFiction(url, options)
                                 },
@@ -8460,7 +8429,10 @@ internal fun AddFictionSection(
      */
     canPickVoice: Boolean = false,
     /** Fetched once, when the sheet is first opened: several hundred rows nobody has asked for yet. */
-    loadVoices: suspend () -> List<MobileVoice>? = { null },
+    loadVoices: suspend () -> VoiceCatalogue? = { null },
+    /** This account's starred narrators, or null when it cannot hold any — see [VoiceFavouritesState]. */
+    loadFavourites: suspend () -> List<String>? = { null },
+    saveFavourites: suspend (List<String>) -> List<String>? = { null },
     onAdd: suspend (String, AddFictionOptions) -> FictionAddResult =
         { _, _ -> FictionAddResult.Unsupported },
     onUploadEpub: suspend (PickedEpub.Ready) -> FictionAddResult = { FictionAddResult.Unsupported },
@@ -8477,7 +8449,8 @@ internal fun AddFictionSection(
     // Not saveable: it holds a nullable voice name and two enums, and re-deriving the default after
     // process death is better than restoring a half-filled form whose URL field is also empty.
     var options by remember { mutableStateOf(AddFictionOptions()) }
-    var voices by remember { mutableStateOf<List<MobileVoice>?>(null) }
+    var catalogue by remember { mutableStateOf<VoiceCatalogue?>(null) }
+    val favourites = rememberVoiceFavourites(load = loadFavourites, save = saveFavourites)
 
     // A fiction page shared in from the browser opens this sheet with its link filled in (#347).
     val sharedLink by SharedFictionInbox.pending.collectAsStateWithLifecycle()
@@ -8493,9 +8466,10 @@ internal fun AddFictionSection(
     // Only once the sheet is open, and only on a server that has the catalogue: this is a few
     // hundred rows fetched to fill a control most adds never touch.
     LaunchedEffect(showAddSheet, canPickVoice) {
-        if (showAddSheet && canPickVoice && voices == null) {
-            voices = runCatching { loadVoices() }.getOrNull()
-        }
+        if (!showAddSheet || !canPickVoice) return@LaunchedEffect
+        if (catalogue == null) catalogue = runCatching { loadVoices() }.getOrNull()
+        // Every time the sheet opens, not once: the list may have been changed in a browser since.
+        favourites.refresh()
     }
 
     /** What to say about a result, and whether the list behind this needs to be refetched. */
@@ -8618,7 +8592,8 @@ internal fun AddFictionSection(
             options = options,
             onOptions = { options = it },
             canPickVoice = canPickVoice,
-            voices = voices,
+            catalogue = catalogue,
+            favourites = favourites,
             isAdding = isAdding,
             message = message.takeIf { isError },
             onSubmit = {
@@ -8641,19 +8616,21 @@ internal fun AddFictionSection(
 }
 
 /**
- * The add-a-fiction form: URL, how much of the backlog to convert, and the conversion settings.
+ * The add-a-fiction form: URL, where listening should start, and the conversion settings.
  *
- * The sync window is the reason this stopped being one text field. `POST /api/mobile/fictions`
- * accepts `sync_limit` and `sync_direction`, the app sent neither, and the server reads their
- * absence as *every chapter* — so adding a long serial from a phone queued its whole backlog for
- * narration while the web form, posting the same body, defaulted to the newest 25. The control is
- * first in the form under the URL for that reason: it is the choice with a cost attached.
+ * It asks what the web form asks, in the web form's order and with the web form's default (#564):
+ * "Where should listening start?" — the beginning, only what is recent, or a stated number from
+ * either end — and it opens on the beginning. The two clients used to disagree, this one opening on
+ * "the newest 25", so the same book started in a different place depending on which screen it was
+ * added from. `POST /api/mobile/fictions` reads a missing `sync_limit` as *every chapter*, which is
+ * exactly what "the beginning" sends.
  *
  * Voice and rate are here because the web form has always had them and because they cannot be
  * changed retroactively — what converts next uses them, and everything already narrated keeps the
  * voice it was made with, so "set it later" is not the same offer. Both are omitted from the
  * request when left alone, letting `settings.DEFAULT_VOICE` and `DEFAULT_RATE` apply rather than
- * having this app invent a default that disagrees with the server's.
+ * having this app send back a default it read a minute ago. What they *are* is shown, though, on a
+ * server that says: a button reading "server default" names nothing.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -8663,7 +8640,9 @@ private fun AddFictionSheet(
     options: AddFictionOptions,
     onOptions: (AddFictionOptions) -> Unit,
     canPickVoice: Boolean,
-    voices: List<MobileVoice>?,
+    /** Null until the catalogue has loaded, and on a server that publishes none. */
+    catalogue: VoiceCatalogue?,
+    favourites: VoiceFavouritesState,
     isAdding: Boolean,
     /** The server's own refusal, kept in front of the URL that caused it. Null when nothing failed. */
     message: String?,
@@ -8672,10 +8651,10 @@ private fun AddFictionSheet(
 ) {
     // The chapter count is text while it is being edited: a field that snaps back to the last valid
     // number on every keystroke cannot be cleared to type a new one.
-    var limitText by rememberSaveable(options.sync.limit) {
-        mutableStateOf(options.sync.limit?.toString() ?: "25")
-    }
+    var limitText by rememberSaveable { mutableStateOf(options.sync.limit.toString()) }
     var showVoices by rememberSaveable { mutableStateOf(false) }
+    val voices = catalogue?.voices
+    val defaultVoice = catalogue?.defaultVoice
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
         if (showVoices && voices != null) {
@@ -8686,6 +8665,10 @@ private fun AddFictionSheet(
                     onOptions(options.copy(voice = chosen))
                     showVoices = false
                 },
+                defaultVoice = defaultVoice,
+                favourites = favourites.names,
+                onToggleFavourite = favourites.toggleOrNull(),
+                favouritesError = favourites.error,
             )
             return@ModalBottomSheet
         }
@@ -8715,40 +8698,34 @@ private fun AddFictionSheet(
             )
 
             HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-            MetaText(text = "// Convert to start with", color = AarisColor.Accent)
-            // Three choices rather than a checkbox and a number, because "all" is not a quantity
-            // and hiding it inside an empty field is how it became the silent default in the first
-            // place. Chips state the whole answer: NEWEST 25, OLDEST 25, or EVERY CHAPTER.
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SyncDirection.entries.forEach { direction ->
-                    val isSelected = !options.sync.isEverything && options.sync.direction == direction
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = {
-                            onOptions(
-                                options.copy(
-                                    sync = InitialSync(
-                                        limit = parseSyncLimit(limitText, InitialSync.Default.limit!!),
-                                        direction = direction,
-                                    ),
-                                ),
-                            )
-                        },
-                        label = { Text(direction.label) },
-                        shape = RectangleShape,
-                    )
-                }
-                FilterChip(
-                    selected = options.sync.isEverything,
-                    onClick = { onOptions(options.copy(sync = InitialSync(limit = null))) },
-                    label = { Text(labelCase("Everything")) },
-                    shape = RectangleShape,
+            MetaText(text = "// Where should listening start?", color = AarisColor.Accent)
+            // Three answers, each a whole sentence, because "all" is not a quantity and "recent" is
+            // not a number the listener should have to know. The same three, in the same order, as
+            // the web form's radios.
+            Column(modifier = Modifier.selectableGroup()) {
+                SyncModeRow(
+                    title = "From the beginning",
+                    subtitle = "Every chapter, starting with the first",
+                    selected = options.sync.mode == SyncMode.All,
+                    enabled = !isAdding,
+                    onSelect = { onOptions(options.copy(sync = options.sync.copy(mode = SyncMode.All))) },
+                )
+                SyncModeRow(
+                    title = "Only recent chapters",
+                    subtitle = "The latest ${InitialSync.RecentLimit}, then new ones as they come",
+                    selected = options.sync.mode == SyncMode.Recent,
+                    enabled = !isAdding,
+                    onSelect = { onOptions(options.copy(sync = options.sync.copy(mode = SyncMode.Recent))) },
+                )
+                SyncModeRow(
+                    title = "Only import",
+                    subtitle = "A number of chapters you choose, from either end",
+                    selected = options.sync.mode == SyncMode.Partial,
+                    enabled = !isAdding,
+                    onSelect = { onOptions(options.copy(sync = options.sync.copy(mode = SyncMode.Partial))) },
                 )
             }
-            if (!options.sync.isEverything) {
+            if (options.sync.mode == SyncMode.Partial) {
                 OutlinedTextField(
                     value = limitText,
                     onValueChange = { typed ->
@@ -8757,9 +8734,7 @@ private fun AddFictionSheet(
                         limitText = digits
                         onOptions(
                             options.copy(
-                                sync = options.sync.copy(
-                                    limit = parseSyncLimit(digits, options.sync.limit ?: 25),
-                                ),
+                                sync = options.sync.copy(limit = parseSyncLimit(digits, options.sync.limit)),
                             ),
                         )
                     },
@@ -8769,11 +8744,28 @@ private fun AddFictionSheet(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // FIRST before LAST, as the web form has them.
+                    listOf(SyncDirection.First, SyncDirection.Last).forEach { direction ->
+                        FilterChip(
+                            selected = options.sync.direction == direction,
+                            onClick = {
+                                onOptions(options.copy(sync = options.sync.copy(direction = direction)))
+                            },
+                            enabled = !isAdding,
+                            label = { Text(direction.label) },
+                            shape = RectangleShape,
+                        )
+                    }
+                }
             }
+            MetaText(text = options.sync.summary, color = AarisColor.Muted)
             MetaText(
-                text = options.sync.summary +
-                    if (options.sync.isEverything) " — this can be hours of narration" else "",
-                color = if (options.sync.isEverything) AarisColor.Warning else AarisColor.Muted,
+                text = "More can be fetched later: MORE on the book's screen, then Fetch chapters.",
+                color = AarisColor.Dim,
             )
 
             HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
@@ -8786,11 +8778,11 @@ private fun AddFictionSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = when {
-                            voices == null -> "LOADING VOICES"
-                            options.voice == null -> "VOICE · SERVER DEFAULT"
-                            else -> "VOICE · ${shortVoiceName(options.voice!!, null)}"
-                        },
+                        text = addFictionVoiceLabel(
+                            isLoaded = voices != null,
+                            chosen = options.voice,
+                            defaultVoice = defaultVoice,
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -8800,40 +8792,36 @@ private fun AddFictionSheet(
                 value = options.rate.orEmpty(),
                 onValueChange = { onOptions(options.copy(rate = it)) },
                 label = { Text(labelCase("Speech rate")) },
-                placeholder = { Text("+0%") },
+                placeholder = { Text(catalogue?.defaultRate ?: "+0%") },
                 singleLine = true,
                 enabled = !isAdding,
                 modifier = Modifier.fillMaxWidth(),
             )
             options.rateProblem.let { problem ->
                 MetaText(
-                    text = problem
-                        ?: "Left blank, the server's own default applies. +10% is faster, -5% slower.",
+                    text = problem ?: buildString {
+                        append("Left blank, the server's own default")
+                        catalogue?.defaultRate?.let { append(" ($it)") }
+                        append(" applies. +10% is faster, -5% slower.")
+                    },
                     color = if (problem == null) AarisColor.Dim else AarisColor.Danger,
                 )
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = MinTouchTargetSize)
-                    .toggleable(
-                        value = options.enabled,
-                        role = Role.Switch,
-                        enabled = !isAdding,
-                        onValueChange = { onOptions(options.copy(enabled = it)) },
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "Check for new chapters", style = MaterialTheme.typography.titleMedium)
-                    MetaText(
-                        text = "Off tracks the book without polling the source for more.",
-                        color = AarisColor.Dim,
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(checked = options.enabled, onCheckedChange = null, enabled = !isAdding)
-            }
+            AddFictionSwitchRow(
+                title = "Check for new chapters",
+                subtitle = "Off tracks the book without polling the source for more.",
+                checked = options.enabled,
+                enabled = !isAdding,
+                onCheckedChange = { onOptions(options.copy(enabled = it)) },
+            )
+            AddFictionSwitchRow(
+                title = "Skip announcement posts",
+                subtitle = "Hiatus notices and new-story plugs are listed but not narrated. " +
+                    "Any it gets wrong can be restored from the chapter's row.",
+                checked = options.skipAnnouncements,
+                enabled = !isAdding,
+                onCheckedChange = { onOptions(options.copy(skipAnnouncements = it)) },
+            )
 
             // The server's refusal, verbatim: "Fiction already tracked" and "that is not a URL I
             // can read" are different instructions to the person holding the phone.
@@ -8849,6 +8837,85 @@ private fun AddFictionSheet(
                 Text(if (isAdding) labelCase("Adding") else labelCase("Add book"))
             }
         }
+    }
+}
+
+/** One answer to "Where should listening start?" — a radio with the sentence that explains it. */
+@Composable
+private fun SyncModeRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = MinTouchTargetSize)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onSelect,
+            )
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // The mark is a picture of the row's state, not a control: the row is the target. Square,
+        // because nothing in this theme is round.
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .border(1.dp, if (selected) AarisColor.Accent else AarisColor.ControlOutline),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(AarisColor.Accent),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (selected) AarisColor.Accent else AarisColor.Ink,
+            )
+            MetaText(text = subtitle, color = AarisColor.Dim)
+        }
+    }
+}
+
+@Composable
+private fun AddFictionSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = MinTouchTargetSize)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                enabled = enabled,
+                onValueChange = onCheckedChange,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.titleMedium)
+            MetaText(text = subtitle, color = AarisColor.Dim)
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -9140,6 +9207,13 @@ internal fun FictionDetailHeader(
     onMore: (() -> Unit)? = null,
     /** A request is in flight; the controls that would race it wait for it. */
     isMaintaining: Boolean = false,
+    /**
+     * Open the cover on its own, full size (#564). Null when there is nothing to open.
+     *
+     * The cover is the one picture of the book on this screen and it is drawn at 120 dp, which is
+     * enough to recognise it by and not enough to see who is on it.
+     */
+    onOpenCover: (() -> Unit)? = null,
 ) {
     var descExpanded by remember(fiction.id) { mutableStateOf(false) }
     var descCanExpand by remember(fiction.id) { mutableStateOf(false) }
@@ -9156,6 +9230,13 @@ internal fun FictionDetailHeader(
                 imageUrl = fiction.coverImageUrl,
                 fallback = fiction.title,
                 size = 120,
+                // Spoken as what it is only when it does something. Left alone it stays the
+                // decoration it was (#355): the title beside it is the label.
+                modifier = onOpenCover?.let { open ->
+                    Modifier
+                        .clickable(onClickLabel = "view it larger", role = Role.Button, onClick = open)
+                        .semantics { contentDescription = "Cover of ${fiction.title}" }
+                } ?: Modifier,
             )
             Spacer(modifier = Modifier.width(16.dp))
             Column(
@@ -9509,6 +9590,11 @@ internal fun FictionMaintenanceSheet(
     onApplyFilter: (() -> Unit)? = null,
     onRetag: (() -> Unit)? = null,
     onReconvertAll: (() -> Unit)? = null,
+    /**
+     * This server re-narrates in the background and keeps finished chapters playable meanwhile
+     * (1.6.0 on). Only changes what the re-narrate row says about itself.
+     */
+    renarrationIsDeferred: Boolean = false,
     onRetryFailed: (() -> Unit)? = null,
     /** Ask the source for new chapters now (#112). Null on a server without the routes. */
     onPoll: (() -> Unit)? = null,
@@ -9642,8 +9728,7 @@ internal fun FictionMaintenanceSheet(
         onReconvertAll?.let { reconvertAll ->
             AarisActionRow(
                 title = "Re-narrate every chapter",
-                subtitle = "${fiction.totalChapters} chapters, converted again from scratch. This is " +
-                    "the expensive one.",
+                subtitle = renarrateSubtitle(fiction.totalChapters, renarrationIsDeferred),
                 enabled = !isBusy,
                 onClick = reconvertAll,
             )
@@ -9801,6 +9886,12 @@ internal fun FictionEditScreen(
     var voice by rememberSaveable(fiction.id) { mutableStateOf(fiction.voice.orEmpty()) }
     var rate by rememberSaveable(fiction.id) { mutableStateOf(fiction.rate.orEmpty()) }
     var voices by remember(fiction.id) { mutableStateOf<List<MobileVoice>?>(null) }
+    // The server's own default, for the tag on its row. Null before server 1.6.1.
+    var defaultVoice by remember(fiction.id) { mutableStateOf<String?>(null) }
+    val favourites = rememberVoiceFavourites(
+        load = { repository.voiceFavourites() },
+        save = { repository.setVoiceFavourites(it) },
+    )
     var isLoadingVoices by remember(fiction.id) { mutableStateOf(false) }
     var voiceLoadError by remember(fiction.id) { mutableStateOf<String?>(null) }
     var voiceLoadRequest by remember(fiction.id) { mutableStateOf(0) }
@@ -9861,8 +9952,11 @@ internal fun FictionEditScreen(
         }
         isLoadingVoices = true
         voiceLoadError = null
-        runCatching { repository.voices() }
-            .onSuccess { voices = it.orEmpty() }
+        runCatching { repository.voiceCatalogue() }
+            .onSuccess {
+                voices = it?.voices.orEmpty()
+                defaultVoice = it?.defaultVoice
+            }
             .onFailure { voiceLoadError = it.userMessage("Could not load the server's voices.") }
         isLoadingVoices = false
     }
@@ -9941,30 +10035,13 @@ internal fun FictionEditScreen(
             scope.launch {
                 isUploading = true
                 message = null
-                // Off the main thread: the bytes may be coming from a cloud provider, not a file.
-                val picked = withContext(Dispatchers.IO) {
-                    readPickedCover(context.contentResolver, uri)
-                }
-                when (picked) {
-                    is PickedCover.Rejected -> {
-                        isError = true
-                        message = picked.message
-                    }
-
-                    is PickedCover.Ready -> {
-                        val result = runCatching {
-                            repository.uploadFictionCover(fiction.id, picked.bytes, picked.mimeType)
-                        }.getOrElse {
-                            FictionEditResult.Refused(it.userMessage("Could not upload that image."))
-                        }
-                        adopt(
-                            result,
-                            "Cover updated.",
-                            "This server is older than cover uploads. Ask whoever set up your server to update it to change " +
-                                "cover art from here.",
-                        )
-                    }
-                }
+                // The same read-and-send the cover viewer uses, so the two cannot come to disagree
+                // about what is too big or what a 404 means.
+                adopt(
+                    uploadPickedCover(context.contentResolver, repository, fiction.id, uri),
+                    "Cover updated.",
+                    CoverUploadUnsupportedMessage,
+                )
                 isUploading = false
             }
         }
@@ -10233,6 +10310,11 @@ internal fun FictionEditScreen(
         )
     }
 
+    // Read when the picker opens rather than with the form: it is one more request, and only the
+    // picker draws it. Every time, because the list may have been changed in a browser since.
+    LaunchedEffect(showVoicePicker) {
+        if (showVoicePicker) favourites.refresh()
+    }
     if (showVoicePicker) {
         voices?.takeIf { it.isNotEmpty() }?.let { loaded ->
             VoicePickerSheet(
@@ -10243,171 +10325,11 @@ internal fun FictionEditScreen(
                     showVoicePicker = false
                 },
                 onDismiss = { showVoicePicker = false },
+                defaultVoice = defaultVoice,
+                favourites = favourites,
             )
         }
     }
-}
-
-/**
- * The server's several-hundred-row voice catalogue, grouped into something a phone can browse.
- *
- * Search opens every matching group because making someone guess which locale a name belongs to is
- * exactly what search should remove. With no query, one group is open at a time and the fiction's
- * current locale starts open, so the sheet stays compact without hiding the nearby alternatives.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun VoicePickerSheet(
-    voices: List<MobileVoice>,
-    current: String?,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
-        VoicePickerContent(voices = voices, current = current, onSelect = onSelect)
-    }
-}
-
-/**
- * The picker itself, with no sheet around it.
- *
- * Split out so the add-fiction form can offer the same control without a second [ModalBottomSheet]
- * inside the one it already lives in — nested sheets fight over the scrim and the back gesture, and
- * the catalogue is the same several hundred rows either way.
- */
-@Composable
-internal fun VoicePickerContent(
-    voices: List<MobileVoice>,
-    current: String?,
-    onSelect: (String) -> Unit,
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    val groups = remember(voices, current, query) {
-        voiceGroups(voices = voices, current = current, query = query)
-    }
-    var expandedLocale by rememberSaveable(current) {
-        mutableStateOf(initiallyExpandedVoiceLocale(voiceGroups(voices, current), current))
-    }
-    LaunchedEffect(groups, query) {
-        if (query.isBlank() && groups.none { it.locale == expandedLocale }) {
-            expandedLocale = initiallyExpandedVoiceLocale(groups, current)
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        MetaText(text = "// Choose voice", color = AarisColor.Accent)
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = { Text(labelCase("Search name or locale")) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (groups.isEmpty()) {
-            MetaText(
-                text = "No voice matches that search.",
-                color = AarisColor.Dim,
-                modifier = Modifier.padding(vertical = 20.dp),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 560.dp)
-                    .selectableGroup(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-            ) {
-                groups.forEach { group ->
-                    val isExpanded = query.isNotBlank() || expandedLocale == group.locale
-                    item(key = "voice-locale-${group.locale}") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .sizeIn(minHeight = 48.dp)
-                                .clickable(enabled = query.isBlank(), role = Role.Button) {
-                                    expandedLocale = group.locale.takeUnless {
-                                        it == expandedLocale
-                                    }
-                                }
-                                .semantics {
-                                    stateDescription = if (isExpanded) "Expanded" else "Collapsed"
-                                    contentDescription = "${group.label}, ${group.locale}, " +
-                                        "${group.voices.size} voices"
-                                }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(text = group.label, style = MaterialTheme.typography.titleMedium)
-                                MetaText(
-                                    text = "${group.locale}  ·  ${group.voices.size} voices",
-                                    color = AarisColor.Dim,
-                                )
-                            }
-                            if (query.isBlank()) {
-                                Icon(
-                                    imageVector = if (isExpanded) {
-                                        Icons.Default.KeyboardArrowUp
-                                    } else {
-                                        Icons.Default.KeyboardArrowDown
-                                    },
-                                    contentDescription = null,
-                                    tint = AarisColor.Muted,
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = AarisColor.Line)
-                    }
-                    if (isExpanded) {
-                        itemsIndexed(
-                            items = group.voices,
-                            key = { _, choice -> "voice-${choice.name}" },
-                        ) { _, choice ->
-                            VoiceChoiceRow(
-                                choice = choice,
-                                selected = choice.name == current,
-                                onSelect = { onSelect(choice.name) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun VoiceChoiceRow(
-    choice: VoiceChoice,
-    selected: Boolean,
-    onSelect: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .sizeIn(minHeight = 56.dp)
-            .selectable(selected = selected, onClick = onSelect, role = Role.RadioButton)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = choice.shortName, color = if (selected) AarisColor.Accent else AarisColor.Ink)
-            MetaText(text = choice.detail, color = AarisColor.Dim)
-        }
-        if (selected) {
-            Icon(
-                imageVector = Icons.Default.Check,
-                contentDescription = null,
-                tint = AarisColor.Accent,
-            )
-        }
-    }
-    HorizontalDivider(color = AarisColor.LineSoft)
 }
 
 /** What a `metadata_overrides` name is called on screen. */
@@ -10489,10 +10411,17 @@ private fun CoverFill(imageUrl: String?, fallback: String, modifier: Modifier, b
 }
 
 @Composable
-private fun CoverThumb(imageUrl: String?, fallback: String, size: Int = 64) {
+private fun CoverThumb(
+    imageUrl: String?,
+    fallback: String,
+    /** Applied inside the square, so a click on it is bounded by the cover and not by its parent. */
+    modifier: Modifier = Modifier,
+    size: Int = 64,
+) {
     Box(
         modifier = Modifier
             .size(size.dp)
+            .then(modifier)
             .background(AarisColor.BgInput)
             .border(1.dp, AarisColor.Line),
         contentAlignment = Alignment.Center,

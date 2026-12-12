@@ -29,7 +29,6 @@ import dk.perspektiva.ttsroad.nav.AppScreen
 import dk.perspektiva.ttsroad.player.ControllerConnector
 import dk.perspektiva.ttsroad.player.FakePlayer
 import dk.perspektiva.ttsroad.player.PlaybackController
-import dk.perspektiva.ttsroad.player.SleepTimerStop
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -116,7 +115,6 @@ class JumpBackOfferUiTest {
             record(awake, "chapter:10", 7, 10, "Fell asleep here", "Book", 12_000L)
             record(stopped, "chapter:11", 7, 11, "Morning chapter", "Book", 55_000L)
         }
-        ServiceLocator.sleepTimerStops(context).record(SleepTimerStop(stopped, awake))
         player = JumpOfferPlayer()
         mediaSession = MediaSession.Builder(context, player).build()
         controller = PlaybackController(context, ServiceLocator.tokenStore(context),
@@ -163,16 +161,6 @@ class JumpBackOfferUiTest {
         }
         compose.onNodeWithText("KEEP").performClick()
         compose.onNodeWithText("MARK AS UNPLAYED?").assertDoesNotExist()
-    }
-
-    @Test
-    fun `banner resume there opens the player with the unmark offer`() {
-        show(AppScreen.Library)
-        compose.waitUntil(10_000) {
-            compose.onAllNodes(androidx.compose.ui.test.hasText("RESUME THERE")).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("RESUME THERE").performClick()
-        assertOffer()
     }
 
     @Test

@@ -2,9 +2,11 @@ package dk.perspektiva.ttsroad
 
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -235,9 +237,59 @@ class PlayerLayoutTest {
             .assertHeightIsAtLeast(48.dp)
     }
 
+    /**
+     * #564: a book-shaped cover was "really small and centered". The frame kept the cover's 7:10
+     * shape inside whatever height the controls left, so on a phone its width was a function of
+     * that height alone. It now takes the width and crops the cover to the room.
+     */
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `the artwork fills the width of a phone`() {
+        renderPlayer()
+
+        // 360 dp less the player's 24 dp margins.
+        compose.onNodeWithTag(PlayerArtworkTag).assertWidthIsEqualTo(312.dp)
+        // And it did not buy that width by pushing the transport off the screen.
+        compose.onNodeWithContentDescription("Pause").assertIsDisplayed()
+        compose.onNode(hasScrollAction()).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `tapping the artwork opens the cover`() {
+        var opened = 0
+        renderPlayer(onOpenCover = { opened++ })
+
+        compose.onNodeWithContentDescription(CoverLabel).performClick()
+
+        assertEquals(1, opened)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w640dp-h360dp")
+    fun `the landscape thumbnail opens the cover too`() {
+        var opened = 0
+        renderPlayer(onOpenCover = { opened++ })
+
+        compose.onNodeWithContentDescription(CoverLabel).performScrollTo().performClick()
+
+        assertEquals(1, opened)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `artwork with nothing to open is not offered as a control`() {
+        // No cover, so no callback: the frame stays the decoration it always was (#355) rather
+        // than a button that opens an empty viewer.
+        renderPlayer()
+
+        compose.onNodeWithContentDescription(CoverLabel).assertDoesNotExist()
+    }
+
     private fun renderPlayer(
         onTogglePlayPause: () -> Unit = {},
         skipSilence: Boolean = false,
+        onOpenCover: (() -> Unit)? = null,
     ) {
         compose.setContent {
             TtsRoadTheme {
@@ -278,8 +330,14 @@ class PlayerLayoutTest {
                     onOpenJumpBack = {},
                     onOpenChapters = {},
                     onOpenQueue = {},
+                    onOpenCover = onOpenCover,
                 )
             }
         }
+    }
+
+    private companion object {
+        /** What the artwork is called once it does something: the book's title, not the chapter's. */
+        const val CoverLabel = "Cover of Some Very Long Serial Indeed"
     }
 }

@@ -206,7 +206,7 @@ calls `updateAll`. Three rules:
   composition — the launcher is handed pixels, not a URL, and that loader is what keeps the bearer
   token off Royal Road/CDN origins.
 
-**Most UI is one very large file.** `MainActivity.kt` is ~9.8k lines and holds ~80 screens and
+**Most UI is one very large file.** `MainActivity.kt` is ~11k lines and holds ~90 screens and
 components as private composables. **Do not read it whole — it will exhaust your context before you
 have done any work.** Find the composable with `grep -n "fun TheName" MainActivity.kt`, then read
 that range; `docs/MainActivity-map.md` lists every composable with its line number. Line numbers
@@ -214,7 +214,8 @@ drift with edits, so grep to confirm rather than trusting the map's numbers.
 
 Screens that grew their own file live at the package root next to it (`NewChaptersScreen.kt`,
 `ListeningStatsScreen.kt`, `ServerLogsScreen.kt`, `AccountSecuritySettings.kt`,
-`ServerStorageSettings.kt`, `RecentListeningSettings.kt`). Extracting a screen from `MainActivity.kt`
+`ServerStorageSettings.kt`, `RecentListeningSettings.kt`, `VoicePicker.kt`, `CoverViewer.kt`,
+`PlayerArtwork.kt`). Extracting a screen from `MainActivity.kt`
 into one of those is welcome when you are already editing it; keep the composable private unless the
 tests need it, in which case `internal`.
 

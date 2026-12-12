@@ -38,7 +38,9 @@ object CapabilityCatalog {
         "listening_state_backup",
         "listening_stats",
         "account_security",
+        "session_proof",
         "audiobook_export",
+        "audiobook_encoding",
         "ebook_export",
         "logs",
         "storage",
@@ -46,6 +48,8 @@ object CapabilityCatalog {
         "voice_preview",
         "signed_audio_urls",
         "live_events",
+        "fiction_hunt",
+        "hunt_activity",
     )
 
     private val labels: Map<String, String> = mapOf(
@@ -73,7 +77,9 @@ object CapabilityCatalog {
         "listening_state_backup" to "Back up your progress",
         "listening_stats" to "Listening statistics",
         "account_security" to "Password and two-factor",
+        "session_proof" to "Check another address is this server",
         "audiobook_export" to "Audiobook exports",
+        "audiobook_encoding" to "Build audiobook files",
         "ebook_export" to "Download EPUBs",
         "logs" to "Server logs",
         "storage" to "Server disk usage",
@@ -81,6 +87,8 @@ object CapabilityCatalog {
         "voice_preview" to "Voice previews",
         "signed_audio_urls" to "Signed audio links",
         "live_events" to "Live updates",
+        "fiction_hunt" to "Fiction Hunt ratings and notes",
+        "hunt_activity" to "Fiction Hunt activity history",
     )
 
     /**
@@ -92,6 +100,11 @@ object CapabilityCatalog {
         "voice_preview" to "web only — a preview spends a synthesis request",
         "signed_audio_urls" to "not needed — this app sends a header",
         "live_events" to "browser only",
+        // True on the server and absent here, so each says where the feature actually is rather
+        // than leaving a tick beside something this app has no screen for (#564).
+        "audiobook_encoding" to "an export is started from the web — this app lists the finished ones",
+        "fiction_hunt" to "web only",
+        "hunt_activity" to "web only",
     )
 
     /** The human label for [key], or the raw key when this build has never heard of it. */

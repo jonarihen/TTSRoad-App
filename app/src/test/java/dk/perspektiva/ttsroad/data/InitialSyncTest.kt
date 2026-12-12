@@ -15,16 +15,38 @@ import org.junit.Test
 class InitialSyncTest {
 
     @Test
-    fun `the form opens on the newest 25, matching the web`() {
-        // Not the API's default, which is "everything" — a missing field cannot mean anything else.
-        // The web form has always put Last 25 in front of the person adding the book.
-        assertEquals(25, InitialSync.Default.limit)
-        assertEquals(SyncDirection.Last, InitialSync.Default.direction)
+    fun `the form opens on the whole book, matching the web`() {
+        // The web form's "Where should listening start?" opens on "From the beginning". This used to
+        // open on the newest 25, which was the web's default until the server's #396 — so the same
+        // book added from the phone and from the browser started in different places.
+        assertEquals(SyncMode.All, InitialSync.Default.mode)
+        assertTrue(InitialSync.Default.isEverything)
+        assertEquals(AddFictionOptions().sync, InitialSync.Default)
     }
 
     @Test
-    fun `a bounded window sends both the limit and the direction`() {
-        val body = AddFictionOptions(sync = InitialSync(50, SyncDirection.First))
+    fun `everything sends no limit, which is exactly what the server reads as all`() {
+        val body = AddFictionOptions(sync = InitialSync(SyncMode.All)).toRequest("12345")
+
+        assertNull(body.syncLimit)
+        // Meaningless without a limit, and sending it would imply a direction was in play.
+        assertNull(body.syncDirection)
+    }
+
+    @Test
+    fun `only recent chapters is the web's latest ten`() {
+        // The number and the direction are the form's, not the field's: whatever was last typed
+        // into "only import" must not leak into a choice that never showed it.
+        val body = AddFictionOptions(sync = InitialSync(SyncMode.Recent, 300, SyncDirection.First))
+            .toRequest("https://example.test/fiction/1")
+
+        assertEquals(10, body.syncLimit)
+        assertEquals("last", body.syncDirection)
+    }
+
+    @Test
+    fun `only import sends both the count and the end it counts from`() {
+        val body = AddFictionOptions(sync = InitialSync(SyncMode.Partial, 50, SyncDirection.First))
             .toRequest("https://example.test/fiction/1")
 
         assertEquals(50, body.syncLimit)
@@ -32,12 +54,21 @@ class InitialSyncTest {
     }
 
     @Test
-    fun `everything sends no limit, which is exactly what the server reads as all`() {
-        val body = AddFictionOptions(sync = InitialSync(limit = null)).toRequest("12345")
+    fun `only import opens on the last 25, as the web field does`() {
+        val body = AddFictionOptions(sync = InitialSync(SyncMode.Partial)).toRequest("1")
 
-        assertNull(body.syncLimit)
-        // Meaningless without a limit, and sending it would imply a direction was in play.
-        assertNull(body.syncDirection)
+        assertEquals(25, body.syncLimit)
+        assertEquals("last", body.syncDirection)
+    }
+
+    @Test
+    fun `the typed count survives a look at another choice`() {
+        // Tapping "From the beginning" and back again should find the number that was typed.
+        val typed = InitialSync(SyncMode.Partial, 40, SyncDirection.First)
+        val away = typed.copy(mode = SyncMode.All)
+
+        assertNull(away.wireLimit)
+        assertEquals(typed, away.copy(mode = SyncMode.Partial))
     }
 
     @Test
@@ -64,9 +95,13 @@ class InitialSyncTest {
 
     @Test
     fun `the summary says what will actually happen`() {
-        assertEquals("The 25 newest chapters", InitialSync(25, SyncDirection.Last).summary)
-        assertEquals("The oldest chapter only", InitialSync(1, SyncDirection.First).summary)
-        assertTrue(InitialSync(limit = null).summary.contains("Every chapter"))
+        assertEquals("Every chapter, from the first", InitialSync(SyncMode.All).summary)
+        assertEquals(
+            "The latest 10 chapters, then new ones as they come",
+            InitialSync(SyncMode.Recent).summary,
+        )
+        assertEquals("The last 25 chapters", InitialSync(SyncMode.Partial, 25, SyncDirection.Last).summary)
+        assertEquals("The first chapter only", InitialSync(SyncMode.Partial, 1, SyncDirection.First).summary)
     }
 
     @Test
@@ -99,5 +134,13 @@ class InitialSyncTest {
     @Test
     fun `turning off polling is sent, because the server defaults it on`() {
         assertEquals(false, AddFictionOptions(enabled = false).toRequest("1").enabled)
+    }
+
+    @Test
+    fun `announcement posts are skipped unless the switch is turned off`() {
+        // On by default, like the web's checkbox — and always stated rather than left to the server,
+        // so that "off" is something the request says and not something an absence might mean.
+        assertEquals(true, AddFictionOptions().toRequest("1").skipAnnouncements)
+        assertEquals(false, AddFictionOptions(skipAnnouncements = false).toRequest("1").skipAnnouncements)
     }
 }

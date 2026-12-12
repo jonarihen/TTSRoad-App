@@ -792,6 +792,12 @@ data class MaintenanceResponse(
     @param:Json(name = "chapter_id") val chapterId: Int? = null,
     /** Chapters requeued — by `retry-failed`, `retry-all-failed` or `reconvert-all`. */
     @param:Json(name = "reset_count") val resetCount: Int? = null,
+    /**
+     * Of [resetCount], how many keep their audio and stay playable until each is re-narrated in
+     * the background. `reconvert-all` only, and null before server 1.6.0 — where every chapter
+     * was reset at once and the whole book left the player until it had been converted again.
+     */
+    @param:Json(name = "deferred_count") val deferredCount: Int? = null,
     /** MP3s whose tags were rewritten by `retag`. */
     @param:Json(name = "file_count") val fileCount: Int? = null,
     /** Chapters the filter took out. Never un-excludes: a hand-excluded chapter had a reason. */
@@ -1393,9 +1399,10 @@ data class PlaybackSyncResponse(
 /**
  * `POST /api/mobile/fictions` — track a new fiction by URL or bare Royal Road id.
  *
- * Only `fiction_url` is sent. Voice, rate and the sync window all have server-side defaults, and a
- * phone is the wrong place to be choosing a TTS voice for a whole serial — the fiction screen and
- * the web console are both better homes for that than a paste-a-URL box.
+ * The same body the web console's add form posts, and since #564 filled in from the same choices.
+ * Every field but the URL is optional, and null means "let the server decide": that keeps the body
+ * readable by a server too old to know a newer field, and keeps the app from sending back a default
+ * it read a minute ago.
  */
 data class AddFictionRequest(
     @param:Json(name = "fiction_url") val fictionUrl: String,
@@ -1413,13 +1420,20 @@ data class AddFictionRequest(
      *
      * The server reads a **missing or zero** value as *every chapter*: `add_fiction` branches on
      * `if body.sync_limit:` and otherwise calls `poll_and_process_fiction(..., True)`. This app
-     * sent only `fiction_url`, so adding a 400-chapter serial from a phone queued four hundred
-     * chapters of TTS — while the web form, which posts the same body, defaults to the last 25.
-     * Null still means all; it is now something the user chooses rather than something they get.
+     * once sent only `fiction_url`, so every add queued a whole backlog nobody had chosen. Null
+     * still means all — and all is now the default, as it is on the web form (#564) — but it is the
+     * answer to a question the sheet asks, not what an add happens to get.
      */
     @param:Json(name = "sync_limit") val syncLimit: Int? = null,
     /** Which end of the backlog [syncLimit] counts from: `last` or `first`. */
     @param:Json(name = "sync_direction") val syncDirection: String? = null,
+    /**
+     * Whether announcement posts — hiatus notices, new-story plugs — arrive excluded.
+     *
+     * The server defaults it to true, and one too old to know the field ignores it, so sending it
+     * is only ever the difference between the default and an explicit "narrate them".
+     */
+    @param:Json(name = "skip_announcements") val skipAnnouncements: Boolean? = null,
 )
 
 /** What `POST` answers: the newly tracked row under `fiction`. */
@@ -1484,6 +1498,16 @@ data class FictionUpdateRequest(
 data class VoicesResponse(
     @param:Json(name = "api_version") val apiVersion: Int = 1,
     val voices: List<MobileVoice> = emptyList(),
+    /**
+     * The voice a fiction added without one is narrated with. Null before server 1.6.1.
+     *
+     * Only ever shown, never sent back: an add that leaves the voice alone still omits it, so the
+     * server applies whatever default it holds when the request arrives rather than the one this
+     * app happened to read a minute earlier.
+     */
+    @param:Json(name = "default_voice") val defaultVoice: String? = null,
+    /** The matching rate, e.g. `+0%`. Null before server 1.6.1. */
+    @param:Json(name = "default_rate") val defaultRate: String? = null,
 )
 
 /**

@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -297,6 +299,40 @@ class FictionHeaderLayoutTest {
         compose.onNodeWithText("RESUME").performClick()
 
         assertEquals(36, played?.resolvedChapterId)
+    }
+
+    @Test
+    fun `the cover opens on its own when tapped`() {
+        // #564: the one picture of the book on this screen is drawn 120 dp wide, which is enough
+        // to recognise it by and not enough to see who is on it.
+        var opened = 0
+        compose.setContent {
+            TtsRoadTheme {
+                FictionDetailHeader(
+                    fiction = fiction,
+                    chapters = chapters,
+                    onPlay = {},
+                    onOpenCover = { opened++ },
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription("Cover of Ashes of the Sun")
+            .assertHasClickAction()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun `a cover with nothing to open stays decoration`() {
+        // No callback — a reader looking at a book that has no cover. Announcing "Cover of …" as a
+        // button that opens nothing is worse than the silence it had (#355).
+        render()
+
+        compose.onNodeWithContentDescription("Cover of Ashes of the Sun").assertDoesNotExist()
     }
 
     @Test

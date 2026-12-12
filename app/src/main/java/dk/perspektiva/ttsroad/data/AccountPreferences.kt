@@ -91,6 +91,16 @@ object AccountPreferenceKeys {
      */
     const val QueueWhenEmpty = "queue_when_empty"
 
+    /**
+     * The narrators this account has starred in a voice picker — at most twelve short names.
+     *
+     * Outside [Synced] for the same reason as [QueueWhenEmpty]: there is no local copy to
+     * reconcile. The picker reads the list when it opens and PATCHes it when a star is tapped, so
+     * a voice starred here is starred in the web console's picker and the other way round. See
+     * `voiceFavouritesFrom` and `toggledVoiceFavourite`.
+     */
+    const val VoiceFavourites = "voice_favourites"
+
     /** Keys this client reads and writes. Anything else on the account is left untouched. */
     val Synced: Set<String> = setOf(
         HidePlayed,

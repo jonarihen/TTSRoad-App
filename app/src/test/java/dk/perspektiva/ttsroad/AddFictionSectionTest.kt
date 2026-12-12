@@ -1,14 +1,19 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -49,6 +54,16 @@ class AddFictionSectionTest {
         }
     }
 
+    /**
+     * Activate a control through its semantics action rather than by a touch at its coordinates.
+     *
+     * The sheet opens half-height on this window, so a row lower down the form can be composed and
+     * still be below the fold. A touch aimed there lands on nothing; the action is what TalkBack
+     * would invoke, and it does not care where the row is.
+     */
+    private fun SemanticsNodeInteraction.select(): SemanticsNodeInteraction =
+        performSemanticsAction(SemanticsActions.OnClick)
+
     @Test
     fun `a server that takes both offers both`() {
         render(canAddByUrl = true, canUploadEpub = true)
@@ -66,33 +81,70 @@ class AddFictionSectionTest {
     }
 
     @Test
-    fun `the form opens on the newest 25, not on the whole backlog`() {
-        // The bug this control exists for. With no sync_limit the server converts *every* chapter
-        // — `add_fiction` branches on `if body.sync_limit:` — so the form opening on anything but a
-        // bounded window is how a 400-chapter serial quietly becomes 400 chapters of TTS.
+    fun `the form opens on the whole book, as the web form does`() {
+        // The web asks "Where should listening start?" and opens on the beginning. This sheet used
+        // to open on the newest 25 — the web's default before the server's #396 — so the same book
+        // started in a different place depending on which screen it was added from (#564).
         render(canAddByUrl = true, canUploadEpub = false)
         compose.onNodeWithText("ADD BOOK").performClick()
 
         compose.onNodeWithText("BOOK URL OR ID").assertIsDisplayed()
-        compose.onNodeWithText("NEWEST").assertIsSelected()
-        compose.onNodeWithText("EVERYTHING").assertIsNotSelected()
+        compose.onNodeWithText("From the beginning").assertIsSelected()
+        compose.onNodeWithText("Only recent chapters").assertIsNotSelected()
+        compose.onNodeWithText("Only import").assertIsNotSelected()
+        // The count belongs to "only import" and is not offered while another answer is chosen.
+        compose.onNodeWithText("HOW MANY CHAPTERS").assertDoesNotExist()
         // Existence rather than display: on a 640 dp window the sheet does not open tall enough
         // to reach its own summary line, and what this test is about is the value the form starts
-        // with, not where that line lands. The two chip assertions above are the on-screen half.
-        compose.onNodeWithText("THE 25 NEWEST CHAPTERS").assertExists()
+        // with, not where that line lands.
+        compose.onNodeWithText("EVERY CHAPTER, FROM THE FIRST").assertExists()
     }
 
     @Test
-    fun `choosing everything says what it costs`() {
-        // "All chapters" is a legitimate choice and a slow one, and the only place that is visible
-        // before it is made is this line.
+    fun `only recent chapters is one tap and asks for no number`() {
         render(canAddByUrl = true, canUploadEpub = false)
         compose.onNodeWithText("ADD BOOK").performClick()
-        compose.onNodeWithText("EVERYTHING").performClick()
+        compose.onNodeWithText("Only recent chapters").select()
 
+        compose.onNodeWithText("Only recent chapters").assertIsSelected()
+        compose.onNodeWithText("From the beginning").assertIsNotSelected()
         compose.onNodeWithText("HOW MANY CHAPTERS").assertDoesNotExist()
-        compose.onNodeWithText("hours of narration", substring = true, ignoreCase = true)
-            .assertExists()
+        compose.onNodeWithText("THE LATEST 10 CHAPTERS, THEN NEW ONES AS THEY COME").assertExists()
+    }
+
+    @Test
+    fun `only import asks how many and from which end`() {
+        render(canAddByUrl = true, canUploadEpub = false)
+        compose.onNodeWithText("ADD BOOK").performClick()
+        compose.onNodeWithText("Only import").select()
+
+        compose.onNodeWithText("Only import").assertIsSelected()
+        compose.onNodeWithText("HOW MANY CHAPTERS").assertExists()
+        // Last 25, which is what the web's own field holds before anything is typed.
+        compose.onNodeWithText("LAST").assertIsSelected()
+        compose.onNodeWithText("FIRST").assertIsNotSelected()
+        compose.onNodeWithText("THE LAST 25 CHAPTERS").assertExists()
+
+        compose.onNodeWithText("FIRST").select()
+
+        compose.onNodeWithText("FIRST").assertIsSelected()
+        compose.onNodeWithText("THE FIRST 25 CHAPTERS").assertExists()
+    }
+
+    @Test
+    fun `announcement posts are skipped unless the switch is turned off`() {
+        // The web form's checkbox, and on like it. The app used to send nothing, which the server
+        // reads as on — so this was already the behaviour, with no way to say otherwise.
+        render(canAddByUrl = true, canUploadEpub = false)
+        compose.onNodeWithText("ADD BOOK").performClick()
+
+        compose.onNodeWithText("Skip announcement posts").assertIsOn()
+        compose.onNodeWithText("Check for new chapters").assertIsOn()
+
+        compose.onNodeWithText("Skip announcement posts").select()
+
+        compose.onNodeWithText("Skip announcement posts").assertIsOff()
+        compose.onNodeWithText("Check for new chapters").assertIsOn()
     }
 
     @Test

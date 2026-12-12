@@ -33,8 +33,8 @@ fun chaptersPlayedAfter(history: List<HistorySnapshot>, from: HistorySnapshot): 
 /**
  * Jump back to [snap] and, only after it succeeds, raise the unmark offer (#342, #484).
  *
- * Both the jump-back sheet and the library's "Resume there" banner use this, so their offers cannot
- * drift apart. Returns [jump]'s answer: null on success, or a message for the listener.
+ * One function rather than two steps at the call site, so the offer cannot be raised for a jump
+ * that did not happen. Returns [jump]'s answer: null on success, or a message for the listener.
  */
 suspend fun jumpBackAndOffer(
     snap: HistorySnapshot,
