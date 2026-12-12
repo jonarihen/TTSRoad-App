@@ -189,8 +189,11 @@ class CapabilityCatalogTest {
 
     @Test
     fun `features that live on the web say so rather than claiming a tick`() {
-        // Fiction Hunt has no screen in this app, and an export is started from the browser.
-        assertEquals("web only", CapabilityCatalog.note("fiction_hunt", supported = true))
+        // The app saves the Fiction Hunt report (#566) but edits nothing, and captures no activity.
+        assertEquals(
+            "export only — ratings are edited on the web",
+            CapabilityCatalog.note("fiction_hunt", supported = true),
+        )
         assertEquals("web only", CapabilityCatalog.note("hunt_activity", supported = true))
         assertNotNull(CapabilityCatalog.note("audiobook_encoding", supported = true))
         // Used by this app, when switching between addresses of one server.

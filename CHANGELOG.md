@@ -18,6 +18,12 @@ Notable changes to the TTSRoad Android client.
   as selected. Needs server 1.6.1; older servers still say "server default". (#564)
 - "Skip announcement posts" on the add-book sheet, on by default as on the web. Hiatus notices and
   new-story plugs are imported excluded instead of narrated. (#564)
+- Save your Fiction Hunt report from the phone. Settings > Library & sharing > FICTION HUNT gets
+  the same JSON file the web's Hunt page downloads, with the same choices: 30 days, 90 days or all
+  time of recent activity, leave out personal notes, leave out dates and times, and include your
+  feedback history. Choose where to save it, then share it with whichever recommender you like; the
+  app sends it nowhere and keeps no copy. Ratings and notes are still edited on the web. Needs a
+  server with Fiction Hunt. (#566)
 
 ### Changed
 
@@ -34,6 +40,8 @@ Notable changes to the TTSRoad Android client.
   chapters that covers. On an older server the wording is unchanged. (#564)
 - Settings > About names four server features it used to list by their raw keys, and says which of
   them are web-only. (#564)
+- Settings > About no longer calls Fiction Hunt web-only. It says the app saves the export and
+  that ratings are edited on the web. (#566)
 
 ### Removed
 

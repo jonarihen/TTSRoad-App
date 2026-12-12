@@ -214,8 +214,8 @@ drift with edits, so grep to confirm rather than trusting the map's numbers.
 
 Screens that grew their own file live at the package root next to it (`NewChaptersScreen.kt`,
 `ListeningStatsScreen.kt`, `ServerLogsScreen.kt`, `AccountSecuritySettings.kt`,
-`ServerStorageSettings.kt`, `RecentListeningSettings.kt`, `VoicePicker.kt`, `CoverViewer.kt`,
-`PlayerArtwork.kt`). Extracting a screen from `MainActivity.kt`
+`ServerStorageSettings.kt`, `RecentListeningSettings.kt`, `FictionHuntSettings.kt`, `VoicePicker.kt`,
+`CoverViewer.kt`, `PlayerArtwork.kt`). Extracting a screen from `MainActivity.kt`
 into one of those is welcome when you are already editing it; keep the composable private unless the
 tests need it, in which case `internal`.
 

@@ -790,6 +790,28 @@ amount when an alert fired), and nullable `message`. Prefer a nonblank message o
 Backlog alerts arrive directly in `ready` state; announce newly seen ready IDs only after the first
 successful poll. Keep using the server's `playable` and `dismissible` flags for actions.
 
+### Fiction Hunt report
+
+Gate on `fiction_hunt`, treating a missing key as false. The app uses one Hunt route, and only reads
+it:
+
+```http
+GET /api/me/hunt/report?include_notes=true&include_timestamps=true&detailed=false&window_days=30
+```
+
+There is no `/api/mobile/hunt` alias. Bearer auth works here as on every `/api/...` route. The answer
+is a bare JSON object, not a mobile envelope, sent with `Cache-Control: private, no-store`.
+`window_days` is `30`, `90`, or omitted for all time. Anything else is a `422` with a `detail`. The
+`X-TTSRoad-Hunt-Account` header is the web editor's guard against a stale account and is optional.
+The app does not send it.
+
+The app treats the report as opaque. It accepts the document only if `schema` is
+`ttsroad-fiction-hunt`, `version` is a whole number of at least 1, and `fictions` and `exclusions`
+are arrays, which is the check the web export makes. It saves the document with two-space
+indentation and keeps every key, null and number literal as sent. It never caches the report.
+Editing the profile, ratings or notes, Forget, and activity capture (`hunt_activity`) all stay on
+the web. The full contract is in the backend's `build.md` under "Fiction Hunt".
+
 ## Existing API Access
 
 Bearer tokens are also accepted by the existing protected `/api/...` endpoints through backend middleware. That means the Android app can optionally use existing endpoints such as:

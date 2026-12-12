@@ -1988,6 +1988,38 @@ class TtsRoadRepository(
         return withAuthorizedApi { it.importListeningState(mapOf("document" to document)) }.report
     }
 
+    /**
+     * The caller's Fiction Hunt report, checked and laid out for a file (#566).
+     *
+     * A 401 throws, through [authorized], so it ends the session the way it would on any other
+     * call. Any other refusal comes back as [HuntReportResult.Refused] with the server's own
+     * `detail`. For example, a window the route does not accept is a 422 whose wording is better
+     * than anything this app could write. A 200 that is not a report is refused too, before
+     * anything is written, which is the check the web makes before it offers a download.
+     */
+    suspend fun huntReport(options: HuntReportOptions = HuntReportOptions()): HuntReportResult {
+        if (!_currentCapabilities.value.fictionHunt) return HuntReportResult.Unsupported
+        val raw = try {
+            withAuthorizedApi { api ->
+                api.huntReport(
+                    includeNotes = !options.excludeNotes,
+                    includeTimestamps = !options.excludeTimestamps,
+                    detailed = options.detailed,
+                    windowDays = options.window.days,
+                ).use { it.string() }
+            }
+        } catch (e: HttpException) {
+            if (e.code() == 401) throw e
+            return HuntReportResult.Refused(
+                detailMessage(e.response()?.errorBody()?.string()) ?: plainLanguageForStatus(e.code()),
+            )
+        }
+        // A whole account's register can be a few megabytes, and laying it out is CPU work.
+        val json = withContext(Dispatchers.Default) { huntReportFileContents(raw) }
+            ?: return HuntReportResult.Refused(NotAHuntReportMessage)
+        return HuntReportResult.Ready(json)
+    }
+
     // Maintenance (#107, #112). Every call answers a [MaintenanceResponse] or null, and null means
     // exactly one thing: this server does not have the route. A *failure* throws, because unlike the
     // background freshness check these are actions the user pressed a button for and expects to be
