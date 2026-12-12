@@ -100,14 +100,14 @@ class FictionManagementRepositoryTest {
         val request = server.takeRequest()
         assertEquals("/api/mobile/fictions", request.path)
         assertEquals("POST", request.method)
-        // The sync window is the half that used to be missing. Without `sync_limit` the server
-        // branches to `poll_and_process_fiction(..., True)` and converts the *entire* backlog, so
-        // an add from this app quietly queued every chapter a serial had. `voice` and `rate` stay
-        // absent while untouched, which is what lets the server's own defaults apply — and what
-        // keeps this body readable by a server too old to know the newer fields.
+        // An add with nothing chosen is the web form's default: the whole book, from the first
+        // chapter, which on the wire is the *absence* of `sync_limit` — the server branches on it.
+        // `voice` and `rate` stay absent while untouched, which is what lets the server's own
+        // defaults apply, and what keeps this body readable by a server too old to know the newer
+        // fields. `skip_announcements` is stated either way, so "off" is never an inference.
         assertEquals(
             """{"fiction_url":"https://www.royalroad.com/fiction/12345",""" +
-                """"enabled":true,"sync_limit":25,"sync_direction":"last"}""",
+                """"enabled":true,"skip_announcements":true}""",
             request.body.readUtf8(),
         )
         assertTrue(result is FictionAddResult.Added)
@@ -126,7 +126,48 @@ class FictionManagementRepositoryTest {
         server.takeRequest()
         assertEquals(
             """{"fiction_url":"https://www.royalroad.com/fiction/12345",""" +
-                """"enabled":true,"sync_limit":25,"sync_direction":"last"}""",
+                """"enabled":true,"skip_announcements":true}""",
+            server.takeRequest().body.readUtf8(),
+        )
+    }
+
+    @Test
+    fun `a chosen window, voice and rate are all on the wire`() = runTest {
+        // Everything the sheet can say, in one body: "only import the first 40", a narrator, a
+        // pace, no polling, and announcement posts narrated after all.
+        val repository = repository()
+        server.enqueue(json("""{"status": "ok", "fiction": {"id": 7, "title": "Ashfall"}}""", 201))
+
+        repository.addFiction(
+            "12345",
+            AddFictionOptions(
+                sync = InitialSync(SyncMode.Partial, 40, SyncDirection.First),
+                voice = "en-GB-SoniaNeural",
+                rate = "10",
+                enabled = false,
+                skipAnnouncements = false,
+            ),
+        )
+
+        server.takeRequest()
+        assertEquals(
+            """{"fiction_url":"12345","voice":"en-GB-SoniaNeural","rate":"+10%","enabled":false,""" +
+                """"sync_limit":40,"sync_direction":"first","skip_announcements":false}""",
+            server.takeRequest().body.readUtf8(),
+        )
+    }
+
+    @Test
+    fun `only recent chapters is the latest ten on the wire`() = runTest {
+        val repository = repository()
+        server.enqueue(json("""{"status": "ok", "fiction": {"id": 7, "title": "Ashfall"}}""", 201))
+
+        repository.addFiction("12345", AddFictionOptions(sync = InitialSync(SyncMode.Recent)))
+
+        server.takeRequest()
+        assertEquals(
+            """{"fiction_url":"12345","enabled":true,"sync_limit":10,"sync_direction":"last",""" +
+                """"skip_announcements":true}""",
             server.takeRequest().body.readUtf8(),
         )
     }

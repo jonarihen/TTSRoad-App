@@ -1921,10 +1921,48 @@ class TtsRoadRepository(
      * account; it is storing the choice that a non-admin gets a 403 for. So the gate is not about
      * this request at all, it is about the `PATCH` the picker exists to make.
      */
-    suspend fun voices(): List<MobileVoice>? {
+    suspend fun voices(): List<MobileVoice>? = voiceCatalogue()?.voices
+
+    /**
+     * [voices], together with the voice and rate a fiction gets when none is chosen (#564).
+     *
+     * Null on a server without the route, exactly as [voices] is. The two defaults are null on a
+     * server older than 1.6.1, which is not an error and is not papered over: a picker that cannot
+     * be told the default says "server default" and marks no row.
+     */
+    suspend fun voiceCatalogue(): VoiceCatalogue? {
         if (!_currentCapabilities.value.voiceCatalogue) return null
-        return withAuthorizedApi { it.voices() }.voices
+        val response = withAuthorizedApi { it.voices() }
+        return VoiceCatalogue(
+            voices = response.voices,
+            defaultVoice = response.defaultVoice?.trim()?.takeIf { it.isNotEmpty() },
+            defaultRate = response.defaultRate?.trim()?.takeIf { it.isNotEmpty() },
+        )
     }
+
+    /**
+     * The narrators this account has starred, or null when they cannot be read.
+     *
+     * Null covers a server without account preferences and a request that failed alike: either
+     * way the picker draws no stars, because a star that cannot be stored is a promise it cannot
+     * keep. An account that has starred nothing answers an empty list, which is different.
+     */
+    suspend fun voiceFavourites(): List<String>? =
+        accountPreferences()?.let(::voiceFavouritesFrom)
+
+    /**
+     * Store [names] as this account's starred narrators, and answer what the server kept.
+     *
+     * The echo is authoritative — the server canonicalises, de-duplicates and caps the list — so
+     * the picker adopts it rather than assuming its own copy landed. Null when the write did not
+     * happen, **or** when the server accepted the request and stored nothing: one that holds
+     * account preferences but predates this key drops it silently, and reporting that as success
+     * would leave a star that is gone the next time the picker opens.
+     */
+    suspend fun setVoiceFavourites(names: List<String>): List<String>? =
+        updateAccountPreferences(mapOf(AccountPreferenceKeys.VoiceFavourites to names))
+            ?.takeIf { it.containsKey(AccountPreferenceKeys.VoiceFavourites) }
+            ?.let(::voiceFavouritesFrom)
 
     /**
      * This account's positions and marks, as the server's own document.

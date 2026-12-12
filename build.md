@@ -469,6 +469,83 @@ Two of the server's rules matter on the client side:
 A book the server has seen before is a `409` — it deduplicates on the content hash of the file, so
 this means "already in the library", not "that failed". Show the `detail` verbatim.
 
+### Adding a fiction by URL
+
+Admin-only, behind `fiction_management`. The body is the web form's, and since #564 the app's
+add-book sheet asks the same question in the same words — "Where should listening start?" — so a
+book added from the phone and from the browser start in the same place.
+
+```http
+POST /api/mobile/fictions
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "fiction_url": "https://www.royalroad.com/fiction/12345/…",
+  "sync_limit": 25,
+  "sync_direction": "last",
+  "skip_announcements": true,
+  "voice": "en-GB-SoniaNeural",
+  "rate": "+0%",
+  "enabled": true
+}
+```
+
+| Choice on the sheet | `sync_limit` | `sync_direction` |
+| --- | --- | --- |
+| From the beginning (the default) | omitted | omitted |
+| Only recent chapters | `10` | `"last"` |
+| Only import *N*, first or last | *N* (1–9999) | `"first"` or `"last"` |
+
+**An omitted `sync_limit` is the whole backlog**, not "no preference" — the server branches on its
+presence. `skip_announcements` imports "Hiatus" and "New story is out" posts excluded rather than
+narrated; it defaults to on server-side and the app sends it either way. `voice` and `rate` are left
+out unless the user touched them, so `DEFAULT_VOICE` and `DEFAULT_RATE` stay the server's to decide.
+
+### Voices, the default voice and favourites
+
+```http
+GET /api/mobile/voices
+Authorization: Bearer <token>
+```
+
+```json
+{
+  "api_version": 1,
+  "voices": [{"name": "en-GB-SoniaNeural", "locale": "en-GB", "gender": "Female"}],
+  "default_voice": "en-GB-SoniaNeural",
+  "default_rate": "+0%"
+}
+```
+
+`default_voice` and `default_rate` arrive from server 1.6.1 and are absent before it. They are what
+a fiction gets when none is chosen, and exist so a picker opened for a new book can say *which* voice
+that is: the app tags the row "Default" and marks it as the one in force. On a server that does not
+send them the button says "server default" and no row is tagged — the app never guesses.
+
+Starred narrators are an account preference, not app state:
+
+```http
+PATCH /api/me/preferences
+{"voice_favourites": ["en-US-BrianNeural", "en-GB-SoniaNeural"]}
+```
+
+The same key the web picker reads and writes, so a voice starred on the phone is starred in the
+browser. Newest first, at most 12; the server canonicalises, de-duplicates and caps the list and
+echoes the stored blob, and the echo is what the app shows. The key is deliberately outside
+`AccountPreferenceKeys.Synced` — there is no local copy to reconcile — and a server that holds
+account preferences but predates the key drops it silently, which the app reads from the echo and
+reports as not saved rather than as a star.
+
+### Re-narrating a fiction
+
+`POST /api/mobile/fictions/{id}/reconvert-all` answers `{status, fiction_id, reset_count,
+deferred_count}`. `reset_count` is every chapter the request touched. `deferred_count` (server
+1.6.0+) is how many of those **keep their audio and stay playable** until the server's scheduler
+re-narrates each one in the background; the difference is chapters that had no audio to keep and
+were simply queued. Before 1.6.0 the field is absent and every chapter left the player at once. The
+app words its warning and its confirmation from the server's version and from this count.
+
 ### Save Playback Progress
 
 ```http

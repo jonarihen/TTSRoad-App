@@ -28,6 +28,19 @@ fun canPickVoice(capabilities: ServerCapabilities, isAdmin: Boolean): Boolean =
     capabilities.voiceCatalogue && isAdmin
 
 /**
+ * `GET /api/mobile/voices` as a picker needs it: the rows, and what leaving the choice alone means.
+ *
+ * [defaultVoice] and [defaultRate] are null on a server older than 1.6.1, and then nothing is
+ * marked as the default — naming `en-US-BrianNeural` because it is the server's shipped default
+ * would be a guess about a setting the admin may have changed.
+ */
+data class VoiceCatalogue(
+    val voices: List<MobileVoice> = emptyList(),
+    val defaultVoice: String? = null,
+    val defaultRate: String? = null,
+)
+
+/**
  * One narrator, as the picker draws it.
  *
  * [name] is what gets stored and is never derived from anything else. [shortName] is only ever a
@@ -105,12 +118,7 @@ fun voiceGroups(
         .filter { it.voices.isNotEmpty() }
 
     val matched = if (wanted.isEmpty()) groups else groups.mapNotNull { group ->
-        val hits = group.voices.filter { choice ->
-            choice.name.lowercase(Locale.ROOT).contains(wanted) ||
-                group.locale.lowercase(Locale.ROOT).contains(wanted) ||
-                group.label.lowercase(Locale.ROOT).contains(wanted) ||
-                choice.gender?.lowercase(Locale.ROOT)?.contains(wanted) == true
-        }
+        val hits = group.voices.filter { it.matches(wanted, group.label) }
         group.copy(voices = hits).takeIf { hits.isNotEmpty() }
     }
 
@@ -121,6 +129,75 @@ fun voiceGroups(
             { it.label.lowercase(Locale.ROOT) },
         ),
     )
+}
+
+/** [wanted] is already trimmed and lower-cased; [label] is the locale's display name. */
+private fun VoiceChoice.matches(wanted: String, label: String): Boolean =
+    name.lowercase(Locale.ROOT).contains(wanted) ||
+        locale.lowercase(Locale.ROOT).contains(wanted) ||
+        label.lowercase(Locale.ROOT).contains(wanted) ||
+        gender?.lowercase(Locale.ROOT)?.contains(wanted) == true
+
+/** How many names `voice_favourites` keeps — the server's own cap, and the web picker's. */
+const val MaxVoiceFavourites: Int = 12
+
+/**
+ * The starred narrators out of an account's preference blob, in the order they were stored.
+ *
+ * The server canonicalises, de-duplicates and caps this list on every write, so what arrives is
+ * already clean; the same trimming is repeated here only so that a blob edited by hand, or written
+ * by something else, cannot hand the picker a blank row or the same narrator twice. Anything that is
+ * not a list of strings reads as no favourites rather than as an error — a picker without its
+ * shortcuts is still a picker.
+ */
+fun voiceFavouritesFrom(preferences: Map<String, Any?>?): List<String> =
+    (preferences?.get(AccountPreferenceKeys.VoiceFavourites) as? List<*>)
+        .orEmpty()
+        .mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+        .distinct()
+        .take(MaxVoiceFavourites)
+
+/**
+ * [favourites] with [name] starred, or un-starred if it already was.
+ *
+ * A new favourite goes to the front, and the list is cut at [MaxVoiceFavourites] from the back —
+ * the web picker's rule exactly, so the two clients agree about which narrator falls off when a
+ * thirteenth is starred. A blank name changes nothing.
+ */
+fun toggledVoiceFavourite(favourites: List<String>, name: String): List<String> {
+    val wanted = name.trim()
+    if (wanted.isEmpty()) return favourites
+    return if (wanted in favourites) {
+        favourites - wanted
+    } else {
+        (listOf(wanted) + favourites).take(MaxVoiceFavourites)
+    }
+}
+
+/**
+ * The starred narrators as rows, in starred order, for the section above the locale groups.
+ *
+ * Only names the catalogue still publishes: a favourite Microsoft has since withdrawn cannot be
+ * converted with, so offering it would be offering a choice whose first chapter fails. It stays on
+ * the account untouched — this only decides what is drawn.
+ *
+ * [query] narrows it the same way it narrows the groups, so a search does not leave a favourites
+ * section on screen that ignores what was typed.
+ */
+fun favouriteVoiceChoices(
+    voices: List<MobileVoice>?,
+    favourites: List<String>,
+    query: String = "",
+    locale: Locale = Locale.getDefault(),
+): List<VoiceChoice> {
+    if (voices.isNullOrEmpty() || favourites.isEmpty()) return emptyList()
+    val byName = voices.filter { it.name.isNotBlank() }.associateBy { it.name.trim() }
+    val wanted = query.trim().lowercase(Locale.ROOT)
+    return favourites.distinct().mapNotNull { name ->
+        val voice = byName[name.trim()] ?: return@mapNotNull null
+        val choice = voice.asChoice(voice.localeTag)
+        choice.takeIf { wanted.isEmpty() || it.matches(wanted, voiceLocaleLabel(it.locale, locale)) }
+    }
 }
 
 /**
@@ -253,7 +330,7 @@ fun withNarration(
  * Null when nothing about the narration is changing. Otherwise it names the two halves that a
  * picker silently implies are one: the chapters that exist keep the audio they were made with, and
  * the choice applies to whatever is converted next. Re-doing the rest is "Re-narrate every chapter"
- * under Maintain — hours of TTS, and deliberately a separate decision.
+ * under MORE on the book's screen — hours of TTS, and deliberately a separate decision.
  */
 fun voiceChangeConsequence(fiction: FictionSummary, voice: String?, rate: String?): String? {
     val patch = fictionNarrationPatch(fiction, voice, rate) ?: return null
@@ -269,7 +346,27 @@ fun voiceChangeConsequence(fiction: FictionSummary, voice: String?, rate: String
             "The ${fiction.doneChapters} chapters already converted keep the audio they were made " +
                 "with — nothing is re-narrated."
     }
+    // "MORE" is the button's own label on the book's screen. This used to say "under Maintain",
+    // which is what that sheet was called before #160 and is not written anywhere a person can
+    // find it now.
     return "$existing $what used for whatever the server converts next. To change what already " +
-        "exists, use Re-narrate every chapter under Maintain: that is every chapter again, from " +
-        "scratch."
+        "exists, open MORE on the book's screen and choose Re-narrate every chapter: that is every " +
+        "chapter again."
+}
+
+/**
+ * What the add form's voice button says.
+ *
+ * With nothing chosen it names the server's default when the server said what that is, because the
+ * book is about to be narrated in it and "server default" is not a voice anybody can recognise. On a
+ * server that does not say, it stays "server default" rather than guessing the shipped one.
+ */
+fun addFictionVoiceLabel(isLoaded: Boolean, chosen: String?, defaultVoice: String?): String {
+    val picked = chosen?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        !isLoaded -> "LOADING VOICES"
+        picked != null -> "VOICE · ${shortVoiceName(picked, null).uppercase()}"
+        defaultVoice != null -> "VOICE · ${shortVoiceName(defaultVoice, null).uppercase()} (DEFAULT)"
+        else -> "VOICE · SERVER DEFAULT"
+    }
 }

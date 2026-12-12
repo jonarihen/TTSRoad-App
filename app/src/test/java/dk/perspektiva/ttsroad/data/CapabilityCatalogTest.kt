@@ -177,4 +177,31 @@ class CapabilityCatalogTest {
         assertTrue(noted.containsAll(listOf("offline_downloads", "voice_preview")))
     }
 
+    @Test
+    fun `every flag a 1_6 server sends has a name here`() {
+        // These four were advertised and listed by their raw keys, which read as the app not
+        // knowing its own server (#564).
+        for (key in listOf("session_proof", "audiobook_encoding", "fiction_hunt", "hunt_activity")) {
+            assertTrue("$key is in the panel's order", key in CapabilityCatalog.Order)
+            assertFalse("$key has a label", CapabilityCatalog.label(key) == key)
+        }
+    }
+
+    @Test
+    fun `features that live on the web say so rather than claiming a tick`() {
+        // Fiction Hunt has no screen in this app, and an export is started from the browser.
+        assertEquals("web only", CapabilityCatalog.note("fiction_hunt", supported = true))
+        assertEquals("web only", CapabilityCatalog.note("hunt_activity", supported = true))
+        assertNotNull(CapabilityCatalog.note("audiobook_encoding", supported = true))
+        // Used by this app, when switching between addresses of one server.
+        assertNull(CapabilityCatalog.note("session_proof", supported = true))
+    }
+
+    @Test
+    fun `every ordered flag has a label and no flag is listed twice`() {
+        assertEquals(CapabilityCatalog.Order.size, CapabilityCatalog.Order.toSet().size)
+        for (key in CapabilityCatalog.Order) {
+            assertFalse("$key has a label", CapabilityCatalog.label(key) == key)
+        }
+    }
 }

@@ -176,4 +176,127 @@ class VoiceCatalogueTest {
         assertTrue(note.orEmpty().contains("Re-narrate every chapter"))
         assertNull(voiceChangeConsequence(fiction, fiction.voice, fiction.rate))
     }
+
+    @Test
+    fun `the default voice and rate decode, and their absence is not an error`() {
+        val named = adapter.fromJson(
+            """{"voices":[],"default_voice":"en-GB-SoniaNeural","default_rate":"+0%"}""",
+        )
+
+        assertEquals("en-GB-SoniaNeural", named?.defaultVoice)
+        assertEquals("+0%", named?.defaultRate)
+        assertNull(adapter.fromJson("""{"voices":[]}""")?.defaultVoice)
+    }
+
+    @Test
+    fun `the add form's button names the voice the book will actually get`() {
+        assertEquals("LOADING VOICES", addFictionVoiceLabel(isLoaded = false, chosen = null, defaultVoice = null))
+        assertEquals(
+            "VOICE · BRIAN",
+            addFictionVoiceLabel(isLoaded = true, chosen = "en-US-BrianNeural", defaultVoice = "en-GB-SoniaNeural"),
+        )
+        // Nothing chosen: the server's default, by name, and marked as the default (#564).
+        assertEquals(
+            "VOICE · SONIA (DEFAULT)",
+            addFictionVoiceLabel(isLoaded = true, chosen = null, defaultVoice = "en-GB-SoniaNeural"),
+        )
+        assertEquals(
+            "VOICE · SONIA (DEFAULT)",
+            addFictionVoiceLabel(isLoaded = true, chosen = "  ", defaultVoice = "en-GB-SoniaNeural"),
+        )
+        // A server that does not say which voice is the default is not guessed at.
+        assertEquals(
+            "VOICE · SERVER DEFAULT",
+            addFictionVoiceLabel(isLoaded = true, chosen = null, defaultVoice = null),
+        )
+    }
+
+    @Test
+    fun `favourites are read defensively out of the preferences blob`() {
+        assertEquals(
+            listOf("en-GB-SoniaNeural", "en-US-BrianNeural"),
+            voiceFavouritesFrom(
+                mapOf("voice_favourites" to listOf(" en-GB-SoniaNeural ", "en-US-BrianNeural", "en-GB-SoniaNeural")),
+            ),
+        )
+        assertEquals(emptyList<String>(), voiceFavouritesFrom(null))
+        assertEquals(emptyList<String>(), voiceFavouritesFrom(emptyMap()))
+        // Not a list, or a list of something else: nothing starred, rather than a crash in a picker.
+        assertEquals(emptyList<String>(), voiceFavouritesFrom(mapOf("voice_favourites" to "en-GB-SoniaNeural")))
+        assertEquals(
+            listOf("en-GB-SoniaNeural"),
+            voiceFavouritesFrom(mapOf("voice_favourites" to listOf(1.0, null, "", "en-GB-SoniaNeural"))),
+        )
+    }
+
+    @Test
+    fun `starring puts the new favourite first, as the web picker does`() {
+        val starred = toggledVoiceFavourite(listOf("en-GB-SoniaNeural"), "en-US-BrianNeural")
+
+        assertEquals(listOf("en-US-BrianNeural", "en-GB-SoniaNeural"), starred)
+    }
+
+    @Test
+    fun `starring a starred voice removes it and keeps the rest in order`() {
+        val favourites = listOf("a-A-OneNeural", "b-B-TwoNeural", "c-C-ThreeNeural")
+
+        assertEquals(
+            listOf("a-A-OneNeural", "c-C-ThreeNeural"),
+            toggledVoiceFavourite(favourites, "b-B-TwoNeural"),
+        )
+        assertEquals(favourites, toggledVoiceFavourite(favourites, "   "))
+    }
+
+    @Test
+    fun `a thirteenth favourite pushes the oldest off the end`() {
+        // The server's limit and the web's `.slice(0, 12)`: both clients must agree about which
+        // narrator falls off, or the list flickers between them.
+        val full = (1..MaxVoiceFavourites).map { "en-US-Voice${it}Neural" }
+
+        val starred = toggledVoiceFavourite(full, "en-GB-SoniaNeural")
+
+        assertEquals(MaxVoiceFavourites, starred.size)
+        assertEquals("en-GB-SoniaNeural", starred.first())
+        assertFalse(starred.contains("en-US-Voice${MaxVoiceFavourites}Neural"))
+        assertEquals(12, MaxVoiceFavourites)
+    }
+
+    @Test
+    fun `starred rows come in starred order and only for voices that still exist`() {
+        val voices = listOf(
+            MobileVoice(name = "en-GB-SoniaNeural", locale = "en-GB", gender = "Female"),
+            MobileVoice(name = "en-US-BrianNeural", locale = "en-US", gender = "Male"),
+        )
+
+        val rows = favouriteVoiceChoices(
+            voices = voices,
+            // Starred order, not catalogue order — and one Microsoft has since withdrawn.
+            favourites = listOf("en-US-BrianNeural", "en-US-GoneNeural", "en-GB-SoniaNeural"),
+            locale = Locale.US,
+        )
+
+        assertEquals(listOf("en-US-BrianNeural", "en-GB-SoniaNeural"), rows.map { it.name })
+        assertEquals(listOf("Brian", "Sonia"), rows.map { it.shortName })
+        assertEquals("Male  ·  en-US-BrianNeural", rows.first().detail)
+    }
+
+    @Test
+    fun `searching narrows the starred rows like the rest of the list`() {
+        val voices = listOf(
+            MobileVoice(name = "en-GB-SoniaNeural", locale = "en-GB", gender = "Female"),
+            MobileVoice(name = "en-US-BrianNeural", locale = "en-US", gender = "Male"),
+        )
+        val favourites = listOf("en-US-BrianNeural", "en-GB-SoniaNeural")
+
+        assertEquals(
+            listOf("en-GB-SoniaNeural"),
+            favouriteVoiceChoices(voices, favourites, query = "sonia", locale = Locale.US).map { it.name },
+        )
+        assertEquals(
+            emptyList<String>(),
+            favouriteVoiceChoices(voices, favourites, query = "zzz", locale = Locale.US).map { it.name },
+        )
+        assertEquals(emptyList<VoiceChoice>(), favouriteVoiceChoices(voices, emptyList()))
+        assertEquals(emptyList<VoiceChoice>(), favouriteVoiceChoices(null, favourites))
+    }
 }

@@ -2,6 +2,49 @@
 
 Notable changes to the TTSRoad Android client.
 
+## Unreleased
+
+### Added
+
+- Tap a book's cover to see it full size. Pinch or double-tap to zoom in, and drag to move around.
+  Admins get CHANGE COVER right there, which opens the photo picker and replaces the cover for
+  everyone. Changing a cover was already possible, but only under MORE > Edit details. (#564)
+- Favourite voices. Every voice in the picker has a star, and starred voices are listed at the top
+  under FAVOURITES, so the one or two you use are one tap away instead of somewhere in several
+  hundred. The list is stored on your account and shared with the web picker. Needs a server that
+  keeps account preferences. (#564)
+- The voice picker shows which voice is the server's default. When you add a book without choosing
+  a voice, the button names the voice the book will get, and that row is tagged DEFAULT and marked
+  as selected. Needs server 1.6.1; older servers still say "server default". (#564)
+- "Skip announcement posts" on the add-book sheet, on by default as on the web. Hiatus notices and
+  new-story plugs are imported excluded instead of narrated. (#564)
+
+### Changed
+
+- Adding a book asks the same question as the web form: "Where should listening start?" The answers
+  are From the beginning, Only recent chapters (the latest 10) and Only import (a number you choose,
+  first or last). It opens on From the beginning, as the web does. It used to open on the newest 25,
+  so the same book started in a different place depending on where you added it. (#564)
+- The player's artwork fills the width of the screen. A book-shaped cover used to be scaled down
+  until its full height fitted the space left by the controls, which on most phones made it a small
+  stamp in the middle. It is now cropped to that space instead, keeping the upper part of the
+  cover. Tap it to see the whole cover. (#564)
+- "Re-narrate every chapter" describes what server 1.6.0 does: chapters are redone in the
+  background and each stays playable until its turn. The confirmation afterwards says how many
+  chapters that covers. On an older server the wording is unchanged. (#564)
+- Settings > About names four server features it used to list by their raw keys, and says which of
+  them are web-only. (#564)
+
+### Removed
+
+- The "Audio stopped at…" card at the top of HOME, with its RESUME THERE button. The same jump is
+  still in the player, under the jump-back button. (#564)
+
+### Fixed
+
+- The note about changing a book's voice pointed at "Maintain", a sheet that has been called MORE
+  for some time. (#564)
+
 ## 0.22.1 — 2026-12-07
 
 ### Fixed
