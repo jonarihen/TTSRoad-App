@@ -4512,6 +4512,7 @@ internal enum class SettingsSection(
     ServerStorage("DISK", "Server storage", alwaysPresent = false),
     PodcastFeeds("RSS", "Podcast feeds", alwaysPresent = false),
     ListeningState("BAK", "Listening state", alwaysPresent = false),
+    FictionHunt("HNT", "Fiction Hunt", alwaysPresent = false),
     Shelf("LIB", "Your shelf", alwaysPresent = false),
     AudiobookExports("M4B", "Audiobook exports", alwaysPresent = false),
     App("05", "App", alwaysPresent = true),
@@ -5492,6 +5493,12 @@ internal fun SettingsScreen(
             }
         }
 
+        // The Fiction Hunt report (#566), beside the backup because it is the other file this
+        // account can take away with it. Its own file, so it owns its state and picker.
+        if (category == SettingsCategory.Library && capabilities.fictionHunt) {
+            FictionHuntSettings(repository = repository)
+        }
+
         // Emptying the shelf, under the backup and away from the library screen on purpose: the
         // web console moved it off its dashboard for the same reason (TTSRoad#219). This is done
         // once, if ever — usually right after the upgrade that handed you a shelf you did not pick
@@ -5609,7 +5616,8 @@ internal fun SettingsScreen(
         }
 
         if (category == SettingsCategory.Library && !capabilities.feedUrls &&
-            !capabilities.listeningStateBackup && !capabilities.bulkUnfollow && !canListExports
+            !capabilities.listeningStateBackup && !capabilities.fictionHunt &&
+            !capabilities.bulkUnfollow && !canListExports
         ) {
             MetaText(text = "This server does not offer library sharing or backup tools.", color = AarisColor.Muted)
         }

@@ -87,6 +87,29 @@ class ServerCapabilitiesTest {
         assertFalse(ServerCapabilities.Baseline.storage)
     }
 
+    /**
+     * `fiction_hunt` gates the report export (#566), and `hunt_activity` must not stand in for it:
+     * activity capture is a separate, web-only feature, and a server could expose one without the
+     * other.
+     */
+    @Test
+    fun `fiction hunt is its own flag, and absent or non-boolean means no`() {
+        val advertised = ServerCapabilities.from(
+            CapabilitiesResponse(capabilities = mapOf("fiction_hunt" to true)),
+        )
+        val activityOnly = ServerCapabilities.from(
+            CapabilitiesResponse(capabilities = mapOf("hunt_activity" to true)),
+        )
+        val vague = ServerCapabilities.from(
+            CapabilitiesResponse(capabilities = mapOf("fiction_hunt" to "true")),
+        )
+
+        assertTrue(advertised.fictionHunt)
+        assertFalse(activityOnly.fictionHunt)
+        assertFalse(vague.fictionHunt)
+        assertFalse(ServerCapabilities.Baseline.fictionHunt)
+    }
+
     @Test
     fun `the server's own base url is carried through, and its absence is null not blank`() {
         // The download cache keys on this to tell one instance from another, and treats null as

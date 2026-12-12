@@ -103,7 +103,9 @@ object CapabilityCatalog {
         // True on the server and absent here, so each says where the feature actually is rather
         // than leaving a tick beside something this app has no screen for (#564).
         "audiobook_encoding" to "an export is started from the web — this app lists the finished ones",
-        "fiction_hunt" to "web only",
+        // The app saves the report (#566) and edits nothing, so a bare tick would promise a ratings
+        // screen that is not here.
+        "fiction_hunt" to "export only — ratings are edited on the web",
         "hunt_activity" to "web only",
     )
 

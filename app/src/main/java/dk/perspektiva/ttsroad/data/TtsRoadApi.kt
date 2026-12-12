@@ -445,6 +445,23 @@ interface TtsRoadApi {
         @Body document: Map<String, @JvmSuppressWildcards Any?>,
     ): ListeningStateImportResponse
 
+    /**
+     * The caller's Fiction Hunt report, the canonical JSON the web's Hunt page exports (#566).
+     *
+     * Outside `/api/mobile` because the server deliberately has no mobile alias for Hunt. Bearer
+     * auth works there as on every other `/api/...` route. A raw body rather than a model, so the
+     * bytes are never decoded into a shape this build knows. A null [windowDays] omits the
+     * parameter, which the server reads as all time. `download` is left at its default: it only
+     * adds a `Content-Disposition` header, and the file name is chosen in the picker.
+     */
+    @GET("api/me/hunt/report")
+    suspend fun huntReport(
+        @Query("include_notes") includeNotes: Boolean,
+        @Query("include_timestamps") includeTimestamps: Boolean,
+        @Query("detailed") detailed: Boolean,
+        @Query("window_days") windowDays: Int?,
+    ): ResponseBody
+
     // Maintenance (#107, #112). Nine routes, one response shape, two capability flags: `retry`,
     // `exclude` and `delete` for a chapter, and poll / retry-failed / retry-all / reconvert-all /
     // retag / apply-filter for a fiction. Which of them an *account* may use is `me.is_admin` —

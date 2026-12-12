@@ -253,6 +253,16 @@ data class ServerCapabilities(
     val sessionProof: Boolean = false,
 
     /**
+     * Fiction Hunt's private ratings, notes and known-work register, under `/api/me/hunt` (#566).
+     *
+     * This app uses one route of it: `GET /api/me/hunt/report`, the canonical JSON the web's Hunt
+     * page copies and downloads. Editing a rating stays on the web, and the flag does not mean
+     * that activity tracking is on or that this app records anything. That is `hunt_activity`, and
+     * the server is explicit that no native client captures it.
+     */
+    val fictionHunt: Boolean = false,
+
+    /**
      * Every flag the server advertised, exactly as sent, including ones this build has never heard
      * of.
      *
@@ -327,6 +337,7 @@ data class ServerCapabilities(
                 notifications = flags.flag("notifications"),
                 playbackSkips = flags.flag("playback_skips"),
                 sessionProof = flags.flag("session_proof"),
+                fictionHunt = flags.flag("fiction_hunt"),
                 // Only entries that are actually booleans. A server sending something else for a
                 // key is saying something this build cannot read, and listing it as "off" would be
                 // a guess presented as fact.
