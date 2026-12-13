@@ -32,6 +32,8 @@ class BrowsePreferencesTest {
         assertEquals(FictionSort.Default, fictionSortFromStored(null))
         assertEquals(BrowseScope.Default, browseScopeFromStored(null))
         assertEquals(BrowseSettings(), BrowseSettings(FictionSort.Default, emptySet(), BrowseScope.Default))
+        // "Remove repeated sections" delays a book's first chapter, so nobody gets it unasked.
+        assertEquals(false, BrowseSettings().stripRepeatedOnAdd)
     }
 
     @Test

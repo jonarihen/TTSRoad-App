@@ -300,7 +300,21 @@ data class FictionSummary(
      * rendered as an epoch (#189).
      */
     @param:Json(name = "last_chapter_at") val lastChapterAt: String? = null,
+    /**
+     * Where the read-before-narrating scan stands: null (the book never asked, or the server does
+     * not know the field), `"pending"`, or `"done"`. Read it through [isReadingBeforeNarrating].
+     */
+    @param:Json(name = "import_scan") val importScan: String? = null,
 ) {
+    /**
+     * The server is still downloading this book and has not let any of it convert yet.
+     *
+     * Exactly `"pending"` and nothing else: the only thing this gates is a "please wait" note, and
+     * a state this build has never heard of is not a reason to show one.
+     */
+    val isReadingBeforeNarrating: Boolean
+        get() = importScan == ImportScanPending
+
     /**
      * This fiction is switched off: the poller skips it and nothing new will be converted.
      *
@@ -1434,6 +1448,15 @@ data class AddFictionRequest(
      * is only ever the difference between the default and an explicit "narrate them".
      */
     @param:Json(name = "skip_announcements") val skipAnnouncements: Boolean? = null,
+    /**
+     * Download every chapter and remove what they all repeat before any of it is narrated.
+     *
+     * Null — absent from the body — unless the switch is on *and* the server advertises
+     * `import_scan`. The server's default is false, so absent and false mean the same thing; absent
+     * is sent because it keeps an add with the switch off byte-for-byte what it was before the
+     * field existed.
+     */
+    @param:Json(name = "strip_repeated_sections") val stripRepeatedSections: Boolean? = null,
 )
 
 /** What `POST` answers: the newly tracked row under `fiction`. */

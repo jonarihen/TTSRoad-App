@@ -1012,7 +1012,13 @@ class TtsRoadRepository(
             return FictionAddResult.Unsupported
         }
         return try {
-            val added = withAuthorizedApi { it.addFiction(options.toRequest(trimmed)) }
+            // The switch is hidden on a server without `import_scan`, but the remembered choice
+            // is not — it was made against whichever server was signed in at the time. Cleared
+            // here so the field is never sent where it would be silently ignored.
+            val sendable = options.copy(
+                stripRepeatedSections = options.stripRepeatedSections && _currentCapabilities.value.importScan,
+            )
+            val added = withAuthorizedApi { it.addFiction(sendable.toRequest(trimmed)) }
             FictionAddResult.Added(added.fiction)
         } catch (e: HttpException) {
             if (e.code() == 401) throw e
@@ -1039,7 +1045,11 @@ class TtsRoadRepository(
      * Gated on `epub_upload`, not on `fiction_management`: the server treats "accepts files" as a
      * separate thing to advertise, and a 404 here means this server is one that does not.
      */
-    suspend fun uploadEpub(book: PickedEpub.Ready): FictionAddResult {
+    suspend fun uploadEpub(
+        book: PickedEpub.Ready,
+        /** Read the whole book for repeated sections before narrating it. Needs `import_scan`. */
+        stripRepeatedSections: Boolean = false,
+    ): FictionAddResult {
         val capabilities = _currentCapabilities.value
         if (!capabilities.epubUpload) return FictionAddResult.Unsupported
         epubRejectionReason(book.filename, book.sizeBytes, capabilities.effectiveMaxEpubBytes)
@@ -1050,8 +1060,13 @@ class TtsRoadRepository(
             book.filename,
             book.requestBody(),
         )
+        val stripPart = if (stripRepeatedSections && capabilities.importScan) {
+            MultipartBody.Part.createFormData("strip_repeated_sections", "true")
+        } else {
+            null
+        }
         return try {
-            FictionAddResult.Added(withAuthorizedApi { it.uploadEpub(part) }.fiction)
+            FictionAddResult.Added(withAuthorizedApi { it.uploadEpub(part, stripPart) }.fiction)
         } catch (e: HttpException) {
             when (e.code()) {
                 401 -> throw e
@@ -1064,6 +1079,29 @@ class TtsRoadRepository(
                         ?: "The server would not accept that book.",
                 )
             }
+        }
+    }
+
+    /**
+     * How far the server has got with reading a book before narrating it, or null when there is
+     * nothing to say: the server cannot answer, the fiction is gone, or the request failed.
+     *
+     * Null is never "finished". The caller already knows the scan is pending from the fiction
+     * payload and keeps its note up; this only fills in the numbers. A 401 is rethrown like
+     * everywhere else, so an expired session ends the session rather than a progress line.
+     */
+    suspend fun importScanProgress(fictionId: Int): ImportScanResponse? {
+        if (fictionId <= 0 || !_currentCapabilities.value.importScan) return null
+        return try {
+            withAuthorizedApi { it.importScan(fictionId) }.takeIf { it.fictionId == fictionId }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            if (e.code() == 401) throw e
+            null
+        } catch (_: Exception) {
+            // Offline, or a body this build cannot read. Either way: no numbers this time.
+            null
         }
     }
 

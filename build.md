@@ -453,7 +453,8 @@ file=<the .epub, 100 MB max>
 ```
 
 The part must be named exactly `file`. `voice`, `rate` and `enabled` are optional form fields; left
-out, the server applies its own defaults. Answers `201` with the same `{api_version, status,
+out, the server applies its own defaults. `strip_repeated_sections` is a fourth, sent only on a
+server with `import_scan` — see "Removing repeated sections before narrating". Answers `201` with the same `{api_version, status,
 fiction}` envelope as `POST /api/mobile/fictions`, carrying the fiction the book became — chapters
 are split out of the EPUB and queued for narration in the background.
 
@@ -501,6 +502,45 @@ Content-Type: application/json
 presence. `skip_announcements` imports "Hiatus" and "New story is out" posts excluded rather than
 narrated; it defaults to on server-side and the app sends it either way. `voice` and `rate` are left
 out unless the user touched them, so `DEFAULT_VOICE` and `DEFAULT_RATE` stay the server's to decide.
+
+### Removing repeated sections before narrating (capability: `import_scan`, server 1.6.4+)
+
+An author who pastes a Patreon plug under every chapter, or a fan fiction that opens every chapter
+with "I don't own Marvel…", used to be dealt with after the book was narrated, on the web's Text
+Tools page. A capable server can do it at add time: it downloads every chapter first, narrates
+nothing meanwhile, finds what the chapters repeat at their beginnings and endings, writes cleaning
+rules for it, and only then converts.
+
+- `POST /api/mobile/fictions` takes `"strip_repeated_sections": true`.
+- `POST /api/mobile/fictions/upload-epub` takes a form field of the same name with the value `true`.
+- The app sends it **only when the switch is on and the server advertises `import_scan`**; otherwise
+  the field is absent and both requests are byte-for-byte what they were. A server without the
+  capability ignores the field and converts at once, so the switch is hidden there, and a
+  remembered "on" is dropped in the repository rather than sent.
+- The switch is off the first time and its last position is remembered on the device (with the
+  browse settings, since that is the screen the add form lives on). One answer covers the sheet and
+  the EPUB upload.
+
+Every fiction payload then carries `import_scan`: `null` (never asked), `"pending"` (being
+downloaded and read — **no chapter is converting yet**) or `"done"`. Only `"pending"` means anything
+to the app; anything else, including a value this build has never seen, shows nothing.
+
+```http
+GET /api/mobile/fictions/{fiction_id}/import-scan
+Authorization: Bearer <token>
+```
+
+```json
+{"api_version": 1, "fiction_id": 12, "state": "pending", "total": 412, "downloaded": 137}
+```
+
+Any signed-in account. `total` and `downloaded` count chapters and are `0` unless `state` is
+`"pending"`; `total` is `0` while the chapter list has not arrived. The book screen polls this every
+five seconds while its fiction is pending and it is in the foreground, shows "Downloading the whole
+book before narrating any of it: 137 of 412 chapters", and pulls the chapter list once when the
+state stops being pending. A failed poll is no answer — never "finished". There is no push event.
+The server gives up waiting on an unreadable source after four polls and converts what it has, so
+the note cannot stay for ever.
 
 ### Voices, the default voice and favourites
 

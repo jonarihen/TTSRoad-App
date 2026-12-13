@@ -253,6 +253,17 @@ data class ServerCapabilities(
     val sessionProof: Boolean = false,
 
     /**
+     * "Read the whole book first, take out what every chapter repeats, then narrate": the
+     * `strip_repeated_sections` field on both add routes, `import_scan` on the fiction payload and
+     * `GET /api/mobile/fictions/{id}/import-scan`.
+     *
+     * The switch must not be drawn without it. A server too old to know the field ignores it and
+     * converts straight away, so the option would look taken and do nothing — and the plug it was
+     * meant to remove would be in every chapter by the time anyone noticed.
+     */
+    val importScan: Boolean = false,
+
+    /**
      * Fiction Hunt's private ratings, notes and known-work register, under `/api/me/hunt` (#566).
      *
      * This app uses one route of it: `GET /api/me/hunt/report`, the canonical JSON the web's Hunt
@@ -337,6 +348,7 @@ data class ServerCapabilities(
                 notifications = flags.flag("notifications"),
                 playbackSkips = flags.flag("playback_skips"),
                 sessionProof = flags.flag("session_proof"),
+                importScan = flags.flag("import_scan"),
                 fictionHunt = flags.flag("fiction_hunt"),
                 // Only entries that are actually booleans. A server sending something else for a
                 // key is saying something this build cannot read, and listing it as "off" would be
