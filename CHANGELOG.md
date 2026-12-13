@@ -4,6 +4,16 @@ Notable changes to the TTSRoad Android client.
 
 ## Unreleased
 
+### Added
+
+- "Remove repeated sections" when adding a book. With it on, the server downloads the whole book
+  first and takes out what every chapter repeats, such as a Patreon plug under each chapter or a
+  fan fiction's "I don't own Marvel" line on top of each one, before it narrates anything. The
+  switch is on the add-book sheet and beside UPLOAD AN EPUB, starts off, and remembers how you left
+  it. The first chapter takes longer to arrive, and the book's screen shows how far the download has
+  got instead of a row of queued chapters. Needs server 1.6.4; on an older server the switch is not
+  shown. (#571)
+
 ### Fixed
 
 - A cover changed while its book is playing now shows in the player straight away. The book's own

@@ -211,7 +211,9 @@ import dk.perspektiva.ttsroad.data.probeableBaseUrl
 import dk.perspektiva.ttsroad.data.SyncDirection
 import dk.perspektiva.ttsroad.data.SyncMode
 import dk.perspektiva.ttsroad.data.VoiceCatalogue
+import dk.perspektiva.ttsroad.data.ImportScanResponse
 import dk.perspektiva.ttsroad.data.InitialSync
+import dk.perspektiva.ttsroad.data.importScanNote
 import dk.perspektiva.ttsroad.data.AddFictionOptions
 import dk.perspektiva.ttsroad.data.retainingKnownSources
 import dk.perspektiva.ttsroad.data.retainingKnownTags
@@ -1724,6 +1726,26 @@ private fun FictionScreen(
     val converting = chapterState.value.orEmpty().any {
         it.status == ChapterStatus.Pending || it.status == ChapterStatus.Processing
     }
+    // A book added with "remove repeated sections" converts nothing until the server has downloaded
+    // and read all of it, so for that long every chapter is "queued" with nothing moving. The note
+    // is shown from the fiction's own `import_scan`; this loop only fetches the numbers for it, and
+    // pulls the chapter list once more when the scan ends so the note leaves with the news.
+    var importScanProgress by remember(fiction.id) { mutableStateOf<ImportScanResponse?>(null) }
+    val readingFirst = capabilities.importScan && shownFiction.isReadingBeforeNarrating
+    LaunchedEffect(fiction.id, inForeground, readingFirst) {
+        if (!inForeground || !readingFirst) return@LaunchedEffect
+        while (true) {
+            val progress = runCatching { repository.importScanProgress(fiction.id) }.getOrNull()
+            if (progress != null) {
+                importScanProgress = progress
+                if (!progress.isPending) {
+                    cache.refreshChapters(fiction.id, quiet = true)
+                    break
+                }
+            }
+            delay(ImportScanPollMs)
+        }
+    }
     LaunchedEffect(fiction.id, inForeground, converting) {
         if (!inForeground) return@LaunchedEffect
         if (cache.chapters(fiction.id).value.hasContent) {
@@ -1987,6 +2009,7 @@ private fun FictionScreen(
                             } else {
                                 null
                             },
+                            importScanNote = if (readingFirst) importScanNote(importScanProgress) else null,
                             isFollowing = isFollowing,
                             isFollowBusy = isFollowBusy,
                             notificationSettings = notificationState.settings,
@@ -7563,6 +7586,9 @@ internal fun ChapterRow(
  */
 private const val ConvertingChaptersRefreshMs = 30_000L
 
+/** How often the book screen asks how far a read-before-narrating download has got. */
+private const val ImportScanPollMs = 5_000L
+
 private const val ChapterActionsLabel = "Chapter actions"
 
 /** The narrowest screen on which the chapter row's ⋮ still leaves the title readable. */
@@ -7880,10 +7906,15 @@ internal fun FictionsScreen(
                                 loadVoices = { repository.voiceCatalogue() },
                                 loadFavourites = { repository.voiceFavourites() },
                                 saveFavourites = { repository.setVoiceFavourites(it) },
+                                canStripRepeated = capabilities.importScan,
+                                stripRepeated = settings.stripRepeatedOnAdd,
+                                onStripRepeated = { enabled ->
+                                    scope.launch { browsePrefs.setStripRepeatedOnAdd(enabled) }
+                                },
                                 onAdd = { url, options ->
                                     repository.addFiction(url, options)
                                 },
-                                onUploadEpub = { book -> repository.uploadEpub(book) },
+                                onUploadEpub = { book, strip -> repository.uploadEpub(book, strip) },
                                 onAdded = refresh,
                             )
                         }
@@ -8445,9 +8476,20 @@ internal fun AddFictionSection(
     /** This account's starred narrators, or null when it cannot hold any — see [VoiceFavouritesState]. */
     loadFavourites: suspend () -> List<String>? = { null },
     saveFavourites: suspend (List<String>) -> List<String>? = { null },
+    /**
+     * Whether this server can read a book whole and strip what every chapter repeats before it
+     * narrates any of it (`import_scan`). False hides the switch: an older server would ignore the
+     * field and the option would look taken while doing nothing.
+     */
+    canStripRepeated: Boolean = false,
+    /** The remembered choice. Hoisted because it outlives this screen — see `BrowseSettings`. */
+    stripRepeated: Boolean = false,
+    onStripRepeated: (Boolean) -> Unit = {},
     onAdd: suspend (String, AddFictionOptions) -> FictionAddResult =
         { _, _ -> FictionAddResult.Unsupported },
-    onUploadEpub: suspend (PickedEpub.Ready) -> FictionAddResult = { FictionAddResult.Unsupported },
+    /** The book, and whether to read it for repeated sections before narrating it. */
+    onUploadEpub: suspend (PickedEpub.Ready, Boolean) -> FictionAddResult =
+        { _, _ -> FictionAddResult.Unsupported },
     onAdded: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -8463,6 +8505,11 @@ internal fun AddFictionSection(
     var options by remember { mutableStateOf(AddFictionOptions()) }
     var catalogue by remember { mutableStateOf<VoiceCatalogue?>(null) }
     val favourites = rememberVoiceFavourites(load = loadFavourites, save = saveFavourites)
+    // One answer for both ways of adding a book, and never true where it cannot be kept.
+    val stripNow = canStripRepeated && stripRepeated
+    // Read at upload time, not when the picker was launched: the file picker is another app's
+    // screen, and the launcher's callback is the one remembered from the first composition.
+    val latestStripNow by rememberUpdatedState(stripNow)
 
     // A fiction page shared in from the browser opens this sheet with its link filled in (#347).
     val sharedLink by SharedFictionInbox.pending.collectAsStateWithLifecycle()
@@ -8536,7 +8583,7 @@ internal fun AddFictionSection(
                 }
 
                 is PickedEpub.Ready -> {
-                    val result = runCatching { onUploadEpub(picked) }.getOrElse { failure ->
+                    val result = runCatching { onUploadEpub(picked, latestStripNow) }.getOrElse { failure ->
                         FictionAddResult.Refused(failure.userMessage("Could not upload that book."))
                     }
                     adopt(result, clearsUrl = false)
@@ -8587,6 +8634,19 @@ internal fun AddFictionSection(
                     "narration starts on the server. Up to ${megabyteLabel(maxEpubBytes)}.",
                 color = AarisColor.Dim,
             )
+            // An upload has no sheet of its own — picking the file sends it — so the one option
+            // it has is here, beside the button. The same remembered answer as the sheet's row.
+            if (canStripRepeated) {
+                AddFictionSwitchRow(
+                    title = "Remove repeated sections first",
+                    subtitle = "For the upload: the book is read for Patreon plugs and " +
+                        "disclaimers every chapter repeats, and they are taken out before narration.",
+                    checked = stripNow,
+                    enabled = !isBusy,
+                    onCheckedChange = onStripRepeated,
+                    modifier = Modifier.testTag("epub-strip-repeated"),
+                )
+            }
         }
         message?.let {
             MetaText(text = it, color = if (isError) AarisColor.Danger else AarisColor.Muted)
@@ -8601,8 +8661,14 @@ internal fun AddFictionSection(
                 url = it
                 message = null
             },
-            options = options,
-            onOptions = { options = it },
+            options = options.copy(stripRepeatedSections = stripNow),
+            onOptions = { changed ->
+                // The switch is not this form's to keep: it is written to the store, and comes
+                // back down through `stripRepeated`.
+                if (changed.stripRepeatedSections != stripNow) onStripRepeated(changed.stripRepeatedSections)
+                options = changed
+            },
+            canStripRepeated = canStripRepeated,
             canPickVoice = canPickVoice,
             catalogue = catalogue,
             favourites = favourites,
@@ -8612,7 +8678,9 @@ internal fun AddFictionSection(
                 scope.launch {
                     isAdding = true
                     message = null
-                    val result = runCatching { onAdd(url, options) }.getOrElse { failure ->
+                    val result = runCatching {
+                        onAdd(url, options.copy(stripRepeatedSections = stripNow))
+                    }.getOrElse { failure ->
                         FictionAddResult.Refused(failure.userMessage("Could not add this book."))
                     }
                     adopt(result, clearsUrl = true)
@@ -8651,6 +8719,8 @@ private fun AddFictionSheet(
     onUrl: (String) -> Unit,
     options: AddFictionOptions,
     onOptions: (AddFictionOptions) -> Unit,
+    /** The server can read the book whole before narrating it (`import_scan`). */
+    canStripRepeated: Boolean = false,
     canPickVoice: Boolean,
     /** Null until the catalogue has loaded, and on a server that publishes none. */
     catalogue: VoiceCatalogue?,
@@ -8834,6 +8904,18 @@ private fun AddFictionSheet(
                 enabled = !isAdding,
                 onCheckedChange = { onOptions(options.copy(skipAnnouncements = it)) },
             )
+            if (canStripRepeated) {
+                AddFictionSwitchRow(
+                    title = "Remove repeated sections",
+                    subtitle = "Patreon plugs and \"I don't own…\" disclaimers pasted into every " +
+                        "chapter are taken out before anything is narrated. The whole book is " +
+                        "downloaded first, so the first chapter takes longer to arrive.",
+                    checked = options.stripRepeatedSections,
+                    enabled = !isAdding,
+                    onCheckedChange = { onOptions(options.copy(stripRepeatedSections = it)) },
+                    modifier = Modifier.testTag("add-strip-repeated"),
+                )
+            }
 
             // The server's refusal, verbatim: "Fiction already tracked" and "that is not a URL I
             // can read" are different instructions to the person holding the phone.
@@ -8909,9 +8991,10 @@ private fun AddFictionSwitchRow(
     checked: Boolean,
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = MinTouchTargetSize)
             .toggleable(
@@ -9226,6 +9309,11 @@ internal fun FictionDetailHeader(
      * enough to recognise it by and not enough to see who is on it.
      */
     onOpenCover: (() -> Unit)? = null,
+    /**
+     * What to say while the server is reading the whole book before narrating any of it
+     * (`import_scan` pending). Null the rest of the time, which is nearly always.
+     */
+    importScanNote: String? = null,
 ) {
     var descExpanded by remember(fiction.id) { mutableStateOf(false) }
     var descCanExpand by remember(fiction.id) { mutableStateOf(false) }
@@ -9419,6 +9507,17 @@ internal fun FictionDetailHeader(
                     if (fiction.errorChapters > 0) append("  ·  ${fiction.errorChapters} failed")
                 },
             )
+            // Nothing above moves while the server is still reading the book, and a row of queued
+            // chapters with no explanation is what a stuck book looks like.
+            importScanNote?.let { note ->
+                MetaText(
+                    text = note,
+                    color = AarisColor.Accent,
+                    modifier = Modifier
+                        .testTag("import-scan-note")
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             // #107: the count used to be the entire treatment of a failed chapter on the phone.
             // A number you cannot act on and cannot explain is worse than no number — it says
             // something is wrong and then refuses to offer a fix.

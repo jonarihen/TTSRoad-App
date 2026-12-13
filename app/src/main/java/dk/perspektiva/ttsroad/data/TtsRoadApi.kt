@@ -225,11 +225,26 @@ interface TtsRoadApi {
      * The part must be named `file`; anything else is a 422. `voice`, `rate` and `enabled` are
      * optional form fields this client leaves to the server's defaults — the same argument the
      * add-by-URL form makes, that a voice is a poor thing to be choosing on a phone.
+     *
+     * [stripRepeatedSections] is the `strip_repeated_sections` form field (capability
+     * `import_scan`). Null leaves the part out altogether, which is every upload with the switch
+     * off and every upload to a server that would not understand it.
      */
     @Multipart
     @Headers("$SlowUploadHeader: 1")
     @POST("api/mobile/fictions/upload-epub")
-    suspend fun uploadEpub(@Part file: MultipartBody.Part): FictionWriteResponse
+    suspend fun uploadEpub(
+        @Part file: MultipartBody.Part,
+        @Part stripRepeatedSections: MultipartBody.Part? = null,
+    ): FictionWriteResponse
+
+    /**
+     * How far the read-before-narrating scan of a book has got. Any signed-in account.
+     *
+     * Only on a server advertising `import_scan`; a 404 there means the fiction is gone.
+     */
+    @GET("api/mobile/fictions/{fiction_id}/import-scan")
+    suspend fun importScan(@Path("fiction_id") fictionId: Int): ImportScanResponse
 
     /** Destroys the fiction, its chapters and its audio, for every account on the server. */
     @DELETE("api/mobile/fictions/{fiction_id}")

@@ -16,7 +16,14 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dk.perspektiva.ttsroad.data.AddFictionOptions
+import dk.perspektiva.ttsroad.data.FictionAddResult
+import org.junit.Assert.assertEquals
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Rule
 import org.junit.Test
@@ -42,6 +49,11 @@ class AddFictionSectionTest {
         canAddByUrl: Boolean,
         canUploadEpub: Boolean,
         maxEpubBytes: Long = 100L * 1024 * 1024,
+        canStripRepeated: Boolean = false,
+        stripRepeated: Boolean = false,
+        onStripRepeated: (Boolean) -> Unit = {},
+        onAdd: suspend (String, AddFictionOptions) -> FictionAddResult =
+            { _, _ -> FictionAddResult.Unsupported },
     ) {
         compose.setContent {
             TtsRoadTheme {
@@ -49,6 +61,10 @@ class AddFictionSectionTest {
                     canAddByUrl = canAddByUrl,
                     canUploadEpub = canUploadEpub,
                     maxEpubBytes = maxEpubBytes,
+                    canStripRepeated = canStripRepeated,
+                    stripRepeated = stripRepeated,
+                    onStripRepeated = onStripRepeated,
+                    onAdd = onAdd,
                 )
             }
         }
@@ -145,6 +161,82 @@ class AddFictionSectionTest {
 
         compose.onNodeWithText("Skip announcement posts").assertIsOff()
         compose.onNodeWithText("Check for new chapters").assertIsOn()
+    }
+
+    @Test
+    fun `removing repeated sections is offered only by a server that can do it`() {
+        // An older server ignores the field and narrates straight away, so a switch drawn there
+        // would look taken and do nothing (#571).
+        render(canAddByUrl = true, canUploadEpub = true, canStripRepeated = false, stripRepeated = true)
+        compose.onNodeWithTag("epub-strip-repeated").assertDoesNotExist()
+        compose.onNodeWithText("ADD BOOK").performClick()
+
+        compose.onNodeWithTag("add-strip-repeated").assertDoesNotExist()
+    }
+
+    @Test
+    fun `removing repeated sections starts off and a tap is handed up to be remembered`() {
+        var remembered by mutableStateOf(false)
+        render(
+            canAddByUrl = true,
+            canUploadEpub = true,
+            canStripRepeated = true,
+            stripRepeated = remembered,
+            onStripRepeated = { remembered = it },
+        )
+        // The upload has no sheet, so its copy of the switch is beside the button.
+        compose.onNodeWithTag("epub-strip-repeated").assertIsOff()
+        compose.onNodeWithText("ADD BOOK").performClick()
+        compose.onNodeWithTag("add-strip-repeated").assertIsOff()
+
+        compose.onNodeWithTag("add-strip-repeated").select()
+
+        assertEquals(true, remembered)
+    }
+
+    @Test
+    fun `a remembered yes is on when the sheet opens, and is what the add sends`() {
+        val sent = mutableListOf<AddFictionOptions>()
+        render(
+            canAddByUrl = true,
+            canUploadEpub = true,
+            canStripRepeated = true,
+            stripRepeated = true,
+            onAdd = { _, options ->
+                sent += options
+                FictionAddResult.Added(null)
+            },
+        )
+        compose.onNodeWithTag("epub-strip-repeated").assertIsOn()
+        compose.onNodeWithText("ADD BOOK").performClick()
+        compose.onNodeWithTag("add-strip-repeated").assertIsOn()
+
+        compose.onNodeWithText("BOOK URL OR ID").performTextInput("12345")
+        compose.onAllNodesWithText("ADD BOOK").onLast().select()
+        compose.waitForIdle()
+
+        assertEquals(listOf(true), sent.map { it.stripRepeatedSections })
+    }
+
+    @Test
+    fun `a remembered yes is not sent where the server cannot keep it`() {
+        val sent = mutableListOf<AddFictionOptions>()
+        render(
+            canAddByUrl = true,
+            canUploadEpub = false,
+            canStripRepeated = false,
+            stripRepeated = true,
+            onAdd = { _, options ->
+                sent += options
+                FictionAddResult.Added(null)
+            },
+        )
+        compose.onNodeWithText("ADD BOOK").performClick()
+        compose.onNodeWithText("BOOK URL OR ID").performTextInput("12345")
+        compose.onAllNodesWithText("ADD BOOK").onLast().select()
+        compose.waitForIdle()
+
+        assertEquals(listOf(false), sent.map { it.stripRepeatedSections })
     }
 
     @Test

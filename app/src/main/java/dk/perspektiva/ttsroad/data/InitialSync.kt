@@ -160,6 +160,16 @@ data class AddFictionOptions(
      * middle of a book.
      */
     val skipAnnouncements: Boolean = true,
+    /**
+     * Have the server read the whole book, and take out what every chapter repeats, before it
+     * narrates any of it — a Patreon plug under each chapter, a fan fiction's "I don't own…" line
+     * on top of each one.
+     *
+     * Off, like the web form's tick box: it delays the first chapter by however long the book takes
+     * to download, which is a trade somebody should have chosen. The screen that owns the sheet
+     * remembers the last choice, and clears this on a server that cannot keep the promise.
+     */
+    val stripRepeatedSections: Boolean = false,
 ) {
     /** True when the rate as typed is not one edge-tts will take. Blank is fine — it means "leave it". */
     val rateProblem: String? get() = voiceRateProblem(rate)
@@ -176,5 +186,7 @@ data class AddFictionOptions(
         syncLimit = sync.wireLimit,
         syncDirection = sync.wireDirection,
         skipAnnouncements = skipAnnouncements,
+        // True or absent, never false: see AddFictionRequest.stripRepeatedSections.
+        stripRepeatedSections = true.takeIf { stripRepeatedSections },
     )
 }

@@ -143,4 +143,12 @@ class InitialSyncTest {
         assertEquals(true, AddFictionOptions().toRequest("1").skipAnnouncements)
         assertEquals(false, AddFictionOptions(skipAnnouncements = false).toRequest("1").skipAnnouncements)
     }
+
+    @Test
+    fun `removing repeated sections is asked for or not mentioned`() {
+        // Off by default, and off is the *absence* of the field: an add with the switch untouched
+        // has to stay readable by a server from before the field existed (#571).
+        assertEquals(null, AddFictionOptions().toRequest("1").stripRepeatedSections)
+        assertEquals(true, AddFictionOptions(stripRepeatedSections = true).toRequest("1").stripRepeatedSections)
+    }
 }

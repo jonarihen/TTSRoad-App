@@ -92,10 +92,12 @@ class FictionHeaderLayoutTest {
         isFollowing: Boolean = true,
         notificationSettings: FictionNotificationSettings? = null,
         onNotificationSettings: (() -> Unit)? = null,
+        importScanNote: String? = null,
     ) {
         compose.setContent {
             TtsRoadTheme {
                 FictionDetailHeader(
+                    importScanNote = importScanNote,
                     fiction = fiction.copy(errorChapters = errorChapters),
                     chapters = chapters,
                     onPlay = {},
@@ -110,6 +112,22 @@ class FictionHeaderLayoutTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `a book still being read before narration says so under its counts`() {
+        // Every chapter is queued and nothing is moving, which is what a stuck book looks like.
+        render(importScanNote = "Downloading the whole book before narrating any of it: 3 of 9 chapters.")
+
+        compose.onNodeWithTag("import-scan-note").assertIsDisplayed()
+        compose.onNodeWithText("3 of 9 chapters", substring = true, ignoreCase = true).assertExists()
+    }
+
+    @Test
+    fun `and says nothing the rest of the time`() {
+        render()
+
+        compose.onNodeWithTag("import-scan-note").assertDoesNotExist()
     }
 
     @Test

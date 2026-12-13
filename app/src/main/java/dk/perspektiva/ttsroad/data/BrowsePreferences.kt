@@ -3,6 +3,7 @@ package dk.perspektiva.ttsroad.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -68,6 +69,13 @@ data class BrowseSettings(
     val tags: Set<String> = emptySet(),
     val scope: BrowseScope = BrowseScope.Default,
     val sources: Set<String> = emptySet(),
+    /**
+     * Whether the last book added from this screen asked for its repeated sections to be removed
+     * before narration. Kept here because the add form lives on the browse screen and, like the
+     * web form's tick box (which the browser remembers), somebody who wants it wants it for the
+     * next book too. False until it has been switched on once.
+     */
+    val stripRepeatedOnAdd: Boolean = false,
 )
 
 class BrowsePreferences(private val context: Context) {
@@ -76,6 +84,7 @@ class BrowsePreferences(private val context: Context) {
         val Tags = stringSetPreferencesKey("browse_tags")
         val Scope = stringPreferencesKey("browse_scope")
         val Sources = stringSetPreferencesKey("browse_sources")
+        val StripRepeatedOnAdd = booleanPreferencesKey("add_strip_repeated")
     }
 
     val settings: Flow<BrowseSettings> = context.browseDataStore.data
@@ -95,6 +104,7 @@ class BrowsePreferences(private val context: Context) {
                 // selected from the current shelf, and normalising them would create a second
                 // identity scheme beside the backend's own.
                 sources = stored[Keys.Sources].orEmpty().toSet(),
+                stripRepeatedOnAdd = stored[Keys.StripRepeatedOnAdd] ?: false,
             )
         }
 
@@ -140,6 +150,10 @@ class BrowsePreferences(private val context: Context) {
 
     suspend fun setScope(scope: BrowseScope) {
         context.browseDataStore.edit { it[Keys.Scope] = scope.name }
+    }
+
+    suspend fun setStripRepeatedOnAdd(enabled: Boolean) {
+        context.browseDataStore.edit { it[Keys.StripRepeatedOnAdd] = enabled }
     }
 
     suspend fun setSources(sources: Set<String>) {

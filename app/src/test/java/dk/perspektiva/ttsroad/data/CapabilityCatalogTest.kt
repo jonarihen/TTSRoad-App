@@ -188,6 +188,13 @@ class CapabilityCatalogTest {
     }
 
     @Test
+    fun `reading a book before narrating it is named, and is this app's to use`() {
+        assertTrue("import_scan" in CapabilityCatalog.Order)
+        assertEquals("Remove repeated sections when adding a book", CapabilityCatalog.label("import_scan"))
+        assertNull(CapabilityCatalog.note("import_scan", supported = true))
+    }
+
+    @Test
     fun `features that live on the web say so rather than claiming a tick`() {
         // The app saves the Fiction Hunt report (#566) but edits nothing, and captures no activity.
         assertEquals(
