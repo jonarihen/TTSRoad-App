@@ -2,6 +2,41 @@
 
 Notable changes to the TTSRoad Android client.
 
+## Unreleased
+
+### Added
+
+- Wrapped: your year in listening, a card at a time, as on the web's Wrapped page. Open it from
+  the new card at the top of Listening stats. It covers how long you listened, how many words, your
+  top stories, authors and tags, your months, your listening clock, your biggest day and longest
+  streak, and ends with a summary. Use the arrows to go through it one card at a time, or SHOW ALL
+  CARDS to read it as one list. Tap a book in a ranking to open it, and pick an earlier year at the
+  top. Days and times are in the phone's own timezone. Chapters marked as played in bulk are not
+  counted as listening, and the last card says how many there were. Needs server 1.10.0. (#573)
+- Stop listening to a book: DNF ("stop for now") or Never again ("done with it for good"), with an
+  optional note on why. It is under MORE on the book's screen. The book leaves your library, Up
+  Next and new-chapter notices, and its screen then says when you stopped it and why, with a PICK
+  BACK UP button. If it is the book playing, it pauses where it is instead of going on into the next
+  chapter. Admins also get the web's switches: stop downloading new chapters for everyone (DNF, only
+  for a book the server fetches), delete the book from the server for everyone (Never again, asked
+  twice), and resume downloads when picking a paused book back up. Needs server 1.8.0 with Fiction
+  Hunt. (#573)
+- The add-book sheet now says when you have met a book before. If you once DNF'd it, swore it off
+  or just listened to it, the sheet shows what you made of it then (rating, date and notes) instead
+  of adding it, and the button becomes ADD ANYWAY. Books are matched by their id at the source,
+  never by title. If the check fails, the book is added as before. Needs server 1.8.0 with Fiction
+  Hunt. (#573)
+
+### Changed
+
+- Books written in through the server's Publisher API are labelled Publisher. Like EPUBs, they no
+  longer offer Poll or Choose what to poll, because there is no source to ask. Deleting one of
+  their chapters no longer warns that the next poll may fetch it back. For a Publisher book the
+  warning says that the writer's text goes too, and that the writer can publish that chapter number
+  again. For an EPUB it says that nothing brings the chapter back. (#573)
+- Settings > About lists Wrapped, and says the app does Fiction Hunt's export, DNF and Never again,
+  while ratings are still edited on the web. (#573)
+
 ## 0.24.0 — 2026-12-13
 
 ### Added

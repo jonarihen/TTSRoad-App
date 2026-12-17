@@ -340,6 +340,22 @@ interface TtsRoadApi {
     ): Response<ListeningStatsResponse>
 
     /**
+     * One year's Wrapped (server 1.10.0, capability `wrapped`).
+     *
+     * Outside `/api/mobile` because it is the web page's own payload: the server built it as JSON
+     * so a native client could tell the same story from the same numbers. A null [year] lets the
+     * server choose (December's own year, otherwise the last complete one). [tz] is the phone's
+     * IANA zone and [offset] its minutes east of UTC, the fallback for a name the server cannot
+     * read. Answered `private, no-store`, so there is nothing to make conditional.
+     */
+    @GET("api/me/wrapped")
+    suspend fun wrapped(
+        @Query("year") year: Int?,
+        @Query("tz") tz: String?,
+        @Query("offset") offset: Int,
+    ): WrappedRecap
+
+    /**
      * Every podcast URL this account can hand to a podcast app (#115).
      *
      * Scoped to the caller's shelf by default — the URLs they would actually share — the same
@@ -476,6 +492,40 @@ interface TtsRoadApi {
         @Query("detailed") detailed: Boolean,
         @Query("window_days") windowDays: Int?,
     ): ResponseBody
+
+    // Stopping a book (server 1.8.0, #573). Caller-scoped like follow and unfollow, and under
+    // `/api/fictions` for the same reason the Hunt routes are outside `/api/mobile`: the web page's
+    // own routes, which take a bearer token as every `/api/...` route does. The body's three
+    // switches are admin-only, and each is refused (422) by the routes it does not belong to.
+
+    @POST("api/fictions/{fiction_id}/dnf")
+    suspend fun dnfFiction(
+        @Path("fiction_id") fictionId: Int,
+        @Body request: FictionEndingRequest,
+    ): FictionEndingResponse
+
+    @POST("api/fictions/{fiction_id}/never-again")
+    suspend fun neverAgainFiction(
+        @Path("fiction_id") fictionId: Int,
+        @Body request: FictionEndingRequest,
+    ): FictionEndingResponse
+
+    @POST("api/fictions/{fiction_id}/pick-up")
+    suspend fun pickUpFiction(
+        @Path("fiction_id") fictionId: Int,
+        @Body request: FictionEndingRequest,
+    ): FictionEndingResponse
+
+    /**
+     * This account's Hunt memory of one book. The body is JSON `null` when there is none, which is
+     * why this answers a [Response]: a body declared non-null would make "no memory" a crash.
+     */
+    @GET("api/me/hunt/fiction/{fiction_id}")
+    suspend fun huntMemoryForFiction(@Path("fiction_id") fictionId: Int): Response<HuntMemory>
+
+    /** This account's memory of the book at [url], or JSON `null`. Asked before adding a book. */
+    @GET("api/me/hunt/known")
+    suspend fun knownBook(@Query("url") url: String): Response<KnownBook>
 
     // Maintenance (#107, #112). Nine routes, one response shape, two capability flags: `retry`,
     // `exclude` and `delete` for a chapter, and poll / retry-failed / retry-all / reconvert-all /

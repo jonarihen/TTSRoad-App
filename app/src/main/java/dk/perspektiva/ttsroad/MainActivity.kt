@@ -110,6 +110,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.zIndex
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableStateOf
@@ -198,6 +199,21 @@ import dk.perspektiva.ttsroad.data.FictionEditResult
 import dk.perspektiva.ttsroad.data.FictionMetadataDraft
 import dk.perspektiva.ttsroad.data.FictionNotificationSettings
 import dk.perspektiva.ttsroad.data.defersRenarration
+import dk.perspektiva.ttsroad.data.chapterDeleteWarning
+import dk.perspektiva.ttsroad.player.parseServerInstant
+import dk.perspektiva.ttsroad.data.BookEnding
+import dk.perspektiva.ttsroad.data.EndingChoice
+import dk.perspektiva.ttsroad.data.HuntFeedback
+import dk.perspektiva.ttsroad.data.HuntMemory
+import dk.perspektiva.ttsroad.data.HuntNotes
+import dk.perspektiva.ttsroad.data.KnownBook
+import dk.perspektiva.ttsroad.data.StoppedPlayback
+import dk.perspektiva.ttsroad.data.canStopBooks
+import dk.perspektiva.ttsroad.data.endingDay
+import dk.perspektiva.ttsroad.data.endingDoneMessage
+import dk.perspektiva.ttsroad.data.pickUpDoneMessage
+import dk.perspektiva.ttsroad.data.stoppedEnding
+import dk.perspektiva.ttsroad.data.stoppedPlayback
 import dk.perspektiva.ttsroad.data.notificationModeSummary
 import dk.perspektiva.ttsroad.data.FictionSort
 import dk.perspektiva.ttsroad.data.changedFieldLabels
@@ -1205,6 +1221,7 @@ internal fun MainScaffold(
         AppScreen.PronunciationReports -> "Pronunciation"
         AppScreen.Queue -> "Up next"
         AppScreen.Stats -> "Listening stats"
+        AppScreen.Wrapped -> "Wrapped"
         AppScreen.Logs -> "Server log"
         AppScreen.NewChapters -> "New chapters"
     }
@@ -1369,6 +1386,19 @@ internal fun MainScaffold(
                 AppScreen.Stats -> ListeningStatsScreen(
                     padding = padding,
                     repository = repository,
+                    onOpenWrapped = { onScreenChange(AppScreen.Wrapped) },
+                )
+
+                AppScreen.Wrapped -> WrappedScreen(
+                    padding = padding,
+                    repository = repository,
+                    username = session.username,
+                    onOpenFiction = { fictionId ->
+                        // Fetched, as a new-chapter notice is: the recap names a book, it does
+                        // not carry the FictionSummary every screen downstream expects.
+                        val resp = repository.chapters(fictionId, playableOnly = false)
+                        onScreenChange(AppScreen.Fiction(resp.fiction))
+                    },
                 )
 
                 AppScreen.Logs -> ServerLogsScreen(
@@ -1707,6 +1737,26 @@ private fun FictionScreen(
     // The gates the editor's own CHOOSE IMAGE sits behind: the routes exist, this account is the
     // admin they are restricted to, and the server keeps a hand-picked cover from being overwritten.
     val canChangeCover = capabilities.fictionManagement && isAdmin && shownFiction.supportsMetadataEditing
+    // Stopping a book (#573). The memory is only asked for while the book is off the shelf, which
+    // is the only time it can be a stopped book: following it is listening to it, whatever Hunt
+    // says. A failed lookup keeps whatever was known — the banner is news, not a gate.
+    val canStopBooks = capabilities.canStopBooks
+    var huntMemory by remember(fiction.id) { mutableStateOf<HuntMemory?>(null) }
+    var huntMemoryRefresh by remember(fiction.id) { mutableIntStateOf(0) }
+    var showStopListening by remember(fiction.id) { mutableStateOf(false) }
+    var isStopping by remember(fiction.id) { mutableStateOf(false) }
+    var stopError by remember(fiction.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(fiction.id, canStopBooks, isFollowing, huntMemoryRefresh) {
+        if (!canStopBooks || isFollowing) return@LaunchedEffect
+        try {
+            huntMemory = repository.huntMemory(fiction.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Unknown is not "not stopped": leave the last answer on screen.
+        }
+    }
+    val stopped = if (canStopBooks) stoppedEnding(huntMemory, isFollowing) else null
     var didAutoScroll by remember(fiction.id) { mutableStateOf(false) }
     // Held here so an in-place row update cannot scroll a 500-row list back to the top.
     val listState = rememberLazyListState()
@@ -1902,6 +1952,84 @@ private fun FictionScreen(
     }
 
     /**
+     * DNF or Never again (#573). A stopped book leaves the shelf, so the screen shows the banner in
+     * place of the controls that assume you are listening — and stops it playing, as the web does:
+     * paused where it is rather than going on into its next chapter, or gone from the player
+     * altogether when it was deleted for everyone.
+     */
+    fun stopListening(choice: EndingChoice) {
+        scope.launch {
+            isStopping = true
+            stopError = null
+            try {
+                val response = repository.stopBook(fiction.id, choice)
+                if (response == null) {
+                    stopError = "This server cannot stop books."
+                    return@launch
+                }
+                showStopListening = false
+                when (stoppedPlayback(playerState.fictionId, fiction.id, response.removed)) {
+                    StoppedPlayback.Pause -> playbackController.pause()
+                    StoppedPlayback.Clear -> playbackController.stop()
+                    StoppedPlayback.Untouched -> Unit
+                }
+                if (response.removed) {
+                    // Gone for everyone: both lists held it, and neither can be patched in place to
+                    // represent something that no longer exists.
+                    cache.refreshLibrary()
+                    cache.refreshBrowseAll()
+                    onDeleted()
+                    return@launch
+                }
+                // Shown at once, then replaced by the server's own record of it.
+                huntMemory = HuntMemory(
+                    feedback = HuntFeedback(
+                        status = if (choice.ending == BookEnding.Dnf) BookEnding.Dnf.wire else huntMemory?.feedback?.status,
+                        doNotRecommend = choice.ending == BookEnding.NeverAgain,
+                        notes = HuntNotes(stopped = choice.request.note ?: huntMemory?.feedback?.notes?.stopped),
+                    ),
+                    updatedAt = java.time.Instant.now().toString(),
+                )
+                cache.applyFollowing(fiction.id, response.following)
+                cache.refreshLibrary()
+                huntMemoryRefresh++
+                // A stop for everyone changed the book itself: pull it so its pause shows.
+                if (choice.request.stopForEveryone) cache.refreshChapters(fiction.id, quiet = true)
+                maintenanceNote = endingDoneMessage(choice.ending, response)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                stopError = e.userMessage("Could not stop this book")
+            } finally {
+                isStopping = false
+            }
+        }
+    }
+
+    /** Pick back up: on the shelf again, and — for an admin who asked — new chapters again too. */
+    fun pickUp(resumeDownloads: Boolean) {
+        scope.launch {
+            isStopping = true
+            error = null
+            maintenanceNote = null
+            try {
+                val response = repository.pickUpBook(fiction.id, resumeDownloads) ?: return@launch
+                huntMemory = null
+                cache.applyFollowing(fiction.id, response.following)
+                cache.refreshLibrary()
+                if (resumeDownloads) cache.refreshChapters(fiction.id, quiet = true)
+                maintenanceNote = pickUpDoneMessage(response)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.userMessage("Could not pick this book back up")
+            } finally {
+                isStopping = false
+            }
+        }
+    }
+
+    /**
      * Mark [ids] played/unplayed in one request and patch the loaded rows in place — bulk marking a
      * few hundred chapters should not cost a reload of the whole list. The patch goes through the
      * shared cache, so the rows stay updated after navigating away and back.
@@ -2010,6 +2138,24 @@ private fun FictionScreen(
                                 null
                             },
                             importScanNote = if (readingFirst) importScanNote(importScanProgress) else null,
+                            stoppedBanner = stopped?.let { ending ->
+                                {
+                                    StoppedBookBanner(
+                                        ending = ending,
+                                        stoppedOn = huntMemory?.updatedAt?.let { stamp ->
+                                            parseServerInstant(stamp)
+                                                ?.let { android.text.format.DateFormat.getDateFormat(context).format(java.util.Date(it)) }
+                                                ?: endingDay(stamp)
+                                        },
+                                        why = huntMemory?.feedback?.notes?.stopped,
+                                        // The web's rule: an admin, on a book whose new chapters
+                                        // are paused for everyone — usually by their own DNF.
+                                        offerResumeDownloads = isAdmin && shownFiction.enabled == false,
+                                        busy = isStopping,
+                                        onPickUp = { resume -> pickUp(resume) },
+                                    )
+                                }
+                            },
                             isFollowing = isFollowing,
                             isFollowBusy = isFollowBusy,
                             notificationSettings = notificationState.settings,
@@ -2076,6 +2222,7 @@ private fun FictionScreen(
                             onMore = if (
                                 capabilities.fictionMaintenance ||
                                 capabilities.ebookExport ||
+                                (canStopBooks && stopped == null) ||
                                 (capabilities.backlogNotifications && isFollowing) ||
                                 !feedUrl.isNullOrBlank() ||
                                 (capabilities.fictionManagement && isAdmin)
@@ -2330,10 +2477,9 @@ private fun FictionScreen(
                 ConfirmDialog(
                     title = labelCase("Delete this chapter?"),
                     // Specific rather than generic, for the same reason DELETE FICTION is: this is
-                    // not scoped to one account, and there is no undo.
-                    body = "\"${chapter.resolvedTitle}\" and its audio are deleted from the " +
-                        "server, for everyone. It cannot be undone. The next poll may fetch it " +
-                        "again from the source unless the chapter filter excludes it.",
+                    // not scoped to one account, and there is no undo. What comes back afterwards
+                    // depends on where the book's chapters come from (#573).
+                    body = chapterDeleteWarning(chapter.resolvedTitle, shownFiction.sourceType),
                     confirmLabel = labelCase("Delete"),
                     onDismiss = { confirmDeleteChapter = null },
                     onConfirm = {
@@ -2345,12 +2491,28 @@ private fun FictionScreen(
                 )
             }
 
+            if (showStopListening) {
+                StopListeningSheet(
+                    fictionTitle = shownFiction.title,
+                    // The server refuses a stop for a book it never fetches (an EPUB, a Publisher
+                    // book), so the switch is not offered there.
+                    canStopForEveryone = isAdmin && shownFiction.fetchesNewChapters,
+                    canRemoveFromServer = isAdmin,
+                    busy = isStopping,
+                    error = stopError,
+                    onDismiss = { if (!isStopping) showStopListening = false },
+                    onSubmit = { choice -> stopListening(choice) },
+                )
+            }
+
             if (showMaintenance) {
                 FictionMaintenanceSheet(
                     fiction = fiction,
                     isBusy = isMaintaining,
                     onDismiss = { showMaintenance = false },
-                    onChoosePollScope = if (capabilities.fictionMaintenance) {
+                    // Only for a book the server fetches. An EPUB or a Publisher book has no source
+                    // to ask: the server accepts the request and finds nothing, every time (#573).
+                    onChoosePollScope = if (capabilities.fictionMaintenance && shownFiction.fetchesNewChapters) {
                         {
                             showMaintenance = false
                             showPollScope = true
@@ -2410,7 +2572,7 @@ private fun FictionScreen(
                     // Poll is not admin-gated, and that is the server's decision rather than a
                     // looser one taken here: the route is rate-limited server-side and a fresh
                     // chapter benefits every reader.
-                    onPoll = if (capabilities.fictionMaintenance) {
+                    onPoll = if (capabilities.fictionMaintenance && shownFiction.fetchesNewChapters) {
                         {
                             showMaintenance = false
                             maintain(
@@ -2442,6 +2604,17 @@ private fun FictionScreen(
                     onShareFeed = { url ->
                         showMaintenance = false
                         shareText(context, url, "${fiction.title} podcast feed")
+                    },
+                    // Any account: the ending is its own. Not offered once the book is stopped —
+                    // the banner's Pick back up is the way on from there.
+                    onStopListening = if (canStopBooks && stopped == null) {
+                        {
+                            showMaintenance = false
+                            stopError = null
+                            showStopListening = true
+                        }
+                    } else {
+                        null
                     },
                     onRotateFeed = if (capabilities.fictionMaintenance && isAdmin) {
                         {
@@ -7914,6 +8087,7 @@ internal fun FictionsScreen(
                                 onAdd = { url, options ->
                                     repository.addFiction(url, options)
                                 },
+                                checkKnown = { url -> repository.knownBook(url) },
                                 onUploadEpub = { book, strip -> repository.uploadEpub(book, strip) },
                                 onAdded = refresh,
                             )
@@ -8487,6 +8661,14 @@ internal fun AddFictionSection(
     onStripRepeated: (Boolean) -> Unit = {},
     onAdd: suspend (String, AddFictionOptions) -> FictionAddResult =
         { _, _ -> FictionAddResult.Unsupported },
+    /**
+     * This account's memory of the book at a URL (`GET /api/me/hunt/known`), or null — a book never
+     * heard, or a server that cannot say. Asked on the first press of Add, as the web's add form
+     * asks: a book once DNF'd or sworn off is shown with what was written about it then, and a
+     * second press on the same URL adds it anyway. A courtesy, never a gate: a lookup that fails
+     * adds the book as if it had answered null.
+     */
+    checkKnown: suspend (String) -> KnownBook? = { null },
     /** The book, and whether to read it for repeated sections before narrating it. */
     onUploadEpub: suspend (PickedEpub.Ready, Boolean) -> FictionAddResult =
         { _, _ -> FictionAddResult.Unsupported },
@@ -8500,6 +8682,11 @@ internal fun AddFictionSection(
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    // The book the URL in the field was found to be, and the URL that was asked about. A second
+    // press of Add on that same URL is "add anyway"; any edit to the field asks again.
+    var known by remember { mutableStateOf<KnownBook?>(null) }
+    var knownFor by remember { mutableStateOf<String?>(null) }
+    var isChecking by remember { mutableStateOf(false) }
     // Not saveable: it holds a nullable voice name and two enums, and re-deriving the default after
     // process death is better than restoring a half-filled form whose URL field is also empty.
     var options by remember { mutableStateOf(AddFictionOptions()) }
@@ -8518,6 +8705,8 @@ internal fun AddFictionSection(
         SharedFictionInbox.take()?.let { shared ->
             url = shared
             message = null
+            known = null
+            knownFor = null
             showAddSheet = true
         }
     }
@@ -8660,6 +8849,11 @@ internal fun AddFictionSection(
             onUrl = {
                 url = it
                 message = null
+                // What was found belongs to the URL it was found for: an edit asks again.
+                if (it.trim() != knownFor) {
+                    known = null
+                    knownFor = null
+                }
             },
             options = options.copy(stripRepeatedSections = stripNow),
             onOptions = { changed ->
@@ -8673,9 +8867,31 @@ internal fun AddFictionSection(
             catalogue = catalogue,
             favourites = favourites,
             isAdding = isAdding,
+            isChecking = isChecking,
+            known = known,
             message = message.takeIf { isError },
             onSubmit = {
                 scope.launch {
+                    val wanted = url.trim()
+                    if (knownFor != wanted) {
+                        message = null
+                        isChecking = true
+                        val found = try {
+                            checkKnown(wanted)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // The warning is a courtesy: a lookup that fails must not stop the add.
+                            null
+                        } finally {
+                            isChecking = false
+                        }
+                        if (found != null) {
+                            known = found
+                            knownFor = wanted
+                            return@launch
+                        }
+                    }
                     isAdding = true
                     message = null
                     val result = runCatching {
@@ -8687,7 +8903,11 @@ internal fun AddFictionSection(
                     isAdding = false
                     // Stays open on a refusal so the URL can be corrected against the server's own
                     // explanation, which is the whole reason that message is shown verbatim.
-                    if (result is FictionAddResult.Added) showAddSheet = false
+                    if (result is FictionAddResult.Added) {
+                        showAddSheet = false
+                        known = null
+                        knownFor = null
+                    }
                 }
             },
             onDismiss = { showAddSheet = false },
@@ -8726,6 +8946,10 @@ private fun AddFictionSheet(
     catalogue: VoiceCatalogue?,
     favourites: VoiceFavouritesState,
     isAdding: Boolean,
+    /** The known-book lookup is in flight: the first press of Add asks before it adds. */
+    isChecking: Boolean = false,
+    /** What this account once made of the book at [url]; non-null turns the button into Add anyway. */
+    known: KnownBook? = null,
     /** The server's own refusal, kept in front of the URL that caused it. Null when nothing failed. */
     message: String?,
     onSubmit: () -> Unit,
@@ -8920,15 +9144,28 @@ private fun AddFictionSheet(
             // The server's refusal, verbatim: "Fiction already tracked" and "that is not a URL I
             // can read" are different instructions to the person holding the phone.
             message?.let { MetaText(text = it, color = AarisColor.Danger) }
+            // Right above the button, as on the web: what you wrote then, and the way past it.
+            known?.let { KnownBookNotice(known = it) }
             Button(
                 onClick = onSubmit,
                 // A rate the server cannot read is caught here rather than at conversion time,
                 // which is where it used to surface — hours later, as a chapter that never narrates.
-                enabled = !isAdding && url.isNotBlank() && options.rateProblem == null,
+                enabled = !isAdding && !isChecking && url.isNotBlank() && options.rateProblem == null,
                 shape = RectangleShape,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("add-book-submit"),
             ) {
-                Text(if (isAdding) labelCase("Adding") else labelCase("Add book"))
+                Text(
+                    labelCase(
+                        when {
+                            isAdding -> "Adding"
+                            isChecking -> "Checking"
+                            known != null -> "Add anyway"
+                            else -> "Add book"
+                        },
+                    ),
+                )
             }
         }
     }
@@ -8985,7 +9222,7 @@ private fun SyncModeRow(
 }
 
 @Composable
-private fun AddFictionSwitchRow(
+internal fun AddFictionSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -9314,6 +9551,11 @@ internal fun FictionDetailHeader(
      * (`import_scan` pending). Null the rest of the time, which is nearly always.
      */
     importScanNote: String? = null,
+    /**
+     * Shown under the title when this listener has stopped the book (#573) — where they would
+     * otherwise reach for play, with the way back. Null the rest of the time.
+     */
+    stoppedBanner: (@Composable () -> Unit)? = null,
 ) {
     var descExpanded by remember(fiction.id) { mutableStateOf(false) }
     var descCanExpand by remember(fiction.id) { mutableStateOf(false) }
@@ -9362,6 +9604,8 @@ internal fun FictionDetailHeader(
                 }
             }
         }
+
+        stoppedBanner?.invoke()
 
         // Rank one, and the only one on this screen (#160). Everything below it used to be a
         // full-width band of the same weight, ten of them for an admin, so the control the screen
@@ -9715,6 +9959,8 @@ internal fun FictionMaintenanceSheet(
     /** This fiction's podcast feed URL, or null on a server that cannot report one (#115). */
     feedUrl: String? = null,
     onShareFeed: ((String) -> Unit)? = null,
+    /** DNF it, or never again (#573). Any account's own; null where the server cannot. */
+    onStopListening: (() -> Unit)? = null,
     /** Admin only: this token is shared, so rotating it re-subscribes everyone. */
     onRotateFeed: (() -> Unit)? = null,
     /** Null unless this account is an admin on a server that can edit fictions. */
@@ -9725,7 +9971,8 @@ internal fun FictionMaintenanceSheet(
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
         val hasReaderActions = onPoll != null || onChoosePollScope != null || onExportEbook != null ||
-            onNotificationSettings != null || (!feedUrl.isNullOrBlank() && onShareFeed != null)
+            onNotificationSettings != null || (!feedUrl.isNullOrBlank() && onShareFeed != null) ||
+            onStopListening != null
         if (hasReaderActions) {
             MetaText(
                 text = "// This book",
@@ -9779,6 +10026,15 @@ internal fun FictionMaintenanceSheet(
                         onClick = { share(url) },
                     )
                 }
+            }
+            onStopListening?.let { stop ->
+                AarisActionRow(
+                    title = "Stop listening",
+                    subtitle = "DNF it, or never again. It leaves your library; your rating, " +
+                        "review and listening history are kept.",
+                    enabled = !isBusy,
+                    onClick = stop,
+                )
             }
         }
 
@@ -10494,7 +10750,7 @@ private fun MetadataField(
 }
 
 @Composable
-private fun CoverFill(imageUrl: String?, fallback: String, modifier: Modifier, bordered: Boolean = true) {
+internal fun CoverFill(imageUrl: String?, fallback: String, modifier: Modifier, bordered: Boolean = true) {
     Box(
         modifier = modifier
             .background(AarisColor.BgInput)

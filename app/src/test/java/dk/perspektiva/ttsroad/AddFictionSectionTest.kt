@@ -9,12 +9,14 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -23,6 +25,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dk.perspektiva.ttsroad.data.AddFictionOptions
 import dk.perspektiva.ttsroad.data.FictionAddResult
+import dk.perspektiva.ttsroad.data.HuntNotes
+import dk.perspektiva.ttsroad.data.KnownBook
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Rule
@@ -54,6 +59,7 @@ class AddFictionSectionTest {
         onStripRepeated: (Boolean) -> Unit = {},
         onAdd: suspend (String, AddFictionOptions) -> FictionAddResult =
             { _, _ -> FictionAddResult.Unsupported },
+        checkKnown: suspend (String) -> KnownBook? = { null },
     ) {
         compose.setContent {
             TtsRoadTheme {
@@ -65,6 +71,7 @@ class AddFictionSectionTest {
                     stripRepeated = stripRepeated,
                     onStripRepeated = onStripRepeated,
                     onAdd = onAdd,
+                    checkKnown = checkKnown,
                 )
             }
         }
@@ -272,5 +279,122 @@ class AddFictionSectionTest {
 
         // MetaText renders in caps, which is the theme's doing and not the copy's.
         compose.onNodeWithText("up to 20 MB", substring = true, ignoreCase = true).assertExists()
+    }
+
+    // ── A book you have met before (#573) ─────────────────────────────────────────────────────
+
+    private val swornOff = KnownBook(
+        ending = "never_again",
+        title = "Delve",
+        author = "SenescentSoul",
+        statusLabel = "DNF",
+        notes = HuntNotes(stopped = "Unforgivable."),
+        updatedAt = "2026-12-01T10:00:00Z",
+        onServer = false,
+    )
+
+    private fun submit() {
+        compose.onNodeWithTag("add-book-submit").select()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `a book you swore off is shown first, and a second press adds it anyway`() {
+        val asked = mutableListOf<String>()
+        val added = mutableListOf<String>()
+        render(
+            canAddByUrl = true,
+            canUploadEpub = false,
+            onAdd = { url, _ ->
+                added += url
+                FictionAddResult.Added(null)
+            },
+            checkKnown = { url ->
+                asked += url
+                swornOff
+            },
+        )
+        compose.onNodeWithText("ADD BOOK").performClick()
+        compose.onNodeWithText("BOOK URL OR ID").performTextInput(" https://www.royalroad.com/fiction/25225 ")
+
+        submit()
+
+        // Asked about the address as it will be added, and nothing added yet.
+        assertEquals(listOf("https://www.royalroad.com/fiction/25225"), asked)
+        assertEquals(emptyList<String>(), added)
+        compose.onNodeWithText("You swore this one off: Never again").assertExists()
+        compose.onNodeWithText("Why you stopped: Unforgivable.").assertExists()
+        compose.onNodeWithTag("add-book-submit").assertTextEquals("ADD ANYWAY")
+
+        submit()
+
+        // Not asked twice: the second press on the same address is the answer to the warning.
+        assertEquals(1, asked.size)
+        assertEquals(1, added.size)
+    }
+
+    @Test
+    fun `editing the address takes the warning away and asks again`() {
+        val asked = mutableListOf<String>()
+        render(
+            canAddByUrl = true,
+            canUploadEpub = false,
+            checkKnown = { url ->
+                asked += url
+                swornOff
+            },
+        )
+        compose.onNodeWithText("ADD BOOK").performClick()
+        compose.onNodeWithText("BOOK URL OR ID").performTextInput("25225")
+        submit()
+        compose.onNodeWithText("You swore this one off: Never again").assertExists()
+
+        compose.onNodeWithText("BOOK URL OR ID").performTextReplacement("63759")
+
+        compose.onNodeWithText("You swore this one off: Never again").assertDoesNotExist()
+        compose.onNodeWithTag("add-book-submit").assertTextEquals("ADD BOOK")
+        submit()
+        assertEquals(listOf("25225", "63759"), asked)
+    }
+
+    @Test
+    fun `a lookup that fails never stops the add`() {
+        val added = mutableListOf<String>()
+        render(
+            canAddByUrl = true,
+            canUploadEpub = false,
+            onAdd = { url, _ ->
+                added += url
+                FictionAddResult.Added(null)
+            },
+            checkKnown = { throw IOException("unreachable") },
+        )
+        compose.onNodeWithText("ADD BOOK").performClick()
+        compose.onNodeWithText("BOOK URL OR ID").performTextInput("12345")
+
+        submit()
+
+        assertEquals(listOf("12345"), added)
+    }
+
+    @Test
+    fun `a book never met is added on the first press`() {
+        val added = mutableListOf<String>()
+        render(
+            canAddByUrl = true,
+            canUploadEpub = false,
+            onAdd = { url, _ ->
+                added += url
+                FictionAddResult.Added(null)
+            },
+            checkKnown = { null },
+        )
+        compose.onNodeWithText("ADD BOOK").performClick()
+        compose.onNodeWithText("BOOK URL OR ID").performTextInput("12345")
+
+        submit()
+
+        assertEquals(listOf("12345"), added)
+        compose.onNodeWithText("You swore this one off", substring = true).assertDoesNotExist()
     }
 }

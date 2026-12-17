@@ -22,8 +22,10 @@ Screens that already live in their own file are **not** listed here: `NewChapter
 `ListeningStatsScreen.kt`, `ServerLogsScreen.kt`, `AccountSecuritySettings.kt`,
 `ServerStorageSettings.kt`, `RecentListeningSettings.kt`, `NotificationPermission.kt`,
 `UpdateDialogs.kt`, `UpdateSettings.kt`, `VoicePicker.kt` (the voice picker and its favourites),
-`CoverViewer.kt` (the full-size cover and the cover upload both screens share) and
-`PlayerArtwork.kt` (the player's artwork frame).
+`CoverViewer.kt` (the full-size cover and the cover upload both screens share),
+`PlayerArtwork.kt` (the player's artwork frame), `WrappedScreen.kt` (Wrapped, the year's recap) and
+`StopListening.kt` (the Stop listening sheet, the stopped-book banner and the add sheet's
+known-book notice).
 
 | Composable | Line |
 | --- | --- |

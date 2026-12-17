@@ -503,6 +503,10 @@ presence. `skip_announcements` imports "Hiatus" and "New story is out" posts exc
 narrated; it defaults to on server-side and the app sends it either way. `voice` and `rate` are left
 out unless the user touched them, so `DEFAULT_VOICE` and `DEFAULT_RATE` stay the server's to decide.
 
+On a server with Fiction Hunt (1.8.0+), the first press of Add asks
+`GET /api/me/hunt/known` before it sends this request. A book this account once DNF'd, swore off
+or simply heard is shown instead, and a second press adds it anyway. See "A book met before".
+
 ### Removing repeated sections before narrating (capability: `import_scan`, server 1.6.4+)
 
 An author who pastes a Patreon plug under every chapter, or a fan fiction that opens every chapter
@@ -851,6 +855,135 @@ are arrays, which is the check the web export makes. It saves the document with 
 indentation and keeps every key, null and number literal as sent. It never caches the report.
 Editing the profile, ratings or notes, Forget, and activity capture (`hunt_activity`) all stay on
 the web. The full contract is in the backend's `build.md` under "Fiction Hunt".
+
+### Stopping a book: DNF, Never again, Pick back up (server 1.8.0+)
+
+There is no capability flag. These routes arrived with Hunt's other 1.8.0 routes, so the app
+gates on `fiction_hunt` **and** `follows` **and** a server version of at least 1.8
+(`ServerCapabilities.canStopBooks` in `data/BookEndings.kt`). The version check works like the
+one for `defersRenarration`. Like follow and unfollow, the routes are caller-scoped. They live
+under `/api/fictions`, not `/api/mobile`, and take a bearer token, as every `/api/...` route does.
+
+```http
+POST /api/fictions/{fiction_id}/dnf
+POST /api/fictions/{fiction_id}/never-again
+POST /api/fictions/{fiction_id}/pick-up
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"note": "A character died…", "stop_for_everyone": false, "remove_from_server": false, "resume_downloads": false}
+```
+
+All three take the same body and return the same answer:
+
+```json
+{"status": "dnf", "fiction_id": 12, "following": false, "enabled": true, "removed": false}
+```
+
+- `status` is `dnf`, `never_again` or `listening`. `following` says whether the book is on the
+  caller's shelf now, which is false after either ending. Never again leaves out `enabled`.
+  `removed` is true only when Never again deleted the book.
+- `note` is optional and holds at most 4000 characters. It is saved as the Hunt feedback's
+  `notes.stopped`. The app trims it and leaves it out when blank, so an empty field never replaces
+  a saved note.
+- **Each switch belongs to one route and to an admin only.** `stop_for_everyone` goes with DNF
+  and turns auto-poll off for everyone. `remove_from_server` goes with Never again and deletes the
+  book through the normal delete path. `resume_downloads` goes with Pick back up. A flag set to
+  true on the wrong route, or by an account that is not an admin, gets a `422`. So does
+  `stop_for_everyone` on a book the server does not fetch (an EPUB or a Publisher book). Flags left
+  false are harmless. The app works out the whole request in `endingChoice`. It drops any switch
+  that does not apply rather than sending it. It offers the stop switch only to an admin on a book
+  where `fetchesNewChapters` is true, and the delete switch only to an admin. Both switches start
+  off. The web ticks them by default when nobody else follows the book, but the app cannot see how
+  many others do.
+- Deleting for everyone is asked about a second time (`deleteForEveryoneWarning`, the web's own
+  wording).
+
+**Which book counts as stopped** is the server's rule (`services/dnf.ending_of`), applied to
+`GET /api/me/hunt/fiction/{fiction_id}`. That route returns this account's Hunt memory of the book,
+or a JSON `null` when there is none. Its `feedback.do_not_recommend` means Never again; otherwise a
+`feedback.status` of `"dnf"` means DNF. Like the web's banner, the book screen asks only for a book
+the listener does not follow. Following a book is listening to it, whatever its Hunt feedback says.
+A failed lookup keeps the last answer on screen. A stopped book shows a banner in place of the
+listening controls, with the date and the saved reason, and a **Pick back up** button. For an admin
+looking at a book whose `enabled` is false, the banner adds a switch to resume downloads too. That
+switch starts on. Pick back up re-follows the book, sets the status to `listening` and clears
+do-not-recommend. The stopped note is kept.
+
+If the stopped book is the one playing, it is paused where it is, so that it does not go on into
+its next chapter. If it was deleted, the player is cleared. A different book that is playing
+carries on, as on the web.
+
+### A book met before (server 1.8.0+)
+
+On the first press of Add, the add-book sheet asks whether this account already has a Hunt memory
+of the book at that URL:
+
+```http
+GET /api/me/hunt/known?url=https%3A%2F%2Fwww.royalroad.com%2Ffiction%2F25225
+Authorization: Bearer <token>
+```
+
+The answer is a JSON `null`, or the memory: `ending` (`dnf`, `never_again` or `null` for a book
+simply heard before), `title`, `author`, `status_label`, `overall` (1–5, or null), `notes`
+(`stopped`, `did_not_work`, `worked`), `updated_at`, `on_server` and more. The match is by the
+source's own id, never by title. The route answers `422` for a `url` longer than 2048 characters,
+so the app does not ask for one that long.
+
+When there is a memory, the sheet shows it above the button instead of adding the book
+(`knownBookWarning`, worded as the web's add form). The button then says **Add anyway**. A second
+press on the same URL adds the book, and any edit to the field asks again. The warning is a
+courtesy, never a gate. The lookup is gated on `fiction_hunt` and server 1.8
+(`canCheckKnownBooks`). A server without either, a refused lookup, a network failure or an
+unreadable answer all add the book as if the answer had been `null`. Only a `401` is different: it
+ends the session, as everywhere else.
+
+### Wrapped (capability: `wrapped`, server 1.10.0+)
+
+One year of listening, told a card at a time. It is the same recap as the web's `/wrapped` page,
+opened from a card at the top of Listening stats. No flag means no entry, rather than one that
+opens on an error.
+
+```http
+GET /api/me/wrapped?year=2026&tz=Europe%2FCopenhagen&offset=60
+Authorization: Bearer <token>
+```
+
+- `year` is optional. Without it the server chooses: the current year in December, otherwise the
+  last complete one. `years` lists every year with something in it, newest first, and the year
+  chips are those plus the one shown.
+- `tz` is the phone's IANA zone. `offset` is its offset from UTC right now, in minutes east, for
+  a server that cannot read the name. The route answers `422` past 64 characters or ±840 minutes,
+  so a longer name is left out rather than sent. "Your biggest day" and the listening clock mean
+  the phone's own midnight.
+- The answer is a bare JSON object (`api_version: 1`), sent `private, no-store`. It is never
+  cached and never made conditional.
+- **Every number is the server's.** Labels such as `time_label`, `hours_label` and `words_label`
+  arrive ready-made, so the app and the browser cannot round differently. What the app decides is
+  only which cards to show and what each one says. `wrappedCards` in `data/Wrapped.kt` does that
+  exactly as `app/static/wrapped.js` does: the same order, rules and sentences. That was checked by
+  running the web's script on the same payloads.
+- `has_data: false` is an empty year with the same keys and nothing in them. The screen says so and
+  offers the other years. Chapters marked played in bulk (`marked`) are counted apart and never as
+  listening, and the last card and the small print say how many.
+
+### Publisher books (server 1.7.0+)
+
+A Publisher book has `source_type: "publisher"`. Its writer pushes chapters in through the server's
+Publisher API, and the server never polls it. The app labels it "Publisher" and treats it like an
+EPUB wherever "the source" would mean something (`FictionSummary.fetchesNewChapters`, false for
+both):
+
+- **Poll** and **Choose what to poll** are not offered. The server would accept the request and
+  find nothing.
+- The chapter-delete confirmation does not promise that the next poll will bring the chapter back
+  (`chapterDeleteWarning`). Since server 1.11.0, deleting a Publisher chapter deletes the writer's
+  text for that number too. It comes back only if the writer publishes that number again, and then
+  it arrives as a new chapter. An EPUB's deleted chapter never comes back.
+- DNF's admin switch to stop downloads for everyone is not offered, because the server refuses it.
+
+The writer's own routes (`/api/publisher/*`) take a book token, not a user's, and are no part of
+this app.
 
 ## Existing API Access
 
