@@ -82,6 +82,14 @@ sealed interface AppScreen {
     data object Stats : AppScreen
 
     /**
+     * Wrapped, reached from [Stats] (#573): one year of listening, told a card at a time.
+     *
+     * Beside the statistics rather than inside them: those are lifetime totals that refresh, this
+     * is one year's story, read in the phone's timezone and moved through card by card.
+     */
+    data object Wrapped : AppScreen
+
+    /**
      * The server's own pipeline log, reached from Listening. Admin-only and read-only (#124).
      *
      * Its own destination rather than a Settings card for the same reason [Stats] is one: it is
@@ -121,6 +129,7 @@ val AppScreen.saveKey: String
         AppScreen.PronunciationReports -> "PronunciationReports"
         AppScreen.Queue -> "Queue"
         AppScreen.Stats -> "Stats"
+        AppScreen.Wrapped -> "Wrapped"
         AppScreen.Logs -> "Logs"
         AppScreen.NewChapters -> "NewChapters"
     }
@@ -152,6 +161,7 @@ val AppScreen.appRoot: AppRoot
         AppScreen.PronunciationReports,
         AppScreen.Queue,
         AppScreen.Stats,
+        AppScreen.Wrapped,
         AppScreen.Logs,
         AppScreen.NewChapters,
         -> AppRoot.Listening

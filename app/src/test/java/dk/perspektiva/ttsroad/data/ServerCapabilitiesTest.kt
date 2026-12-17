@@ -110,6 +110,29 @@ class ServerCapabilitiesTest {
         assertFalse(ServerCapabilities.Baseline.fictionHunt)
     }
 
+    /**
+     * `wrapped` (server 1.10.0) is what draws the Wrapped entry. Listening statistics are not a
+     * stand-in for it: every server with a recap has statistics, and most servers with statistics
+     * predate the recap.
+     */
+    @Test
+    fun `wrapped is its own flag, and statistics alone do not imply it`() {
+        val advertised = ServerCapabilities.from(
+            CapabilitiesResponse(capabilities = mapOf("wrapped" to true, "listening_stats" to true)),
+        )
+        val statsOnly = ServerCapabilities.from(
+            CapabilitiesResponse(capabilities = mapOf("listening_stats" to true)),
+        )
+        val vague = ServerCapabilities.from(
+            CapabilitiesResponse(capabilities = mapOf("wrapped" to 1.0)),
+        )
+
+        assertTrue(advertised.wrapped)
+        assertFalse(statsOnly.wrapped)
+        assertFalse(vague.wrapped)
+        assertFalse(ServerCapabilities.Baseline.wrapped)
+    }
+
     @Test
     fun `the server's own base url is carried through, and its absence is null not blank`() {
         // The download cache keys on this to tell one instance from another, and treats null as

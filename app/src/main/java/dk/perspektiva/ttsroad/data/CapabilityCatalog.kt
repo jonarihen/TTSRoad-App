@@ -38,6 +38,7 @@ object CapabilityCatalog {
         "feed_urls",
         "listening_state_backup",
         "listening_stats",
+        "wrapped",
         "account_security",
         "session_proof",
         "audiobook_export",
@@ -78,6 +79,7 @@ object CapabilityCatalog {
         "feed_urls" to "Podcast feed links",
         "listening_state_backup" to "Back up your progress",
         "listening_stats" to "Listening statistics",
+        "wrapped" to "Wrapped: your year in listening",
         "account_security" to "Password and two-factor",
         "session_proof" to "Check another address is this server",
         "audiobook_export" to "Audiobook exports",
@@ -105,9 +107,9 @@ object CapabilityCatalog {
         // True on the server and absent here, so each says where the feature actually is rather
         // than leaving a tick beside something this app has no screen for (#564).
         "audiobook_encoding" to "an export is started from the web — this app lists the finished ones",
-        // The app saves the report (#566) and edits nothing, so a bare tick would promise a ratings
-        // screen that is not here.
-        "fiction_hunt" to "export only — ratings are edited on the web",
+        // The app saves the report (#566) and records DNF and Never again (#573), and edits no
+        // ratings, so a bare tick would promise a ratings screen that is not here.
+        "fiction_hunt" to "export, DNF and Never again — ratings are edited on the web",
         "hunt_activity" to "web only",
     )
 

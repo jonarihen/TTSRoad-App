@@ -111,13 +111,16 @@ class CapabilityCatalogTest {
      * failure: a flag added there and not here is exactly what the two tests below catch.
      */
     private val advertisedByServer = listOf(
-        "account_security", "audio_content_hash", "audiobook_export", "batch_progress",
-        "bookmarks", "bulk_unfollow", "chapter_maintenance", "delta_sync", "device_management",
-        "ebook_export", "epub_upload", "feed_urls", "fiction_maintenance", "fiction_management", "follows",
+        "account_security", "audio_content_hash", "audiobook_export", "backlog_notifications",
+        "batch_progress", "bookmarks", "bulk_unfollow", "chapter_maintenance", "delta_sync",
+        "device_management", "ebook_export", "epub_upload", "feed_urls", "fiction_hunt",
+        "fiction_maintenance", "fiction_management", "follows", "hunt_activity", "import_scan",
         "listening_state_backup", "listening_stats", "live_events", "logs", "notifications",
-        "offline_downloads", "player_preferences", "pronunciation_reports", "queue",
-        "readalong", "search", "signed_audio_urls", "storage", "voice_catalogue",
-        "voice_preview",
+        "offline_downloads", "playback_skips", "player_preferences", "pronunciation_reports", "queue",
+        "readalong", "search", "session_proof", "signed_audio_urls", "storage", "voice_catalogue",
+        "voice_preview", "wrapped",
+        // Not route-derived: `discovery_capabilities` adds it beside `audiobook_export`.
+        "audiobook_encoding",
     )
 
     /**
@@ -198,13 +201,21 @@ class CapabilityCatalogTest {
     fun `features that live on the web say so rather than claiming a tick`() {
         // The app saves the Fiction Hunt report (#566) but edits nothing, and captures no activity.
         assertEquals(
-            "export only — ratings are edited on the web",
+            "export, DNF and Never again — ratings are edited on the web",
             CapabilityCatalog.note("fiction_hunt", supported = true),
         )
         assertEquals("web only", CapabilityCatalog.note("hunt_activity", supported = true))
         assertNotNull(CapabilityCatalog.note("audiobook_encoding", supported = true))
         // Used by this app, when switching between addresses of one server.
         assertNull(CapabilityCatalog.note("session_proof", supported = true))
+    }
+
+    @Test
+    fun `wrapped is named, ordered beside the statistics it extends, and is this app's to use`() {
+        val order = CapabilityCatalog.Order
+        assertEquals(order.indexOf("listening_stats") + 1, order.indexOf("wrapped"))
+        assertEquals("Wrapped: your year in listening", CapabilityCatalog.label("wrapped"))
+        assertNull(CapabilityCatalog.note("wrapped", supported = true))
     }
 
     @Test

@@ -934,6 +934,74 @@ class TtsRoadRepository(
         }
     }
 
+    // Stopping a book (#573): DNF, Never again and Pick back up. Null from any of these means this
+    // server cannot do it at all (older than 1.8.0, or without Hunt), which the screen never offers.
+    // A *failure* throws — these are buttons the listener pressed and is waiting to hear about.
+
+    /** DNF or Never again for this account, as [choice] says, with its admin switch if it has one. */
+    suspend fun stopBook(fictionId: Int, choice: EndingChoice): FictionEndingResponse? {
+        if (!_currentCapabilities.value.canStopBooks) return null
+        return withAuthorizedApi { api ->
+            when (choice.ending) {
+                BookEnding.Dnf -> api.dnfFiction(fictionId, choice.request)
+                BookEnding.NeverAgain -> api.neverAgainFiction(fictionId, choice.request)
+            }
+        }
+    }
+
+    /** Undo either ending: back on the shelf, status listening. [resumeDownloads] is admin-only. */
+    suspend fun pickUpBook(fictionId: Int, resumeDownloads: Boolean = false): FictionEndingResponse? {
+        if (!_currentCapabilities.value.canStopBooks) return null
+        return withAuthorizedApi {
+            it.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
+        }
+    }
+
+    /**
+     * This account's Hunt memory of one book, or null when it has none (or the server keeps none).
+     *
+     * Read for a book the listener does not follow, to say whether they stopped it. A failure throws,
+     * so the caller can tell "no memory" from "could not ask".
+     */
+    suspend fun huntMemory(fictionId: Int): HuntMemory? {
+        if (!_currentCapabilities.value.canStopBooks) return null
+        return withAuthorizedApi { api ->
+            val response = api.huntMemoryForFiction(fictionId)
+            // Thrown inside the call, so a 401 still ends the session as every other one does.
+            if (!response.isSuccessful) throw HttpException(response)
+            response.body()
+        }
+    }
+
+    /**
+     * This account's memory of the book at [url], or null: none, a server that cannot say, or a
+     * lookup that failed.
+     *
+     * The add form asks this as a courtesy before it adds anything, and a lookup that fails must
+     * never stop the add — so everything but a dead session (401) and cancellation answers null.
+     */
+    suspend fun knownBook(url: String): KnownBook? {
+        if (!_currentCapabilities.value.canCheckKnownBooks) return null
+        val address = url.trim()
+        // The route refuses anything longer with a 422; nothing that long names a book.
+        if (address.isEmpty() || address.length > MaxKnownBookUrlLength) return null
+        return try {
+            withAuthorizedApi { api ->
+                val response = api.knownBook(address)
+                if (response.code() == 401) throw HttpException(response)
+                if (response.isSuccessful) response.body() else null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            if (e.code() == 401) throw e
+            null
+        } catch (_: Exception) {
+            // Unreachable, unreadable or refused: the add goes ahead without the warning.
+            null
+        }
+    }
+
     suspend fun fictionNotificationSettings(fictionId: Int): FictionNotificationSettingsResult {
         if (!_currentCapabilities.value.backlogNotifications) {
             return FictionNotificationSettingsResult.Unsupported
@@ -1795,6 +1863,18 @@ class TtsRoadRepository(
                 }
             }
         }
+
+    /**
+     * One year's Wrapped for this account, or null when the server has no such endpoint.
+     *
+     * Null and a throw mean what they mean for [listeningStats]: the server cannot tell this story
+     * at all, against could not tell it *now*. Not cached — the recap is read in a timezone and
+     * answered `no-store`, and a screen opened once a year has no use for a conditional request.
+     */
+    suspend fun wrapped(year: Int? = null, zone: WrappedZone = WrappedZone.current()): WrappedRecap? {
+        if (!_currentCapabilities.value.wrapped) return null
+        return withAuthorizedApi { it.wrapped(year, zone.name, zone.offsetMinutes) }
+    }
 
     suspend fun feeds(scope: String = LibraryScopeFollowed): FeedsResponse? {
         if (!_currentCapabilities.value.feedUrls) return null

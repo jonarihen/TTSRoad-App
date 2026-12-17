@@ -78,6 +78,8 @@ import kotlinx.coroutines.launch
 internal fun ListeningStatsScreen(
     padding: PaddingValues,
     repository: TtsRoadRepository,
+    /** Opens Wrapped; offered only when the server tells it (#573). */
+    onOpenWrapped: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -118,6 +120,10 @@ internal fun ListeningStatsScreen(
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        if (capabilities.wrapped && onOpenWrapped != null) {
+            WrappedEntryCard(onOpenWrapped)
+        }
+
         RecentListeningSettings(
             historyStore = remember { ServiceLocator.playbackHistory(context) },
         )
@@ -475,6 +481,29 @@ private fun MilestonesCard(milestones: List<ListeningMilestone>) {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * The way into Wrapped, above everything else on this screen: it is the one part of it that is a
+ * story to be shown rather than a table to be read, and it is only here when the server tells it.
+ */
+@Composable
+internal fun WrappedEntryCard(onOpen: () -> Unit) {
+    AarisCard(onClick = onOpen) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MetaText(text = "// Wrapped", color = AarisColor.Accent)
+            Text(text = "Your year in stories", style = MaterialTheme.typography.titleMedium)
+            MetaText(
+                text = "Your top stories, your listening clock and your biggest day, one card at a time.",
+                color = AarisColor.Dim,
+            )
         }
     }
 }

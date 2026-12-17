@@ -274,6 +274,17 @@ data class ServerCapabilities(
     val fictionHunt: Boolean = false,
 
     /**
+     * One year of the account's listening told as a story, over `GET /api/me/wrapped` (server
+     * 1.10.0).
+     *
+     * Its own flag because the recap is the server's arithmetic and nothing here can stand in for
+     * it: "a chapter counts towards the year it was last heard in" and "bulk marks are not
+     * listening" are rules about rows only the server holds. Without the flag there is no Wrapped
+     * entry at all, rather than one that opens on an error.
+     */
+    val wrapped: Boolean = false,
+
+    /**
      * Every flag the server advertised, exactly as sent, including ones this build has never heard
      * of.
      *
@@ -350,6 +361,7 @@ data class ServerCapabilities(
                 sessionProof = flags.flag("session_proof"),
                 importScan = flags.flag("import_scan"),
                 fictionHunt = flags.flag("fiction_hunt"),
+                wrapped = flags.flag("wrapped"),
                 // Only entries that are actually booleans. A server sending something else for a
                 // key is saying something this build cannot read, and listing it as "off" would be
                 // a guess presented as fact.

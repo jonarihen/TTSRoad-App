@@ -152,6 +152,12 @@ object SourceType {
     const val RoyalRoad = "royalroad"
     const val Epub = "epub"
     const val Patreon = "patreon"
+
+    /**
+     * A book whose writer pushes its chapters in through the server's Publisher API (server 1.7.0).
+     * Never polled: there is no source to ask, so its chapters arrive whenever the writer sends them.
+     */
+    const val Publisher = "publisher"
 }
 
 /**
@@ -348,9 +354,22 @@ data class FictionSummary(
             return when (sourceType) {
                 SourceType.Epub -> "EPUB"
                 SourceType.Patreon -> "Patreon"
+                SourceType.Publisher -> "Publisher"
                 else -> sourceType
             }
         }
+
+    /**
+     * Whether the server fetches this book's chapters from a source, so that polling it, pausing it
+     * or deleting one of its chapters "until the next poll" means anything.
+     *
+     * False for an EPUB, whose chapters all arrive at upload, and for a Publisher book, whose writer
+     * pushes them. The server's own rule (`fetches_new_chapters` in `services/dnf.py`), and the one
+     * its DNF route enforces with a 422. An absent or unknown key reads as fetched: that is what
+     * every source but these two is, and it is what the server assumes for a missing one too.
+     */
+    val fetchesNewChapters: Boolean
+        get() = sourceType != SourceType.Epub && sourceType != SourceType.Publisher
 
     /**
      * The stable identity of where this fiction came from, for storing a filter selection by.
