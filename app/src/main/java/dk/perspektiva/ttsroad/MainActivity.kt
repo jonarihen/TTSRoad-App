@@ -8886,6 +8886,10 @@ internal fun AddFictionSection(
                         } finally {
                             isChecking = false
                         }
+                        // The answer is about the address that was asked about. The field is locked
+                        // while the lookup runs, but a link shared meanwhile still replaces it. Then
+                        // the answer belongs to another book, and so would an add.
+                        if (url.trim() != wanted) return@launch
                         if (found != null) {
                             known = found
                             knownFor = wanted
@@ -8895,7 +8899,8 @@ internal fun AddFictionSection(
                     isAdding = true
                     message = null
                     val result = runCatching {
-                        onAdd(url, options.copy(stripRepeatedSections = stripNow))
+                        // The address that was checked, not whatever the field holds by now.
+                        onAdd(wanted, options.copy(stripRepeatedSections = stripNow))
                     }.getOrElse { failure ->
                         FictionAddResult.Refused(failure.userMessage("Could not add this book."))
                     }
@@ -8993,7 +8998,9 @@ private fun AddFictionSheet(
                 label = { Text(labelCase("Book URL or ID")) },
                 placeholder = { Text("https://www.royalroad.com/fiction/12345/…") },
                 singleLine = true,
-                enabled = !isAdding,
+                // Locked while the known-book lookup runs too: its answer is about this address,
+                // and the add that follows must be the book it was about.
+                enabled = !isAdding && !isChecking,
                 isError = message != null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),

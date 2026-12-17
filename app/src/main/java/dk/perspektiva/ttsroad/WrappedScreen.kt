@@ -153,7 +153,9 @@ internal fun WrappedScreen(
         onRetry = { attempt++ },
         onPickYear = { year ->
             notice = null
-            requestedYear = year
+            // The year already asked for is asked for again. After a switch that failed, its chip is
+            // the natural thing to press, and setting the same year would change nothing.
+            if (year == requestedYear) attempt++ else requestedYear = year
         },
         onOpenFiction = { fictionId ->
             notice = null
@@ -239,7 +241,21 @@ internal fun WrappedContent(
                 )
                 // Switching years keeps the last one readable: a hairline, not a spinner.
                 if (isLoading) ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
-                error?.let { MetaText(text = it, color = AarisColor.Danger) }
+                // A switch that failed leaves the year already on screen and offers to try again.
+                // Pressing the failed year's chip asks again too, but nothing says so, and with two
+                // years the only other chip is the one already showing.
+                error?.let { failed ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        MetaText(text = failed, color = AarisColor.Danger, modifier = Modifier.weight(1f))
+                        OutlinedButton(onClick = onRetry, shape = RectangleShape) {
+                            Text(labelCase("Retry"))
+                        }
+                    }
+                }
                 notice?.let { MetaText(text = it, color = AarisColor.Danger) }
                 if (recap.hasData) {
                     val cards = remember(recap, username) { wrappedCards(recap, username) }
@@ -279,6 +295,16 @@ private val SwipeThreshold = 48.dp
 
 /** A card is at least this tall, so moving between cards does not make the page jump. */
 private val WrappedCardMinHeight = 380.dp
+
+/**
+ * One card as the animation knows it: the card itself, not only where it is.
+ *
+ * The outgoing card is drawn by the same content lambda as the incoming one, and that lambda reads
+ * whatever the story holds *now*. Indexing into the cards would therefore read the new year's list
+ * while the old card slides out. Going from card 14 of a full year to a thin year of eight cards
+ * would then read past the end of the list and crash.
+ */
+private data class ShownCard(val year: Int, val index: Int, val card: WrappedCard)
 
 @Composable
 private fun WrappedStory(cards: List<WrappedCard>, year: Int, onOpenFiction: ((Int) -> Unit)?) {
@@ -333,17 +359,17 @@ private fun WrappedStory(cards: List<WrappedCard>, year: Int, onOpenFiction: ((I
                 },
         ) {
             AnimatedContent(
-                targetState = index,
+                targetState = ShownCard(year = year, index = index, card = cards[index]),
                 transitionSpec = {
-                    val forward = targetState > initialState
+                    val forward = targetState.index > initialState.index
                     (slideInHorizontally { width -> if (forward) width / 4 else -width / 4 } + fadeIn())
                         .togetherWith(slideOutHorizontally { width -> if (forward) -width / 4 else width / 4 } + fadeOut())
                 },
                 label = "wrapped-card",
-            ) { at ->
+            ) { shown ->
                 WrappedCardView(
-                    card = cards[at],
-                    index = at,
+                    card = shown.card,
+                    index = shown.index,
                     onOpenFiction = onOpenFiction,
                     onRestart = { go(0) },
                 )

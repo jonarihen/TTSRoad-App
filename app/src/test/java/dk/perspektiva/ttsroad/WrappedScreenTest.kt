@@ -1,5 +1,8 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -16,8 +19,10 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import dk.perspektiva.ttsroad.data.WrappedCardKind
 import dk.perspektiva.ttsroad.data.WrappedPayloads
 import dk.perspektiva.ttsroad.data.WrappedRecap
+import dk.perspektiva.ttsroad.data.wrappedCards
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -83,6 +88,60 @@ class WrappedScreenTest {
         compose.onNodeWithText("RETRY").performClick()
 
         assertEquals(1, retried)
+    }
+
+    @Test
+    fun `a year that failed to load can be asked for again, with the last one still on screen`() {
+        var retried = 0
+        render(recap = full, error = "That year could not be loaded.", onRetry = { retried++ })
+
+        compose.onNodeWithText("That year could not be loaded.", ignoreCase = true).assertExists()
+        compose.onNodeWithContentDescription("Card 1 of 14: Wrapped 2026").assertExists()
+        compose.onNodeWithText("RETRY").performClick()
+
+        assertEquals(1, retried)
+    }
+
+    @Test
+    fun `switching to a shorter year from its last card starts that year at its first card`() {
+        // WrappedTest's thin year, a year earlier: fewer cards than the one being left.
+        val thin = full.copy(
+            year = 2025,
+            years = listOf(2026, 2025),
+            firstListen = null,
+            persona = null,
+            topTags = emptyList(),
+            topAuthors = emptyList(),
+            topFictions = full.topFictions.drop(1),
+            binge = null,
+            totals = full.totals.copy(words = 0),
+        )
+        val thinCards = wrappedCards(thin, "reader")
+        assertTrue(thinCards.size < 14)
+        var shown by mutableStateOf(full)
+        compose.setContent {
+            TtsRoadTheme {
+                WrappedContent(
+                    supported = true,
+                    recap = shown,
+                    isLoading = false,
+                    error = null,
+                    username = "reader",
+                    onRetry = {},
+                    onPickYear = {},
+                    onOpenFiction = null,
+                )
+            }
+        }
+        repeat(13) { next() }
+        compose.onNodeWithContentDescription("Card 14 of 14: Wrapped 2026").assertExists()
+
+        // The card sliding out is card 14 of the old year. It must not be looked up in the new
+        // year's list, which has no card 14.
+        shown = thin
+        compose.waitForIdle()
+
+        compose.onNodeWithContentDescription("Card 1 of ${thinCards.size}: ${thinCards.first().kicker}").assertExists()
     }
 
     @Test

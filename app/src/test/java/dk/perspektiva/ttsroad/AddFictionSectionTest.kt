@@ -28,6 +28,7 @@ import dk.perspektiva.ttsroad.data.FictionAddResult
 import dk.perspektiva.ttsroad.data.HuntNotes
 import dk.perspektiva.ttsroad.data.KnownBook
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Rule
@@ -355,6 +356,40 @@ class AddFictionSectionTest {
         compose.onNodeWithTag("add-book-submit").assertTextEquals("ADD BOOK")
         submit()
         assertEquals(listOf("25225", "63759"), asked)
+    }
+
+    @Test
+    fun `the address is locked while it is looked up, and the add is the address that was checked`() {
+        val answer = CompletableDeferred<KnownBook?>()
+        val asked = mutableListOf<String>()
+        val added = mutableListOf<String>()
+        render(
+            canAddByUrl = true,
+            canUploadEpub = false,
+            onAdd = { url, _ ->
+                added += url
+                FictionAddResult.Added(null)
+            },
+            checkKnown = { url ->
+                asked += url
+                answer.await()
+            },
+        )
+        compose.onNodeWithText("ADD BOOK").performClick()
+        compose.onNodeWithText("BOOK URL OR ID").performTextInput("12345")
+
+        submit()
+
+        // The answer will be about 12345, so 12345 stays in the field until it comes.
+        assertEquals(listOf("12345"), asked)
+        compose.onNodeWithTag("add-book-submit").assertTextEquals("CHECKING").assertIsNotEnabled()
+        compose.onNodeWithText("BOOK URL OR ID").assertIsNotEnabled()
+        assertEquals(emptyList<String>(), added)
+
+        answer.complete(null)
+        compose.waitForIdle()
+
+        assertEquals(listOf("12345"), added)
     }
 
     @Test
