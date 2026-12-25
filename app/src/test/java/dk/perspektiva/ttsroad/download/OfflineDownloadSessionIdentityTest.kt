@@ -15,6 +15,8 @@ import androidx.media3.exoplayer.offline.DownloadIndex
 import androidx.media3.exoplayer.offline.DownloadProgress
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.LoginResponse
@@ -22,6 +24,7 @@ import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.SessionStore
 import dk.perspektiva.ttsroad.data.TokenStore
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
+import dk.perspektiva.ttsroad.media.TtsRoadMediaItems
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -132,6 +135,65 @@ class OfflineDownloadSessionIdentityTest {
         assertArrayEquals(bodyA, read(address))
         assertEquals(before, downloadCache.keys)
         assertEquals(0, upstreamOpens)
+    }
+
+    @Test
+    fun `a revised chapter at the same URL streams new bytes and reuses them offline`() = runTest {
+        val address = server().url("/").toString()
+        session.value = SessionState(serverUrl = address, token = "a")
+        runCurrent()
+        val adapter = Moshi.Builder().add(KotlinJsonAdapterFactory()).build().adapter(ChapterSummary::class.java)
+        val old = adapter.fromJson(
+            """{"id":7,"audio":{"url":"/audio/chapter.mp3","sha256":"${"a".repeat(64)}"}}""",
+        )!!
+        val revised = adapter.fromJson(
+            """{"id":7,"audio":{"url":"/audio/chapter.mp3"},"audio_sha256":"${"b".repeat(64)}"}""",
+        )!!
+        // Use the URI the service receives after Media3 strips the local configuration.
+        fun playback(chapter: ChapterSummary) =
+            TtsRoadMediaItems.chapter(chapter, serverUrl = address)!!.requestMetadata.mediaUri!!
+
+        assertArrayEquals(bodyA, read(address, playback(old), bodyA))
+        assertArrayEquals(bodyB, read(address, playback(revised)))
+        reachable = false
+        assertArrayEquals(bodyB, read(address, playback(revised)))
+        assertEquals(2, upstreamOpens)
+        assertTrue(downloadCache.keys.isEmpty())
+    }
+
+    @Test
+    fun `revised stream never splices a cached prefix from the previous recording`() = runTest {
+        val address = server().url("/").toString()
+        session.value = SessionState(serverUrl = address, token = "a")
+        runCurrent()
+        val url = address + "audio/chapter.mp3"
+        val first = StreamingCacheKeys.playbackUri(url, "a".repeat(64), null)
+        val second = StreamingCacheKeys.playbackUri(url, "b".repeat(64), null)
+        val key = queue(address).customCacheKey!!
+        // Seed both a pre-upgrade span and a versioned span.
+        write(streamingCache, key, bodyA.copyOf(8))
+        write(streamingCache, StreamingCacheKeys.forUri(key, first), bodyA.copyOf(8))
+        assertArrayEquals(bodyB, read(address, second))
+        assertEquals(1, upstreamOpens)
+
+        // The download remains the first choice, even with a versioned stream on disk.
+        write(downloadCache, key, bodyA)
+        reachable = false
+        assertArrayEquals(bodyA, read(address, second))
+    }
+
+    @Test
+    fun `a server without hashes still replays a stream cached before the upgrade`() = runTest {
+        val address = server().url("/").toString()
+        session.value = SessionState(serverUrl = address, token = "a")
+        runCurrent()
+        val key = queue(address).customCacheKey!!
+        write(streamingCache, key, bodyA)
+        reachable = false
+        val chapter = ChapterSummary(id = 7, audio = AudioInfo(url = "/audio/chapter.mp3"))
+        val item = TtsRoadMediaItems.chapter(chapter, serverUrl = address)!!
+        assertArrayEquals(bodyA, read(address, item.requestMetadata.mediaUri!!))
+        assertEquals(setOf(key), streamingCache.keys)
     }
 
     @Test
@@ -735,8 +797,11 @@ class OfflineDownloadSessionIdentityTest {
         cache.releaseHoleSpan(hole)
     }
 
-    private fun read(address: String): ByteArray {
-        val url = address.trimEnd('/') + "/audio/chapter.mp3"
+    private fun read(
+        address: String,
+        uri: Uri = Uri.parse(address.trimEnd('/') + "/audio/chapter.mp3"),
+        body: ByteArray = bodyB,
+    ): ByteArray {
         val source = offline.readThroughFactory(DataSource.Factory { object : DataSource {
             private var position = 0
             override fun addTransferListener(transferListener: TransferListener) = Unit
@@ -744,21 +809,21 @@ class OfflineDownloadSessionIdentityTest {
                 if (!reachable) throw IOException("unreachable")
                 upstreamOpens++
                 position = dataSpec.position.toInt()
-                return (bodyB.size - position).toLong()
+                return (body.size - position).toLong()
             }
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                if (position == bodyB.size) return C.RESULT_END_OF_INPUT
-                val count = minOf(length, bodyB.size - position)
-                bodyB.copyInto(buffer, offset, position, position + count)
+                if (position == body.size) return C.RESULT_END_OF_INPUT
+                val count = minOf(length, body.size - position)
+                body.copyInto(buffer, offset, position, position + count)
                 position += count
                 return count
             }
-            override fun getUri(): Uri = Uri.parse(url)
+            override fun getUri(): Uri = uri
             override fun close() = Unit
         } }).createDataSource()
         return try {
-            source.open(DataSpec.Builder().setUri(url).build())
-            val result = ByteArray(bodyB.size)
+            source.open(DataSpec.Builder().setUri(uri).build())
+            val result = ByteArray(body.size)
             var filled = 0
             while (filled < result.size) {
                 val count = source.read(result, filled, result.size - filled)

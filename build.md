@@ -1001,6 +1001,12 @@ Keep first Android MVP on the mobile endpoints unless a specific existing endpoi
 
 Stream chapter audio with Media3/ExoPlayer from the `audio.url` value.
 
+The same MP3 URL can serve a new recording. When present, `audio.sha256` or the flat
+`audio_sha256` identifies the audio bytes. Include that version in the streaming cache key.
+Keep the URL-based key for downloads and for streams with no known hash. The Android client
+carries the version in the playback URI fragment so it survives a controller round trip without
+changing the HTTP request. A queue response can omit the hash even when chapter details have it.
+
 The backend accepts bearer auth on `/audio/{fiction_slug}/{filename}`. Configure the Media3 data source to send:
 
 ```http

@@ -5,6 +5,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import dk.perspektiva.ttsroad.download.StreamingCacheKeys
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -160,6 +161,25 @@ internal class GrowingPlaybackQueue(
         reconcile(endedEvent)
     }
 
+    // The server can re-narrate an item already in the queue without changing its chapter id.
+    // Keep the active buffer, the user's position and any in-place edits to the book metadata.
+    private fun refreshRecordings(loaded: List<MediaItem>, fictionId: Int) {
+        val byId = loaded.associateBy { it.mediaId }
+        for (index in 0 until player.mediaItemCount) {
+            if (index == player.currentMediaItemIndex) continue
+            val queued = player.getMediaItemAt(index)
+            val fresh = byId[queued.mediaId] ?: continue
+            if (fresh.mediaMetadata.extras?.getInt("fiction_id") != fictionId) continue
+            val uri = fresh.requestMetadata.mediaUri ?: continue
+            val old = queued.requestMetadata.mediaUri
+            if (uri == old || StreamingCacheKeys.version(uri) == null) continue
+            player.replaceMediaItem(
+                index,
+                queued.buildUpon().setUri(uri).setRequestMetadata(fresh.requestMetadata).build(),
+            )
+        }
+    }
+
     private suspend fun reconcile(
         endedEvent: Boolean = false,
         continueEnded: Boolean = true,
@@ -198,6 +218,7 @@ internal class GrowingPlaybackQueue(
             val currentUid = player.currentTimeline.getWindow(
                 player.currentMediaItemIndex, Timeline.Window(),
             ).uid
+            refreshRecordings(loaded, fictionId)
             val present = items.mapTo(mutableSetOf()) { it.mediaId }
             for ((index, item) in loaded.withIndex()) {
                 if (item.mediaMetadata.extras?.getInt("fiction_id") != fictionId ||
