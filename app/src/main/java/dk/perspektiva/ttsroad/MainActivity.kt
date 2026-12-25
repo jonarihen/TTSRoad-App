@@ -7999,6 +7999,7 @@ internal fun FictionsScreen(
 
         else -> {
             val tagChoices = remember(fictions) { fictions.availableTags() }
+            val showProgress = remember(fictions) { fictions.any { it.progress != null } }
             // A stored tag that nothing on the shelf carries any more would narrow the grid to
             // nothing with no box on screen to un-tick; see `retainingKnownTags`.
             val activeTags = remember(settings.tags, tagChoices) {
@@ -8225,10 +8226,11 @@ internal fun FictionsScreen(
                             FictionGridCard(
                                 fiction = fiction,
                                 onClick = { onOpenFiction(fiction) },
+                                showProgress = showProgress,
                                 // Tapping a chip replaces the selection rather than adding to it:
                                 // the gesture reads as "show me this kind", and ANDing it onto
                                 // whatever was already ticked would usually answer with nothing.
-                                onTagClick = { tag ->
+                                onTagClick = if (tagChoices.isEmpty()) null else { tag ->
                                     scope.launch {
                                         browsePrefs.setTags(setOf(tag))
                                         gridState.scrollToItem(0)
@@ -9412,14 +9414,12 @@ internal fun LazyGridScope.searchHitGroup(
 
 /** Cover-forward grid card: art bleeds to the card edge, TTS-ready progress sits on the art. */
 @Composable
-private fun FictionGridCard(
+internal fun FictionGridCard(
     fiction: FictionSummary,
     onClick: () -> Unit,
-    /**
-     * Narrow the grid to a tag. Null where there is no filter to drive — the chips then simply are
-     * not drawn, rather than being drawn as buttons that do nothing.
-     */
-    onTagClick: ((String) -> Unit)? = null,
+    // Choose the optional rows once per shelf so missing data never shortens a single card.
+    showProgress: Boolean,
+    onTagClick: ((String) -> Unit)?,
 ) {
     AarisCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -9449,37 +9449,42 @@ private fun FictionGridCard(
                     text = fiction.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                // Give ready counts their own line so even a long author cannot push them out.
+                MetaText(text = fiction.author.orEmpty(), color = AarisColor.Dim, maxLines = 1)
                 MetaText(
-                    text = listOfNotNull(
-                        fiction.author?.takeIf { it.isNotBlank() },
-                        "${fiction.doneChapters}/${fiction.totalChapters} ready",
-                    ).joinToString("  ·  "),
+                    text = "${fiction.doneChapters}/${fiction.totalChapters} ready",
                     color = AarisColor.Dim,
+                    maxLines = 1,
                 )
-                fiction.progress?.let { progress ->
-                    MetaText(text = libraryProgressMeta(progress), color = AarisColor.Muted)
+                if (showProgress) {
+                    MetaText(
+                        text = fiction.progress?.let(::libraryProgressMeta).orEmpty(),
+                        minLines = 2,
+                        maxLines = 2,
+                    )
                 }
-                // Three, like the web card. Tags are the one piece of metadata a cover does not
-                // already carry, and they are what makes a wall of unfamiliar art navigable — but
-                // a card that lists all fourteen of a Royal Road fiction's genres is a card whose
-                // title has been pushed off the grid.
-                if (onTagClick != null && fiction.tags.isNotEmpty()) {
-                    FlowRow(
+                if (onTagClick != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = MinTouchTargetSize)
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        fiction.tags.take(3).forEach { tag ->
+                        fiction.tags.forEach { tag ->
                             val normalised = tag.trim().lowercase()
                             Box(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
                                     .clickable(
                                         role = Role.Button,
                                         onClickLabel = "Show everything tagged $tag",
-                                    ) { onTagClick(normalised) },
+                                    ) { onTagClick(normalised) }
+                                    .minimumInteractiveComponentSize(),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 AarisTag(text = tag)
