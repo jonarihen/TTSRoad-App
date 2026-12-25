@@ -33,19 +33,23 @@ class FictionGridCardTest {
     @get:Rule val compose = createComposeRule()
 
     private val short = FictionSummary(id = 1, title = "Dawn", doneChapters = 1, totalChapters = 2)
-    private val long = FictionSummary(
-        id = 2,
-        title = "The Last Lighthouse Keeper and the Sea of Stars",
-        author = "A writer whose full name runs to several lines",
-        doneChapters = 92,
-        totalChapters = 102,
-        progress = LibraryProgress(remainingLabel = "36h 21m", chaptersUnplayed = 66),
-        tags = listOf("Adventure", "Progression", "Portal Fantasy", "Magic"),
-    )
+    private val long =
+        FictionSummary(
+            id = 2,
+            title = "The Last Lighthouse Keeper and the Sea of Stars",
+            author = "A writer whose full name runs to several lines",
+            doneChapters = 92,
+            totalChapters = 102,
+            progress = LibraryProgress(remainingLabel = "36h 21m", chaptersUnplayed = 66),
+            tags = listOf("Adventure", "Progression", "Portal Fantasy", "Magic"),
+        )
     private var opened: Int? = null
     private var filter: String? = null
 
-    private fun render(first: FictionSummary, readable: Boolean = false) {
+    private fun render(
+        first: FictionSummary,
+        readable: Boolean = false,
+    ) {
         compose.setContent {
             TtsRoadTheme(readableText = readable) {
                 LazyVerticalGrid(
@@ -66,8 +70,10 @@ class FictionGridCardTest {
         }
     }
 
-    private fun bounds(text: String, unmerged: Boolean = false) =
-        compose.onNodeWithText(text, useUnmergedTree = unmerged).fetchSemanticsNode().boundsInRoot
+    private fun bounds(
+        text: String,
+        unmerged: Boolean = false,
+    ) = compose.onNodeWithText(text, useUnmergedTree = unmerged).fetchSemanticsNode().boundsInRoot
 
     @Test
     fun `missing metadata and tags leave the same space as a full card`() {
@@ -93,8 +99,13 @@ class FictionGridCardTest {
     fun `a tag beyond the first three can be reached and filters without opening the book`() {
         render(short)
 
-        compose.onNodeWithText("MAGIC").performScrollTo().assertIsDisplayed()
-            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        compose
+            .onNodeWithText("MAGIC")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
         assertEquals("magic", filter)
         assertNull(opened)
     }
