@@ -2,6 +2,13 @@
 
 Notable changes to the TTSRoad Android client.
 
+## Unreleased
+
+### Fixed
+
+- Browse keeps book cards aligned even when titles and tag lists vary. Swipe across the tags
+  to see them all and tap any tag to filter the shelf. (#580)
+
 ## 0.25.0 — 2026-12-17
 
 ### Added
