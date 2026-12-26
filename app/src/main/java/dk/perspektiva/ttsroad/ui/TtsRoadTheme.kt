@@ -326,6 +326,7 @@ fun MetaText(
     color: Color = AarisColor.Muted,
     /** Caps free-form text — a server error message is not written to fit a list row. */
     maxLines: Int = Int.MAX_VALUE,
+    minLines: Int = 1,
 ) {
     val readable = LocalReadableText.current
     Text(
@@ -343,6 +344,7 @@ fun MetaText(
             },
         ),
         color = color,
+        minLines = minLines,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
         style = if (readable) {
