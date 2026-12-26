@@ -11,6 +11,7 @@ import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.QueueItem
+import dk.perspektiva.ttsroad.download.StreamingCacheKeys
 
 object TtsRoadMediaIds {
     const val Root = "root"
@@ -180,9 +181,9 @@ object TtsRoadMediaItems {
         serverUrl: String? = null,
         crossFiction: Boolean = false,
     ): MediaItem? {
-        val rawUrl = chapter.audio?.url ?: return null
-        val audioUrl = ServerUrls.rewriteAudioUrlOrNull(rawUrl, serverUrl) ?: return null
-        val audioUri = audioUrl.toUri()
+        val audio = chapter.audio ?: return null
+        val audioUrl = ServerUrls.rewriteAudioUrlOrNull(audio.url, serverUrl) ?: return null
+        val audioUri = StreamingCacheKeys.playbackUri(audioUrl, audio.sha256, chapter.audioSha256)
         val extras = Bundle().apply {
             putString(AudioServerUrlExtra, serverUrl)
             putInt("fiction_id", chapter.resolvedFictionId)
@@ -241,9 +242,9 @@ object TtsRoadMediaItems {
      * extras either way.
      */
     fun queueItem(item: QueueItem, serverUrl: String? = null): MediaItem? {
-        val rawUrl = item.audio?.url ?: return null
-        val audioUrl = ServerUrls.rewriteAudioUrlOrNull(rawUrl, serverUrl) ?: return null
-        val audioUri = audioUrl.toUri()
+        val audio = item.audio ?: return null
+        val audioUrl = ServerUrls.rewriteAudioUrlOrNull(audio.url, serverUrl) ?: return null
+        val audioUri = StreamingCacheKeys.playbackUri(audioUrl, audio.sha256, item.audioSha256)
         val extras = Bundle().apply {
             putString(AudioServerUrlExtra, serverUrl)
             putInt("fiction_id", item.fictionId)

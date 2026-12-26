@@ -76,6 +76,22 @@ class QueueMediaItemTest {
     }
 
     @Test
+    fun `the stream version survives the controller without changing the server path or query`() {
+        val url = "$serverUrl/audio/ashes/42.mp3?edition=2"
+        val hash = "ab".repeat(32)
+        val audio = AudioInfo(url = url)
+        val nested = item(entry.copy(audio = audio.copy(sha256 = hash)))!!
+        val flat = item(entry.copy(audio = audio, audioSha256 = hash.uppercase()))!!
+        val uri = nested.requestMetadata.mediaUri!!
+
+        assertEquals(uri, nested.localConfiguration?.uri)
+        assertEquals(uri, flat.requestMetadata.mediaUri)
+        assertEquals(url, uri.toString().substringBefore('#'))
+        assertTrue(uri.fragment.orEmpty().contains(hash))
+        assertEquals(url, item(entry.copy(audio = audio.copy(sha256 = "bad")))?.requestMetadata?.mediaUri.toString())
+    }
+
+    @Test
     fun `an entry with no audio is not offered`() {
         // Rather than an item that appears in the car and fails on tap.
         assertNull(item(entry.copy(audio = null)))

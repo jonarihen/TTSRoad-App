@@ -543,6 +543,7 @@ data class ChapterSummary(
     @param:Json(name = "cover_image_url") val coverImageUrl: String? = null,
     @param:Json(name = "resume_seconds") val resumeSeconds: Double? = null,
     @param:Json(name = "resume_time_label") val resumeTimeLabel: String? = null,
+    @param:Json(name = "audio_sha256") val audioSha256: String? = null,
 ) {
     val resolvedChapterId: Int
         get() = id.takeIf { it > 0 } ?: apiChapterId ?: 0
@@ -674,6 +675,7 @@ data class AudioInfo(
     val path: String? = null,
     val url: String,
     @param:Json(name = "requires_bearer_auth") val requiresBearerAuth: Boolean = true,
+    val sha256: String? = null,
 )
 
 data class PlaybackInfo(
@@ -752,6 +754,7 @@ data class QueueItem(
     @param:Json(name = "is_played") val isPlayed: Boolean = false,
     @param:Json(name = "position_seconds") val positionSeconds: Double = 0.0,
     val audio: AudioInfo? = null,
+    @param:Json(name = "audio_sha256") val audioSha256: String? = null,
 ) {
     val resolvedTitle: String
         get() = chapterTitle?.trim()?.takeIf { it.isNotEmpty() } ?: "Chapter"

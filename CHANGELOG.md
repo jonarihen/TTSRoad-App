@@ -8,6 +8,9 @@ Notable changes to the TTSRoad Android client.
 
 - Browse keeps book cards aligned even when titles and tag lists vary. Swipe across the tags
   to see them all and tap any tag to filter the shelf. (#580)
+- Replaying a re-narrated chapter now uses the new recording when the server supplies its audio
+  hash, even if the MP3 URL stayed the same. Previously streamed audio could play over the revised
+  read-along text until you cleared the streaming cache. Offline downloads are unchanged. (#575)
 
 ## 0.25.0 — 2026-12-17
 

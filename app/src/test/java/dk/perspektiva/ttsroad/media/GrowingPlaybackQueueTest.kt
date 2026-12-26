@@ -12,6 +12,8 @@ import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import dk.perspektiva.ttsroad.data.AudioInfo
+import dk.perspektiva.ttsroad.data.ChapterSummary
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -65,6 +67,12 @@ class GrowingPlaybackQueueTest {
             if (index <= this.index) this.index += mediaItems.size
             return Futures.immediateVoidFuture()
         }
+        override fun handleReplaceMediaItems(
+            fromIndex: Int, toIndex: Int, mediaItems: List<MediaItem>,
+        ): ListenableFuture<*> {
+            entries = entries.take(fromIndex) + mediaItems.map { data(it, durationMs) } + entries.drop(toIndex)
+            return Futures.immediateVoidFuture()
+        }
         override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
             index = mediaItemIndex
             position = positionMs
@@ -92,6 +100,25 @@ class GrowingPlaybackQueueTest {
                 .setDurationUs(if (durationMs > 0) durationMs * 1000 else C.TIME_UNSET)
                 .build()
         }
+    }
+
+    @Test fun `a queue refresh adopts revised audio without restarting the current chapter`() = runTest {
+        fun recording(id: Int, hash: String?) = TtsRoadMediaItems.chapter(
+            ChapterSummary(id = id, fictionId = 1, audio = AudioInfo(url = "/audio/$id.mp3", sha256 = hash)),
+            serverUrl = "https://server.example",
+        )!!
+        val old = (1..3).map { recording(it, "a".repeat(64)) }
+        val player = QueuePlayer(old)
+        val fresh = listOf(recording(1, "b".repeat(64)), recording(2, "c".repeat(64)), recording(3, null))
+        val queue = GrowingPlaybackQueue(player, backgroundScope, { 1 }, { fresh }, { null }, { true })
+
+        queue.refresh()
+
+        assertEquals(old[0], player.currentMediaItem)
+        assertEquals(321L, player.currentPosition)
+        assertEquals(fresh[1].localConfiguration?.uri, player.getMediaItemAt(1).localConfiguration?.uri)
+        assertEquals(fresh[1].requestMetadata.mediaUri, player.getMediaItemAt(1).requestMetadata.mediaUri)
+        assertEquals(old[2], player.getMediaItemAt(2))
     }
 
     @Test fun `paused early queue does not load over an hour of polling`() = runTest {

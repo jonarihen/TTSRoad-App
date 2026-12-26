@@ -267,15 +267,17 @@ class OfflineDownloads(
             val url = dataSpec.uri.toString()
             val key = DownloadCacheKeys.forUrl(url, cacheIdentities.forServer(address, activeCapabilities))
             val fallback = DownloadCacheKeys.forUrl(url, cacheIdentities.fallbackForServer(address))
-            fun cached(candidate: String) = downloadCache.isCached(candidate, dataSpec.position, 1) ||
-                streamingCache.isCached(candidate, dataSpec.position, 1)
-            if (key != fallback && !cached(key) && cached(fallback)) fallback else key
+            if (key != fallback && !cached(key, dataSpec) && cached(fallback, dataSpec)) fallback else key
         }
     }
 
+    private fun cached(key: String, spec: DataSpec): Boolean =
+        downloadCache.isCached(key, spec.position, 1) ||
+            streamingCache.isCached(StreamingCacheKeys.forUri(key, spec.uri), spec.position, 1)
+
     private val cacheKeyFactory = CacheKeyFactory { dataSpec: DataSpec ->
         val key = scopedCacheKeyFactory.buildCacheKey(dataSpec)
-        if (downloadCache.isCached(key, dataSpec.position, 1) || streamingCache.isCached(key, dataSpec.position, 1)) {
+        if (cached(key, dataSpec)) {
             key
         } else {
             legacyDownloadKey(dataSpec.uri.toString(), serverUrl, dataSpec.position) ?: key
@@ -500,7 +502,9 @@ class OfflineDownloads(
             streamingCache = streamingCache,
             upstream = upstream,
             cacheKeyFactory = cacheKeyFactory,
-            streamingCacheKeyFactory = scopedCacheKeyFactory,
+            streamingCacheKeyFactory = CacheKeyFactory { spec ->
+                StreamingCacheKeys.forUri(scopedCacheKeyFactory.buildCacheKey(spec), spec.uri)
+            },
         )
 
     /**
