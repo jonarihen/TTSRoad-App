@@ -168,7 +168,7 @@ class AccountSecurityRepositoryTest {
 
         val setup = repository.startTwoFactorSetup() as AccountActionResult.Done
         val enabled = repository.enableTwoFactor(" 123456 ") as AccountActionResult.Done
-        val reissued = repository.reissueRecoveryCodes() as AccountActionResult.Done
+        val reissued = repository.reissueRecoveryCodes("still secret") as AccountActionResult.Done
         val disabled = repository.disableTwoFactor("still secret", "654321") as AccountActionResult.Done
 
         server.takeRequest()
@@ -176,7 +176,9 @@ class AccountSecurityRepositoryTest {
         val enableRequest = server.takeRequest()
         assertEquals("/api/mobile/account/2fa/enable", enableRequest.path)
         assertTrue(enableRequest.body.readUtf8().contains("\"code\":\"123456\""))
-        assertEquals("/api/mobile/account/2fa/recovery-codes", server.takeRequest().path)
+        val reissueRequest = server.takeRequest()
+        assertEquals("/api/mobile/account/2fa/recovery-codes", reissueRequest.path)
+        assertTrue(reissueRequest.body.readUtf8().contains("\"password\":\"still secret\""))
         val disableRequest = server.takeRequest()
         assertEquals("/api/mobile/account/2fa/disable", disableRequest.path)
         assertTrue(disableRequest.body.readUtf8().contains("\"password\":\"still secret\""))

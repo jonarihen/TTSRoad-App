@@ -1609,8 +1609,15 @@ class TtsRoadMediaService : MediaLibraryService() {
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
-        ): MediaSession.ConnectionResult =
-            MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+        ): MediaSession.ConnectionResult {
+            // The service is exported so the system, the car and Bluetooth can reach it, which
+            // means any installed app can too.
+            val writes = mayWriteToAccount(
+                controller = controller,
+                own = controller.uid == android.os.Process.myUid(),
+                car = session.isAutoCompanionController(controller) || session.isAutomotiveController(controller),
+            )
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(
                     MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                         .buildUpon()
@@ -1626,15 +1633,20 @@ class TtsRoadMediaService : MediaLibraryService() {
                         // Granted regardless of the bookmarks capability: whether the *button* is
                         // offered is decided by the media button preferences, and a controller that
                         // asks anyway gets a "not supported" it can show rather than silence.
-                        .add(TtsRoadSessionCommands.bookmarkCommand)
-                        // Same reasoning, and the same split: the capability decides the button,
-                        // this decides whether an assistant or a stale controller asking for it
-                        // gets an answer at all.
-                        .add(TtsRoadSessionCommands.reportPronunciationCommand)
+                        // The same split for pronunciation reports: the capability decides the
+                        // button, this decides whether an assistant or a stale controller asking
+                        // gets an answer. Both write to the account, so not for just any app.
+                        .apply {
+                            if (writes) {
+                                add(TtsRoadSessionCommands.bookmarkCommand)
+                                add(TtsRoadSessionCommands.reportPronunciationCommand)
+                            }
+                        }
                         .add(TtsRoadSessionCommands.sleepTimerCommand)
                         .build(),
                 )
                 .build()
+        }
 
         @OptIn(UnstableApi::class)
         override fun onCustomCommand(
@@ -1738,6 +1750,17 @@ class TtsRoadMediaService : MediaLibraryService() {
             return if (uri != null) item.buildUpon().setUri(uri).build() else item
         }
 
+        /** [mediaItems] as they may be played; null when another app names audio that is not ours. */
+        private suspend fun admitted(
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+            origin: AudioAuthSnapshot,
+        ): List<MediaItem>? {
+            if (controller.uid == android.os.Process.myUid()) return mediaItems
+            val addresses = listOf(origin.serverUrl) + service.tokenStore.current().knownAddresses
+            return mediaItems.map { itemFromAnotherApp(it, addresses) ?: return null }
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -1746,7 +1769,9 @@ class TtsRoadMediaService : MediaLibraryService() {
             service.serviceScope.future {
                 // Awaited: on a cold start the item can arrive before the stored session is read.
                 val origin = service.currentAudioAuth()
-                mediaItems.filter { audioItemFromSession(it, origin) }
+                val allowed = admitted(controller, mediaItems, origin)
+                    ?: throw UnsupportedOperationException("Only audio from your server can be played")
+                allowed.filter { audioItemFromSession(it, origin) }
                     .map { withAudioAccount(restoreItem(it), origin.account) }
                     .toMutableList()
             }
@@ -1773,7 +1798,9 @@ class TtsRoadMediaService : MediaLibraryService() {
                 if (mediaItems.any { !audioItemFromSession(it, origin) }) {
                     throw UnsupportedOperationException("Item belongs to another account")
                 }
-                val single = mediaItems.singleOrNull()
+                val items = admitted(controller, mediaItems, origin)
+                    ?: throw UnsupportedOperationException("Only audio from your server can be played")
+                val single = items.singleOrNull()
 
                 // "Hey Google, play Ashes of Aether on TTSRoad" arrives as a single item carrying
                 // only the spoken query — no media id, no extras. Resolve it to a fiction and start
@@ -1810,7 +1837,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                     }
                 }
                 MediaSession.MediaItemsWithStartPosition(
-                    mediaItems.map(::restoreItem),
+                    items.map(::restoreItem),
                     startIndex,
                     startPositionMs,
                 ).forAudioAccount(account)
@@ -2389,6 +2416,43 @@ internal fun withAudioOrigin(item: MediaItem, origin: AudioAuthSnapshot): MediaI
         .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(stamped).build())
         .build()
     return withAudioAccount(withServer, origin.account)
+}
+
+/**
+ * What another app's controller may put in the player: audio from one of this session's own
+ * addresses, rebuilt with none of the caller's playback configuration. Null refuses the item.
+ *
+ * The audio cache is keyed by path, not host, so a foreign URL carrying a chapter's path would be
+ * stored — and later played — as that chapter. An item with no URL at all (a browse selection or
+ * a spoken query) names nothing to fetch and passes.
+ */
+@OptIn(UnstableApi::class)
+internal fun itemFromAnotherApp(item: MediaItem, addresses: List<String>): MediaItem? {
+    val uri = item.requestMetadata.mediaUri ?: item.localConfiguration?.uri
+    if (uri != null && addresses.none { isAudioUnderServer(uri.toString(), it) }) return null
+    return MediaItem.Builder()
+        .setMediaId(item.mediaId)
+        .setMediaMetadata(item.mediaMetadata)
+        .setRequestMetadata(item.requestMetadata)
+        .apply { if (uri != null) setUri(uri) }
+        .build()
+}
+
+/**
+ * Whether [controller] may use the commands that write to the signed-in account. `isTrusted` is the
+ * system's own: media-control permission or notification access. [car] is Media3's Android Auto or
+ * Automotive check, which compares package names only, so the name must have been verified too —
+ * except on a legacy controller, whose name Media3 never counts as verified before Android 13.
+ */
+@OptIn(UnstableApi::class)
+internal fun mayWriteToAccount(
+    controller: MediaSession.ControllerInfo,
+    own: Boolean,
+    car: Boolean,
+): Boolean {
+    val nameHolds = controller.isPackageNameVerified ||
+        controller.controllerVersion == MediaSession.ControllerInfo.LEGACY_CONTROLLER_VERSION
+    return own || controller.isTrusted || (car && nameHolds)
 }
 
 /**

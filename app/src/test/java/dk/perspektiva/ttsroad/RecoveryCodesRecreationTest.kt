@@ -174,6 +174,7 @@ class RecoveryCodesRecreationTest {
 
     private fun reissue() {
         compose.onNodeWithText("NEW CODES").performClick()
+        compose.onNodeWithText("Current password").performTextInput("still secret")
         compose.onNodeWithText("REPLACE").performClick()
     }
 
@@ -297,7 +298,7 @@ class RecoveryCodesRecreationTest {
         compose.runOnIdle { fixture.sessions.value = fixture.sessions.value.copy(username = "other-reader") }
         compose.waitUntil(5_000) { owner.state.value.codes.isEmpty() }
         compose.onNodeWithText("Save these recovery codes").assertDoesNotExist()
-        compose.runOnIdle { owner.reissue() }
+        compose.runOnIdle { owner.reissue("still secret") }
         assertCodes()
         runBlocking { fixture.repository.logout() }
         compose.waitForIdle()

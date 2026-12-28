@@ -4,6 +4,19 @@ Notable changes to the TTSRoad Android client.
 
 ## Unreleased
 
+### Security
+
+- Another app on the phone can now only ask the player to play audio from your own server's
+  addresses. (#583)
+- Adding a bookmark or a pronunciation report through the player is now limited to this app, the
+  system's media controls and Android Auto. (#584)
+- Replacing your two-factor recovery codes now asks for your password, as the web page does. (#585)
+- Checking another address for your server is stricter: an address that cannot prove it holds your
+  sign-in is refused, including right after the app starts. (#582)
+- Syncing a whole book or a range of chapters is offered to admins only, matching the server. (#586)
+- The two-factor setup link is only opened if it is an authenticator link, and the Gradle wrapper
+  now checks the checksum of what it downloads. (#587)
+
 ### Fixed
 
 - Browse keeps book cards aligned even when titles and tag lists vary. Swipe across the tags

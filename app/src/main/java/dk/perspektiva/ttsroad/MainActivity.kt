@@ -2512,7 +2512,11 @@ private fun FictionScreen(
                     onDismiss = { showMaintenance = false },
                     // Only for a book the server fetches. An EPUB or a Publisher book has no source
                     // to ask: the server accepts the request and finds nothing, every time (#573).
-                    onChoosePollScope = if (capabilities.fictionMaintenance && shownFiction.fetchesNewChapters) {
+                    // Admin only, as the server has it: syncing a whole book or a range of it
+                    // changes what everyone following it gets.
+                    onChoosePollScope = if (
+                        capabilities.fictionMaintenance && isAdmin && shownFiction.fetchesNewChapters
+                    ) {
                         {
                             showMaintenance = false
                             showPollScope = true
