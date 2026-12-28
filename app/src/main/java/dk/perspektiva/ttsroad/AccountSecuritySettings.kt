@@ -264,7 +264,9 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                         color = AarisColor.Dim,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
-                    provisional.otpauthUri?.let { uri ->
+                    // Only an authenticator link: the server names it, and opening whatever it
+                    // named would let it start any activity that takes a URL.
+                    provisional.otpauthUri?.takeIf { it.startsWith("otpauth:", ignoreCase = true) }?.let { uri ->
                         OutlinedButton(
                             onClick = {
                                 runCatching {
@@ -309,33 +311,13 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
     }
 
     if (showReissueConfirmation) {
-        AlertDialog(
-            onDismissRequest = { if (!busy) showReissueConfirmation = false },
-            title = { Text("Replace recovery codes?") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text("Every old recovery code will stop working immediately.")
-                    error?.let { ErrorLine(it) }
-                    recoveryState.error?.let { ErrorLine(it) }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        error = null
-                        recoveryCodesOwner.reissue()
-                    },
-                ) { Text(labelCase("Replace")) }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showReissueConfirmation = false },
-                    enabled = !busy,
-                ) { Text(labelCase("Cancel")) }
+        ReplaceRecoveryCodesDialog(
+            busy = busy,
+            error = error ?: recoveryState.error,
+            onDismiss = { showReissueConfirmation = false },
+            onReplace = { password ->
+                error = null
+                recoveryCodesOwner.reissue(password)
             },
         )
     }
@@ -374,6 +356,44 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
             },
         )
     }
+}
+
+/**
+ * Asks for the password before the codes are replaced: each one stands in for the authenticator,
+ * so a signed-in phone alone must not be able to mint them. The field lives here so a dismissal
+ * forgets it.
+ */
+@Composable
+private fun ReplaceRecoveryCodesDialog(
+    busy: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onReplace: (password: String) -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Replace recovery codes?") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Every old recovery code will stop working immediately.")
+                PasswordField("Current password", password) { password = it }
+                error?.let { ErrorLine(it) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && password.isNotBlank(),
+                onClick = { onReplace(password) },
+            ) { Text(labelCase("Replace")) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(labelCase("Cancel")) }
+        },
+    )
 }
 
 /**

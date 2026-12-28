@@ -754,9 +754,11 @@ class TtsRoadRepository(
         // that never sent one) cannot ask, and stops at the identity comparison above.
         val deviceId = session.deviceId
         if (deviceId != null) {
-            if (!offered.sessionProof && inUse?.sessionProof == true) {
+            if (!offered.sessionProof && (expectedInstance != null || inUse?.sessionProof == true)) {
                 // Same server, same features on every address: one that stops offering the proof
-                // when asked from elsewhere is not it.
+                // when asked from elsewhere is not it. A server with an instance id offers the
+                // proof (both arrived in 1.5.7), so that alone is enough to insist — on a cold
+                // start away from home nothing about the address in use has been cached to say so.
                 return@withContext ServerAddressResult.Refused(
                     "That address does not offer the check this server offers, so it cannot be " +
                         "confirmed as this one. Your sign-in was not sent there.",
@@ -1765,8 +1767,10 @@ class TtsRoadRepository(
         }
 
     /** A fresh set of one-time codes. The previous set stops working immediately. */
-    suspend fun reissueRecoveryCodes(): AccountActionResult<TwoFactorCodes> =
-        accountAction("The server would not issue new recovery codes.") { it.reissueRecoveryCodes() }
+    suspend fun reissueRecoveryCodes(password: String): AccountActionResult<TwoFactorCodes> =
+        accountAction("The server would not issue new recovery codes.") {
+            it.reissueRecoveryCodes(RecoveryCodesRequest(password))
+        }
 
     /**
      * Turn the factor off. Requires the password and a current second factor, not just the session.

@@ -61,7 +61,7 @@ internal class RecoveryCodesOwner(
 
     fun enable(code: String) = issue { repository.enableTwoFactor(code) }
 
-    fun reissue() = issue { repository.reissueRecoveryCodes() }
+    fun reissue(password: String) = issue { repository.reissueRecoveryCodes(password) }
 
     fun acknowledge() {
         if (!state.value.busy) mutableState.value = RecoveryCodesState()

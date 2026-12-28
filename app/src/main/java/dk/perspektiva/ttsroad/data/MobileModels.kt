@@ -1045,6 +1045,9 @@ data class TwoFactorSetup(
 
 data class TwoFactorEnableRequest(val code: String)
 
+/** `POST /api/mobile/account/2fa/recovery-codes`. Older servers ignore the body. */
+data class RecoveryCodesRequest(val password: String)
+
 /**
  * `POST /api/mobile/account/2fa/disable`.
  *

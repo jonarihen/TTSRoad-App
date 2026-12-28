@@ -328,6 +328,19 @@ class ServerAddressSessionProofTest {
     }
 
     @Test
+    fun `with nothing cached about the address in use, a candidate without the proof is still refused`() = runTest {
+        // A cold start away from home: all that is known is what sign-in recorded.
+        val store = signedIn()
+        candidate(discovery = capabilities(sessionProof = false))
+
+        val result = TtsRoadRepository(store).verifyServerAddress(awayUrl, ServerAddressAction.Use)
+
+        assertFalse((result as ServerAddressResult.Refused).tokenSent)
+        assertNoTokenSent(recorded(away))
+        assertEquals(homeUrl, store.current().serverUrl)
+    }
+
+    @Test
     fun `a legacy session's backfill and a newer candidate record the instance id once confirmed`() = runTest {
         val store = signedIn(identity = null, instanceId = null)
         home.enqueue(capabilities(sessionProof = false))

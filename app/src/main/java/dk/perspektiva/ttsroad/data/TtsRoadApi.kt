@@ -309,8 +309,9 @@ interface TtsRoadApi {
     @POST("api/mobile/account/2fa/enable")
     suspend fun enableTwoFactor(@Body request: TwoFactorEnableRequest): TwoFactorCodes
 
+    /** The server requires the password: each code stands in for the authenticator. */
     @POST("api/mobile/account/2fa/recovery-codes")
-    suspend fun reissueRecoveryCodes(): TwoFactorCodes
+    suspend fun reissueRecoveryCodes(@Body request: RecoveryCodesRequest): TwoFactorCodes
 
     /**
      * Turn the factor off. Requires the current password, not just the bearer token.
