@@ -85,6 +85,7 @@ data class ServerCapabilities(
      * new-chapter notices for serials nobody picked.
      */
     val bulkUnfollow: Boolean = false,
+    val libraryEndings: Boolean = false,
     val backlogNotifications: Boolean = false,
 
     /**
@@ -337,6 +338,7 @@ data class ServerCapabilities(
                 queue = flags.flag("queue"),
                 follows = flags.flag("follows"),
                 bulkUnfollow = flags.flag("bulk_unfollow"),
+                libraryEndings = flags.flag("library_endings"),
                 backlogNotifications = flags.flag("backlog_notifications"),
                 playerPreferences = flags.flag("player_preferences"),
                 fictionManagement = flags.flag("fiction_management"),

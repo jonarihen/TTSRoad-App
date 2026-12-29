@@ -318,6 +318,23 @@ class LibraryCacheDeltaTest {
     }
 
     @Test
+    fun `returning from the cover picker keeps the edit when an older chapter pull finishes`() {
+        val cache = cache()
+        enqueueChapters(serverTime = "t1")
+        cache.refreshChapters(7)
+        cache.chapters(7).settled()
+        nextRequest()
+
+        cache.refreshChapters(7)
+        val edited = FictionSummary(id = 7, title = "Book", coverImageUrl = "https://example.test/cover/new.png")
+        cache.applyFiction(edited)
+        enqueueChapters(serverTime = "t2", chapters = """{"id":42}""")
+
+        assertEquals(42, cache.chapters(7).settled().value?.single()?.resolvedChapterId)
+        assertEquals(edited, cache.chapterFiction(7).value)
+    }
+
+    @Test
     fun `local fiction edit during in-flight library delta is preserved and not overwritten`() {
         val cache = cache()
         enqueueLibrary(serverTime = "t1", fictions = """{"id":7,"title":"Before"}""")

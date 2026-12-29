@@ -26,6 +26,37 @@ import com.squareup.moshi.Json
  * web's own wording wherever the web has one — the two clients describe one account's books.
  */
 
+/** Each area contains at most the newest 100 entries. The counts cover all entries. */
+data class LibraryEndings(
+    val totals: Map<String, Int> = emptyMap(),
+    val dnf: List<StoppedBook> = emptyList(),
+    @param:Json(name = "never_again") val neverAgain: List<StoppedBook> = emptyList(),
+) {
+    fun books(ending: BookEnding): List<StoppedBook> = if (ending == BookEnding.Dnf) dnf else neverAgain
+
+    fun withoutBook(ending: BookEnding, id: Int): LibraryEndings {
+        val previous = books(ending)
+        val remaining = previous.filterNot { it.fictionId == id }
+        val count = (totals[ending.wire] ?: previous.size) - (previous.size - remaining.size)
+        val counts = totals + (ending.wire to count.coerceAtLeast(remaining.size))
+        return when (ending) {
+            BookEnding.Dnf -> copy(dnf = remaining, totals = counts)
+            BookEnding.NeverAgain -> copy(neverAgain = remaining, totals = counts)
+        }
+    }
+}
+
+data class StoppedBook(
+    @param:Json(name = "memory_id") val memoryId: String,
+    @param:Json(name = "fiction_id") val fictionId: Int? = null,
+    val title: String,
+    val author: String? = null,
+    @param:Json(name = "cover_image_url") val coverImageUrl: String? = null,
+    val note: String? = null,
+    @param:Json(name = "updated_at") val updatedAt: String? = null,
+    @param:Json(name = "on_server") val onServer: Boolean = false,
+)
+
 /** Whether this server can stop a book for one listener: DNF, Never again and Pick back up. */
 val ServerCapabilities.canStopBooks: Boolean
     get() = fictionHunt && follows && serverAtLeast(1, 8)

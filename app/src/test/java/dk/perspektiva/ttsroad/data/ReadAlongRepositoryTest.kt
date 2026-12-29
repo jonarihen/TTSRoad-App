@@ -175,6 +175,36 @@ class ReadAlongRepositoryTest {
     ) = TtsRoadRepository(sessionStore, readAlongStore = readAlongStore)
 
     @Test
+    fun `a cold offline reader opens only verified pinned text for this login`() = runTest {
+        val disk = FakeReadAlongStore()
+        val login = store()
+        val reader = repository(login, disk)
+        disk.seed(10, cachedEntry(owner = owner()))
+        assertFalse(reader.offlineReaderAvailable(10))
+        disk.pin(10, cachedEntry(owner = owner()))
+        assertTrue(reader.offlineReaderAvailable(10))
+        assertFalse(reader.offlineReaderAvailable(11))
+        login.adopt(sessionState().copy(username = "someone-else", token = "new"))
+        assertFalse(reader.offlineReaderAvailable(10))
+        login.adopt(sessionState())
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertNull(reader.readAlong(10))
+        assertFalse(reader.offlineReaderAvailable(10))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `an authoritative no from discovery hides even a previously pinned chapter`() = runTest {
+        val disk = FakeReadAlongStore()
+        disk.pin(10, cachedEntry(owner = owner()))
+        val reader = repository(readAlongStore = disk)
+        server.enqueue(MockResponse().setBody("""{"api_version":1,"capabilities":{"readalong":false}}"""))
+        reader.refreshCurrentCapabilities()
+        assertTrue(reader.currentCapabilitiesResolved.value)
+        assertFalse(reader.offlineReaderAvailable(10))
+    }
+
+    @Test
     fun `a read-along document is fetched and parsed`() = runTest {
         val repository = repository()
         server.enqueue(MockResponse().setBody(ChapterBody).setHeader("ETag", "\"abc\""))

@@ -148,6 +148,14 @@ class BrowsePreferences(private val context: Context) {
         }
     }
 
+    /** Both filters change in one emission, preserving the selected shelf and sort order. */
+    suspend fun clearFilters() {
+        context.browseDataStore.edit {
+            it.remove(Keys.Tags)
+            it.remove(Keys.Sources)
+        }
+    }
+
     suspend fun setScope(scope: BrowseScope) {
         context.browseDataStore.edit { it[Keys.Scope] = scope.name }
     }

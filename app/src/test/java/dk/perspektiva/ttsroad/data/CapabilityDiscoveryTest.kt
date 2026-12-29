@@ -291,6 +291,36 @@ class CapabilityDiscoveryTest {
     }
 
     @Test
+    fun `returning online publishes the recovered flags only once`() = runTest {
+        val store = FakeDiscoverySessionStore(SessionState(serverUrl = baseUrl(), token = "listener"))
+        val repository = TtsRoadRepository(store)
+        assertFalse(repository.recoverDiscovery()) // Initial discovery owns the first request.
+        server.enqueue(MockResponse().setResponseCode(503))
+        repository.refreshCurrentCapabilities()
+        assertFalse(repository.currentCapabilitiesResolved.value)
+        server.enqueue(MockResponse().setBody(FullPayload))
+        assertTrue(repository.recoverDiscovery())
+        assertTrue(repository.currentCapabilities.value.readAlong)
+        assertFalse(repository.recoverDiscovery())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `reconnect respects an old server and never probes on behalf of another account`() = runTest {
+        val store = FakeDiscoverySessionStore(SessionState(serverUrl = baseUrl(), token = "listener"))
+        val repository = TtsRoadRepository(store)
+        server.enqueue(MockResponse().setResponseCode(503))
+        repository.refreshCurrentCapabilities()
+        store.replace(SessionState())
+        assertFalse(repository.recoverDiscovery())
+        store.replace(SessionState(serverUrl = baseUrl(), token = "new login"))
+        server.enqueue(MockResponse().setResponseCode(404))
+        repository.refreshCurrentCapabilities()
+        assertFalse(repository.recoverDiscovery())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun `refreshing while signed out stays at the baseline and makes no request`() = runTest {
         val repository = TtsRoadRepository(FakeDiscoverySessionStore())
 

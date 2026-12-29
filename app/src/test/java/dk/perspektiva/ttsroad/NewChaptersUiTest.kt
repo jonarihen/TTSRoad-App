@@ -1,26 +1,36 @@
 package dk.perspektiva.ttsroad
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.assertWidthIsAtLeast
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.ChapterNotificationChapter
 import dk.perspektiva.ttsroad.data.ChapterNotificationEntry
 import dk.perspektiva.ttsroad.data.ChapterNotificationFiction
 import dk.perspektiva.ttsroad.data.ChapterNotificationState
+import dk.perspektiva.ttsroad.data.ChapterNotificationsResponse
 import dk.perspektiva.ttsroad.data.FakeSessionStore
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -36,6 +46,20 @@ class NewChaptersUiTest {
     private val fakeRepo = TtsRoadRepository(FakeSessionStore(SessionState()))
 
     @Test
+    fun `a restored book offers retry after offline discovery and stays quiet while checking`() {
+        var retries = 0
+        var offline by mutableStateOf(false)
+        compose.setContent {
+            TtsRoadTheme { RestoreChapterNotices(PaddingValues(0.dp), offline) { retries++ } }
+        }
+        compose.onNodeWithText("RETRY").assertDoesNotExist()
+        compose.runOnIdle { offline = true }
+        compose.onNodeWithText("Reconnect to check for new chapters.").assertIsDisplayed()
+        compose.onNodeWithText("RETRY").performClick()
+        compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
     fun `shows loading state initially`() {
         val state = NewChaptersState().apply {
             isLoading = true
@@ -48,6 +72,7 @@ class NewChaptersUiTest {
                     state = state,
                     repository = fakeRepo,
                     onPlay = {},
+                    onSelectBook = {},
                     onOpenFiction = {},
                 )
             }
@@ -69,6 +94,7 @@ class NewChaptersUiTest {
                     state = state,
                     repository = fakeRepo,
                     onPlay = {},
+                    onSelectBook = {},
                     onOpenFiction = {},
                 )
             }
@@ -91,6 +117,7 @@ class NewChaptersUiTest {
                     state = state,
                     repository = fakeRepo,
                     onPlay = {},
+                    onSelectBook = {},
                     onOpenFiction = {},
                 )
             }
@@ -253,7 +280,8 @@ class NewChaptersUiTest {
                     padding = PaddingValues(0.dp),
                     state = state,
                     repository = fakeRepo,
-                    onPlay = onPlay,
+                    onPlay = { onPlay(it.single()) },
+                    onSelectBook = {},
                     onOpenFiction = onOpenFiction,
                 )
             }
@@ -285,6 +313,7 @@ class NewChaptersUiTest {
                     state = state,
                     repository = fakeRepo,
                     onPlay = { played++ },
+                    onSelectBook = {},
                     onOpenFiction = {},
                 )
             }
@@ -315,9 +344,66 @@ class NewChaptersUiTest {
         chapter = ChapterNotificationChapter(id = 1000 + id, title = "Chapter $id"),
     )
 
-    // Tall enough for both groups: each row carries a Details fold (#488), so at 640 dp the
-    // lazy list no longer composes the second header.
-    @Config(sdk = [34], qualifiers = "w320dp-h1000dp")
+    @Test
+    fun `a long shelf filters books and opens just the selected book in reading order`() {
+        val state = NewChaptersState().apply {
+            isLoading = false
+            loadedOnce = true
+            notifications = (43 downTo 41).map { ready(it, 7, "Oak") } +
+                (1..10).map { ready(it, it + 30, "Book $it").copy(state = "pulled", playable = false) }
+        }
+        var played = emptyList<Int>()
+        var opened = 0
+        compose.setContent {
+            var key by remember { mutableStateOf<String?>(null) }
+            TtsRoadTheme {
+                NewChaptersScreen(
+                    PaddingValues(0.dp), state, fakeRepo, selectedKey = key,
+                    onSelectBook = { key = it },
+                    onPlay = { entries -> played = entries.map { it.chapter.id } },
+                    onOpenFiction = { opened = it.fiction.id },
+                )
+            }
+        }
+        compose.onNodeWithText("Chapter 41").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Find a book").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("oAk")
+        compose.onNodeWithText("PLAYABLE").performClick()
+        compose.onNodeWithText("3 READY").assertIsDisplayed()
+        compose.onNodeWithText("PLAY NEW").performScrollTo().performClick()
+        assertEquals(listOf(1041, 1042, 1043), played)
+        compose.onNodeWithText("Oak").performClick()
+        compose.onNodeWithText("OPEN BOOK").performClick()
+        assertEquals(7, opened)
+        compose.onNodeWithText("Book 1").assertDoesNotExist()
+        compose.onNodeWithText("Chapter 41").assertIsDisplayed()
+        compose.onAllNodesWithText("PLAY")[0].performClick()
+        assertEquals(listOf(1041), played)
+        compose.runOnIdle { state.notifications = state.notifications.filter { it.fiction.id != 7 } }
+        compose.onNodeWithText("NO MORE UPDATES FOR THIS BOOK").assertIsDisplayed()
+    }
+
+    @Test
+    fun `older pages reach another book without replacing the poller's first page`() = runTest {
+        val state = NewChaptersState()
+        val first = ChapterNotificationsResponse(
+            notifications = listOf(ready(4, 1, "A"), ready(3, 1, "A")), unread = 4, nextBeforeId = 3,
+        )
+        state.acceptPage(first)
+        state.loadOlder {
+            assertEquals(3, it)
+            ChapterNotificationsResponse(notifications = listOf(ready(2, 2, "B"), ready(1, 3, "C")))
+        }
+        assertEquals(listOf("A", "B", "C"), newChapterGroups(state.rows).map { it.title })
+        assertEquals(first.notifications, state.notifications)
+        state.acceptPage(first)
+        state.loadOlder {
+            state.acceptPage(ChapterNotificationsResponse())
+            ChapterNotificationsResponse(notifications = listOf(ready(2, 2, "B")))
+        }
+        assertEquals(emptyList<ChapterNotificationEntry>(), state.rows)
+    }
+
     @Test
     fun `rows group under their fiction and play new starts at the first chapter`() {
         val played = mutableListOf<Int>()
@@ -328,7 +414,7 @@ class NewChaptersUiTest {
         }
         compose.setContent {
             TtsRoadTheme {
-                NewChaptersScreen(PaddingValues(0.dp), state, fakeRepo, onPlay = { played += it.id }, onOpenFiction = {})
+                NewChaptersScreen(PaddingValues(0.dp), state, fakeRepo, onSelectBook = {}, onPlay = { played += it.first().id }, onOpenFiction = {})
             }
         }
         // One header per fiction (the title is no longer repeated on every row).
@@ -347,7 +433,7 @@ class NewChaptersUiTest {
         }
         compose.setContent {
             TtsRoadTheme {
-                NewChaptersScreen(PaddingValues(0.dp), state, fakeRepo, onPlay = {}, onOpenFiction = {})
+                NewChaptersScreen(PaddingValues(0.dp), state, fakeRepo, onSelectBook = {}, onPlay = {}, onOpenFiction = {})
             }
         }
         compose.onNodeWithText("Serial 1").assertIsDisplayed()

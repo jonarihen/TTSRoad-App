@@ -599,6 +599,24 @@ class TtsRoadRepository(
         }
     }
 
+    private val discoveryRetry = Mutex()
+
+    /** Recover optional controls and pending reader pins after starting offline. A resolved
+     * 404 is authoritative. Registration, validation and a manual reload can all signal
+     * the same reconnect, so allow just one probe to run at a time. */
+    internal suspend fun recoverDiscovery(): Boolean {
+        if (_currentCapabilitiesResolved.value || !discoveryRetry.tryLock()) return false
+        try {
+            val url = _currentCapabilities.value.discoveryBaseUrl ?: return false
+            val session = tokenStore.current()
+            if (!session.isLoggedIn || url != session.serverUrl || _currentCapabilitiesResolved.value) return false
+            refreshCurrentCapabilities()
+            return _currentCapabilitiesResolved.value && session.isSameSession(tokenStore.current())
+        } finally {
+            discoveryRetry.unlock()
+        }
+    }
+
     /**
      * The cached answer for [baseUrl], whatever this call's own request returned. Two discoveries
      * of one server can overlap — the UI's refresh and an owner-progress flush, say — and when one
@@ -951,11 +969,20 @@ class TtsRoadRepository(
         }
     }
 
+    suspend fun libraryEndings(): LibraryEndings? =
+        if (_currentCapabilities.value.libraryEndings) withAuthorizedApi { it.libraryEndings() } else null
+
     /** Undo either ending: back on the shelf, status listening. [resumeDownloads] is admin-only. */
-    suspend fun pickUpBook(fictionId: Int, resumeDownloads: Boolean = false): FictionEndingResponse? {
-        if (!_currentCapabilities.value.canStopBooks) return null
-        return withAuthorizedApi {
-            it.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
+    suspend fun pickUpBook(
+        fictionId: Int,
+        resumeDownloads: Boolean = false,
+        owner: SessionState? = null,
+    ): FictionEndingResponse? {
+        if (!_currentCapabilities.value.canStopBooks && !_currentCapabilities.value.libraryEndings) return null
+        return withContext(Dispatchers.IO) {
+            authorizedWithSession(owner) { api, _ ->
+                api.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
+            }
         }
     }
 
@@ -1359,6 +1386,23 @@ class TtsRoadRepository(
             return synchronized(readerPinLock) { block() }
         } finally {
             readerMutex.unlock()
+        }
+    }
+
+    /** Discovery can be unanswered on a cold start. Only an owned, pinned copy opens that door. */
+    internal suspend fun offlineReaderAvailable(chapterId: Int): Boolean = withContext(Dispatchers.IO) {
+        if (chapterId <= 0 || currentCapabilitiesResolved.value) return@withContext false
+        val session = tokenStore.current()
+        if (!session.isLoggedIn) return@withContext false
+        val generation = readerGeneration
+        try {
+            readerAccess(session, generation) {
+                readAlongStore.isPinned(chapterId) && storedReadAlong(chapterId, readerOwner(session)) != null
+            } && !currentCapabilitiesResolved.value && session.isSameSession(tokenStore.current())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -1963,9 +2007,9 @@ class TtsRoadRepository(
      * Gated on the capability the way [serverLogs] is: a client that asked anyway would get a 404
      * it has no better answer for than "hide the surface", which is what the null already says.
      */
-    suspend fun chapterNotifications(): ChapterNotificationsResponse? {
+    suspend fun chapterNotifications(beforeId: Int? = null): ChapterNotificationsResponse? {
         if (!_currentCapabilities.value.notifications) return null
-        return withAuthorizedApi { it.chapterNotifications() }
+        return withAuthorizedApi { it.chapterNotifications(beforeId) }
     }
 
     /**
@@ -2086,28 +2130,40 @@ class TtsRoadRepository(
             ?.takeIf { it.containsKey(AccountPreferenceKeys.VoiceFavourites) }
             ?.let(::voiceFavouritesFrom)
 
-    /**
-     * This account's positions and marks, as the server's own document.
-     *
-     * Returned as the opaque map the server sent. Nothing here reads or rewrites it: a document
-     * from a newer server has to survive a round trip through an older app, and the only way to
-     * guarantee that is never to parse it.
-     */
-    suspend fun exportListeningState(): Map<String, Any?>? {
+    /** Pin both operations to the login that opened the picker, even across a token change. */
+    suspend fun exportListeningState(
+        cacheDir: java.io.File,
+        owner: SessionState? = null,
+    ): ListeningStateBackup? {
         if (!_currentCapabilities.value.listeningStateBackup) return null
-        return withAuthorizedApi { it.exportListeningState() }.document
+        var opened: ListeningStateBackup? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                val session = tokenStore.current()
+                check(owner == null || owner.isSameSession(session)) { "Sign-in changed. Start the export again." }
+                authorizedWithSession(session) { api, _ ->
+                    api.exportListeningState().use { body ->
+                        ListeningStateBackup.read(body.byteStream(), cacheDir).also { opened = it }
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            // Cancellation can arrive between returning the file and resuming its caller.
+            opened?.close()
+            throw e
+        }
     }
 
-    /**
-     * Merge a previously exported document back into this account.
-     *
-     * Never destructive server-side — a position only moves forward and bookmarks are added rather
-     * than reconciled — so restoring a six-month-old backup over a live account cannot undo six
-     * months of listening. The report is what says whether it did anything.
-     */
-    suspend fun importListeningState(document: Map<String, Any?>): Map<String, Any?>? {
+    suspend fun importListeningState(
+        document: ListeningStateBackup,
+        owner: SessionState? = null,
+    ): Map<String, Any?>? {
         if (!_currentCapabilities.value.listeningStateBackup) return null
-        return withAuthorizedApi { it.importListeningState(mapOf("document" to document)) }.report
+        return withContext(Dispatchers.IO) {
+            val session = tokenStore.current()
+            check(owner == null || owner.isSameSession(session)) { "Sign-in changed. Choose the file again." }
+            authorizedWithSession(session) { api, _ -> api.importListeningState(document.requestBody()).report }
+        }
     }
 
     /**

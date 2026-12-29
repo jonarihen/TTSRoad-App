@@ -2,7 +2,24 @@
 
 Notable changes to the TTSRoad Android client.
 
-## Unreleased
+## 0.26.0 — 2026-12-30
+
+### Added
+
+- New chapters opens with one card per book. See what is ready, waiting or stalled, find a
+  title and filter to playable books. Tap a cover or title for that book's updates. Play new
+  starts at the first playable update in story order. Server 1.15.1 also lets the app show
+  older updates when more than 200 are waiting. (#589)
+- Home and the book page show how much uninterrupted listening is downloaded at your speed.
+  See the first gap and download from there. After an offline restart you can resume from
+  Home or the media controls and keep listening through the consecutive downloads. At a gap,
+  open the book to pick a later download. Reconnecting restores server controls and leaves
+  playback paused. Saved read-along text also opens while the server is unreachable. (#589)
+- Find your DNF and Never again lists under Stopped books on Home. Pick back up returns a
+  book to your shelf. You can still see the title and note if it has left the server.
+  Requires server 1.15.1. (#576)
+- Search within Browse's tag picker and use Reset filters to clear the query, tags and
+  sources together while keeping your sort order and shelf. (#589)
 
 ### Security
 
@@ -19,6 +36,19 @@ Notable changes to the TTSRoad Android client.
 
 ### Fixed
 
+- Listening backups preserve whole numbers, fractional positions, nulls and additional
+  fields. Restore also handles older Android files with decimal version numbers. Replacing
+  a longer file clears the old contents. (#589)
+- Picking a file or photo can now return to the same screen after Android recreates the
+  app. Pending actions stay with the signed-in account. (#570)
+- Continue listening and the chapter list use recent local progress, including a rewind
+  to zero. A newer position from another device takes precedence. Finished chapters in Up
+  Next replay from the beginning. Server 1.15.1 supplies recording hashes for Up Next too. (#589)
+- Download starts in the book you are viewing even when another book is playing. When
+  everything ahead is already downloaded, the button says so. (#589)
+- On narrow screens the book page puts chapter controls below the title when they would
+  leave too little room to read it. (#589)
+- Browse discards late results and errors after you change searches or accounts. (#589)
 - Browse keeps book cards aligned even when titles and tag lists vary. Swipe across the tags
   to see them all and tap any tag to filter the shelf. (#580)
 - Replaying a re-narrated chapter now uses the new recording when the server supplies its audio

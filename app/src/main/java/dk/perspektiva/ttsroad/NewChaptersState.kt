@@ -3,7 +3,9 @@ package dk.perspektiva.ttsroad
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -13,6 +15,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dk.perspektiva.ttsroad.data.ChapterNotificationEntry
+import dk.perspektiva.ttsroad.data.ChapterNotificationsResponse
 import dk.perspektiva.ttsroad.data.ServerCapabilities
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
@@ -39,10 +42,10 @@ class NewChaptersState internal constructor() {
         internal set
 
     /** Everything not dismissed, converting chapters included. What the badge counts. */
-    var unread: Int by mutableStateOf(0)
+    var unread: Int by mutableIntStateOf(0)
         internal set
 
-    var ready: Int by mutableStateOf(0)
+    var ready: Int by mutableIntStateOf(0)
         internal set
 
     var error: String? by mutableStateOf(null)
@@ -60,10 +63,58 @@ class NewChaptersState internal constructor() {
     var followsAnything: Boolean? by mutableStateOf(null)
         internal set
 
-    var refreshRequest: Int by mutableStateOf(0)
+    var refreshRequest: Int by mutableIntStateOf(0)
         internal set
 
-    val rows: List<ChapterNotificationEntry> get() = visibleNotifications(notifications)
+    private var older by mutableStateOf(emptyList<ChapterNotificationEntry>())
+    private var cursor by mutableStateOf<Int?>(null)
+    var pageGeneration by mutableIntStateOf(0)
+        private set
+    var pageError by mutableStateOf<String?>(null)
+        private set
+    val hasOlderPages: Boolean get() = cursor != null
+    val rows: List<ChapterNotificationEntry> by derivedStateOf {
+        visibleNotifications((notifications + older).distinctBy { it.id })
+    }
+
+    fun acceptPage(page: ChapterNotificationsResponse) {
+        notifications = page.notifications
+        unread = page.unread
+        ready = page.ready
+        cursor = page.nextBeforeId
+        if (cursor == null) older = emptyList()
+        pageError = null
+        pageGeneration++
+    }
+
+    // Only the visible list follows the cursor. Keep the previous tail while a refresh
+    // is in flight so an open book on page two does not disappear on every poll.
+    suspend fun loadOlder(fetch: suspend (Int) -> ChapterNotificationsResponse?) {
+        val generation = pageGeneration
+        var next = cursor ?: return
+        val remaining = (unread - notifications.size).coerceAtLeast(0)
+        val loaded = mutableListOf<ChapterNotificationEntry>()
+        val seen = mutableSetOf<Int>()
+        try {
+            while (seen.add(next)) {
+                val page = fetch(next) ?: error("No chapter notices")
+                currentCoroutineContext().ensureActive()
+                if (pageGeneration != generation) return
+                loaded.addAll(page.notifications)
+                next = page.nextBeforeId ?: break
+                // The first page bounds the work even if the server keeps sending a cursor.
+                if (page.notifications.isEmpty() || loaded.size >= remaining) break
+            }
+            if (pageGeneration == generation) {
+                older = loaded
+                cursor = null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (pageGeneration == generation) pageError = "Could not load older chapters"
+        }
+    }
 
     val hasClearable: Boolean get() = ready > 0
 }
@@ -203,9 +254,7 @@ internal fun rememberNewChapters(
                     .onSuccess { response ->
                         if (!ownsSession()) return@repeatOnLifecycle
                         if (response != null) {
-                            state.notifications = response.notifications
-                            state.unread = response.unread
-                            state.ready = response.ready
+                            state.acceptPage(response)
                             state.error = null
                             state.isUnsupported = false
                             state.loadedOnce = true

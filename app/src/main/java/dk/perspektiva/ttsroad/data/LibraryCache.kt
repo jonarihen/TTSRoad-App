@@ -62,12 +62,8 @@ class LibraryCache(
     private val accountKey: suspend () -> String? = { null },
     /** Keys a snapshot of this same account may still carry (see `historyAccountKeys`). */
     private val formerAccountKeys: suspend () -> Collection<String> = { emptyList() },
-    /**
-     * Positions this phone has recorded for a fiction and not yet got the server to hold (#562
-     * review). Laid over every chapter pull: the server's answer is older than these by definition,
-     * and a pull landing before the backlog flushes must not take the list back to it.
-     */
-    private val unsentPositions: suspend (fictionId: Int) -> List<UnsentPosition> = { emptyList() },
+    /** Account-owned pending positions, plus a durable playback note for offline reads. */
+    private val unsentPositions: suspend (offline: Boolean) -> List<UnsentPosition> = { emptyList() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -155,9 +151,19 @@ class LibraryCache(
         val key = accountKey() ?: return null
         val former = formerAccountKeys()
         return runCatching {
-            withContext(Dispatchers.IO) { store.read(key, fictionId, playableOnly = false, formerKeys = former) }
+            withContext(Dispatchers.IO) {
+                // A book opened only in Android Auto still has a useful offline chapter list.
+                // Prefer the full copy when present so the playable subset never hides a row.
+                store.read(key, fictionId, playableOnly = false, formerKeys = former)
+                    ?: store.read(key, fictionId, playableOnly = true, formerKeys = former)
+            }
         }.getOrNull()
     }
+
+    private suspend fun LibraryResponse.withPositions(offline: Boolean): LibraryResponse =
+        withLocalListening(unsentPositions(offline)) { id ->
+            chapterStates[id]?.value?.value ?: readChapters(id)?.response?.chapters.orEmpty()
+        }
 
     /** Load only if nothing has been loaded yet — the "opening this screen" path. */
     fun ensureLibrary() {
@@ -165,10 +171,23 @@ class LibraryCache(
         refreshLibrary()
     }
 
+    /** Refresh a failed shelf and the lists a listener can see when connectivity returns.
+     * An old offline error would otherwise keep the open book in download-only mode. */
+    internal fun refreshAfterReconnect() {
+        if (_library.value.error != null) refreshLibrary()
+        if (_browseAll.value.error != null && _browseAll.subscriptionCount.value > 0) refreshBrowseAll()
+        for ((id, state) in chapterStates.toList()) {
+            if (state.value.error != null && state.subscriptionCount.value > 0) {
+                refreshChapters(id, quiet = true)
+            }
+        }
+    }
+
     /** Refetch, keeping whatever is on screen until the new data arrives. */
     fun refreshLibrary() {
         libraryJob?.cancel()
         libraryJob = scope.launch {
+            val recovering = _library.value.error != null
             _library.value = _library.value.copy(isRefreshing = true, error = null, errorDetails = null)
             val next = runCatching { refreshedLibrary() }.fold(
                 onSuccess = { library ->
@@ -176,7 +195,7 @@ class LibraryCache(
                     // be re-checked here or the previous account's shelf is put back (#444).
                     ensureActive()
                     runCatching { writeSnapshot(library) }
-                    Cached(value = library)
+                    Cached(value = library.withPositions(offline = false))
                 },
                 onFailure = { failure ->
                     // Keep the stale content: a failed refresh should not throw away a library the
@@ -187,13 +206,15 @@ class LibraryCache(
                     // with the reason it is not fresh shown above it (#327).
                     val stored = readSnapshot()
                         ?: return@fold current.failedWith(failure, "Could not load library")
-                    current.copy(value = stored.library).failedWith(failure, "Could not load library").let {
+                    current.copy(value = stored.library.withPositions(offline = true)).failedWith(failure, "Could not load library").let {
                         it.copy(error = storedLibraryNotice(stored.savedAt, it.error))
                     }
                 },
             )
             ensureActive()
             _library.value = next
+            // A server or VPN can return without a change of Android network.
+            if (recovering && next.error == null) repository.recoverDiscovery()
         }
     }
 
@@ -223,13 +244,15 @@ class LibraryCache(
                 // library's reading would skip everything that moved in between and then advance past
                 // it. No watermark at all means no baseline to be sparse against, so that is a full
                 // pull rather than a guess.
+                val book = chapterFictionState(fictionId)
+                val beforePull = book.value
                 val update = repository.chapters(
                     fictionId = fictionId,
                     updatedSince = chapterCursors[fictionId],
                 )
                 val latest = state.value.value ?: chapters
-                state.value = Cached(value = mergeChapterDelta(latest, update).withUnsent(unsentPositions(fictionId)))
-                chapterFictionState(fictionId).value = update.fiction
+                state.value = Cached(value = mergeChapterDelta(latest, update).withUnsent(unsentPositions(false).forBook(fictionId)))
+                book.compareAndSet(beforePull, update.fiction)
                 update.serverTime?.let { chapterCursors[fictionId] = it }
             }
         }
@@ -396,6 +419,10 @@ class LibraryCache(
         if (quiet && chapterJobs[fictionId]?.isActive == true) return
         chapterJobs[fictionId]?.cancel()
         chapterJobs[fictionId] = scope.launch {
+            // Returning from the photo picker can start a refresh while the upload is
+            // already in flight. A response about the old cover must not undo the edit.
+            val book = chapterFictionState(fictionId)
+            val beforePull = book.value
             if (!quiet) state.value = state.value.copy(isRefreshing = true, error = null, errorDetails = null)
             val next = runCatching {
                 chapterMutex(fictionId).withLock {
@@ -413,10 +440,15 @@ class LibraryCache(
                         response.chapters
                     } else {
                         mergeChapterDelta(latest, response)
-                    }.withUnsent(unsentPositions(fictionId))
+                    }.withUnsent(unsentPositions(false).forBook(fictionId))
                     response.serverTime?.let { chapterCursors[fictionId] = it }
                     // The merged list, not the delta, is what a later offline open should see.
-                    response.copy(chapters = chapters, total = chapters.size, delta = false)
+                    response.copy(
+                        fiction = book.value?.takeUnless { it == beforePull } ?: response.fiction,
+                        chapters = chapters,
+                        total = chapters.size,
+                        delta = false,
+                    )
                 }
             }.fold(
                 onSuccess = { response ->
@@ -427,7 +459,7 @@ class LibraryCache(
                     // landing during the write must not leave this account's fiction for the next
                     // one to read (#562 review).
                     ensureActive()
-                    chapterFictionState(fictionId).value = response.fiction
+                    book.compareAndSet(beforePull, response.fiction)
                     Cached(value = response.chapters)
                 },
                 onFailure = { failure ->
@@ -438,12 +470,17 @@ class LibraryCache(
                     // it is not fresh shown above it (#486).
                     val stored = readChapters(fictionId)
                         ?: return@fold current.failedWith(failure, "Could not load chapters")
-                    current.copy(value = stored.response.chapters)
+                    ensureActive()
+                    book.compareAndSet(beforePull, stored.response.fiction)
+                    current.copy(value = stored.response.chapters.withUnsent(unsentPositions(true).forBook(fictionId)))
                         .failedWith(failure, "Could not load chapters")
                         .let { it.copy(error = storedLibraryNotice(stored.savedAt, it.error)) }
                 },
             )
             ensureActive()
+            // Collectors may immediately request another quiet pull on seeing the settled
+            // list. Retire this job before notifying them so we don't drop that request.
+            if (chapterJobs[fictionId] === coroutineContext[Job]) chapterJobs.remove(fictionId)
             state.value = next
         }
     }
@@ -490,20 +527,19 @@ class LibraryCache(
         positionSeconds: Double,
         played: Boolean,
         listenedAt: String?,
+        playingChapter: ChapterSummary? = null,
     ) {
         scope.launch {
-            val state = chapterStates[fictionId] ?: return@launch
-            val current = state.value.value ?: return@launch
-            if (current.none { it.resolvedChapterId == chapterId }) return@launch
-            state.value = state.value.copy(
-                value = current.map { chapter ->
-                    if (chapter.resolvedChapterId != chapterId) {
-                        chapter
-                    } else {
-                        chapter.withRecordedPlayback(positionSeconds, played, listenedAt)
-                    }
-                },
-            )
+            val position = UnsentPosition(chapterId, positionSeconds, played, listenedAt, fictionId)
+            val state = chapterStates[fictionId]
+            val rows = state?.value?.value?.withUnsent(listOf(position))
+            if (state != null && rows != null) state.value = state.value.copy(value = rows)
+            val shelf = _library.value
+            val library = shelf.value ?: return@launch
+            val updated = library.withLocalListening(listOf(position)) {
+                if (rows?.any { it.resolvedChapterId == chapterId } == true) rows else listOfNotNull(playingChapter)
+            }
+            _library.value = shelf.copy(value = updated)
         }
     }
 
@@ -526,27 +562,6 @@ class LibraryCache(
     }
 }
 
-/** A position recorded on this phone and not yet acknowledged by the server. */
-data class UnsentPosition(
-    val chapterId: Int,
-    val positionSeconds: Double,
-    val played: Boolean,
-    /** When it was heard, as sent with it (`client_updated_at`). */
-    val recordedAt: String?,
-)
-
-/** These rows with every unsent position laid over them — the newest one per chapter wins. */
-internal fun List<ChapterSummary>.withUnsent(positions: List<UnsentPosition>): List<ChapterSummary> {
-    if (positions.isEmpty()) return this
-    // Oldest first from the store, so the last per chapter is the newest.
-    val byChapter = positions.associateBy { it.chapterId }
-    return map { chapter ->
-        byChapter[chapter.resolvedChapterId]
-            ?.let { chapter.withRecordedPlayback(it.positionSeconds, it.played, it.recordedAt) }
-            ?: chapter
-    }
-}
-
 /**
  * This chapter with its playback replaced by [positionSeconds] / [played] — the row the server
  * returns for that state, down to `remaining_seconds` and `remaining_label` (`mobile.py`: duration
@@ -560,6 +575,9 @@ internal fun ChapterSummary.withRecordedPlayback(
     val duration = audioDuration?.takeIf { it > 0.0 }
     val remaining = if (duration == null) 0.0 else (duration - positionSeconds).coerceAtLeast(0.0)
     return copy(
+        lastListenedAt = lastListenedAt,
+        resumeSeconds = positionSeconds,
+        resumeTimeLabel = serverClockLabel(positionSeconds),
         playback = (playback ?: PlaybackInfo()).copy(
             positionSeconds = positionSeconds,
             isPlayed = played,

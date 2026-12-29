@@ -69,13 +69,9 @@ import kotlinx.coroutines.withContext
  * storage, and it is not put in saved state, which would be the wrong place for a document of
  * several megabytes.
  *
- * **What this does not survive.** If the activity is recreated while the picker is open (the phone
- * is rotated, or the process is reclaimed), the app's navigation starts again at Home, as it does
- * on every screen. This card is then not there to take the picker's answer. The new file stays
- * empty and nothing says it was saved. The listening-state backup and the EPUB export have the
- * same limit, and the fix belongs to navigation rather than to any one of them. The `ready ?:
- * fetch()` below and the saved options are for the day the card *is* recomposed after recreation.
- * The report is then fetched again with the same options, and never quietly with notes put back.
+ * Navigation restores this screen and the options after a rotation or process restart. The
+ * launcher can then collect its pending result and re-fetch with the same privacy choices.
+ * Neither the document nor its private notes are placed in Android's saved state.
  */
 @Composable
 internal fun FictionHuntSettings(repository: TtsRoadRepository) {
@@ -118,7 +114,7 @@ internal fun FictionHuntSettings(repository: TtsRoadRepository) {
             try {
                 val json = ready ?: fetch() ?: return@launch
                 withContext(Dispatchers.IO) {
-                    writeReplacing(context.contentResolver, uri, json.toByteArray())
+                    writeReplacing(context.contentResolver, uri) { it.write(json.toByteArray()) }
                 }
                 note = "Saved. Share it only with a service you trust."
             } catch (e: CancellationException) {
@@ -273,14 +269,18 @@ internal fun FictionHuntSection(
  * fails, the save fails, rather than reporting success over a file that is not what it says. A
  * provider that hands out a pipe instead of a file receives exactly these bytes and has no tail.
  */
-private fun writeReplacing(resolver: ContentResolver, uri: Uri, bytes: ByteArray) {
+internal fun writeReplacing(resolver: ContentResolver, uri: Uri, write: (java.io.OutputStream) -> Unit) {
     val descriptor = openForWriting(resolver, uri) ?: throw IOException("Could not write to that file.")
     ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
-        output.write(bytes)
+        write(output)
+        output.flush()
         val channel = output.channel
         // Only a regular file has a length to read; a pipe reports none, or refuses.
         val length = runCatching { channel.size() }.getOrDefault(0L)
-        if (length > bytes.size) channel.truncate(bytes.size.toLong())
+        if (length > 0) {
+            val written = channel.position()
+            if (length > written) channel.truncate(written)
+        }
     }
 }
 

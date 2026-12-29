@@ -112,7 +112,7 @@ class CapabilityCatalogTest {
      */
     private val advertisedByServer = listOf(
         "account_security", "audio_content_hash", "audiobook_export", "backlog_notifications",
-        "batch_progress", "bookmarks", "bulk_unfollow", "chapter_maintenance", "delta_sync",
+        "batch_progress", "bookmarks", "bulk_unfollow", "library_endings", "chapter_maintenance", "delta_sync",
         "device_management", "ebook_export", "epub_upload", "feed_urls", "fiction_hunt",
         "fiction_maintenance", "fiction_management", "follows", "hunt_activity", "import_scan",
         "listening_state_backup", "listening_stats", "live_events", "logs", "notifications",

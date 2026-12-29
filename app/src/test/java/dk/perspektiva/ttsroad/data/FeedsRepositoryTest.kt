@@ -39,6 +39,11 @@ private class FakeFeedsSessionStore(
  * to or hand out one that re-subscribes strangers.
  */
 class FeedsRepositoryTest {
+    @get:org.junit.Rule val cache = org.junit.rules.TemporaryFolder()
+
+    private val backup = """{"format":"ttsroad-listening-state","format_version":1,"fictions":[],"future":[9007199254740993,null,12.5],"hunt":{"version":1}}"""
+    private fun savedBackup() = ListeningStateBackup.read(backup.byteInputStream(), cache.root)
+
     private lateinit var server: MockWebServer
 
     @Before
@@ -239,32 +244,32 @@ class FeedsRepositoryTest {
     @Test
     fun `a listening-state document survives a round trip untouched`() = runTest {
         val repository = repository()
-        server.enqueue(
-            json(
-                """
-                {"document": {"version": 2, "exported_at": "2026-08-25T00:00:00Z",
-                              "a_key_this_build_has_never_heard_of": {"nested": [1, 2, 3]},
-                              "positions": [{"chapter_id": 42, "position_seconds": 12.5}]}}
-                """,
-            ),
-        )
+        server.enqueue(json("""{"api_version":1,"document":$backup}"""))
 
-        val document = repository.exportListeningState()
-
+        val file = java.io.ByteArrayOutputStream()
+        requireNotNull(repository.exportListeningState(cache.root)).use { it.writeTo(file) }
+        assertEquals(backup, file.toString("UTF-8"))
         server.takeRequest()
         assertEquals("/api/mobile/listening-state", server.takeRequest().path)
-        assertTrue(document!!.containsKey("a_key_this_build_has_never_heard_of"))
 
-        server.enqueue(json("""{"status": "ok", "report": {"positions_restored": 1}}"""))
-        repository.importListeningState(document)
-
+        server.enqueue(json("""{"status":"ok","report":{"positions_restored":1}}"""))
+        ListeningStateBackup.read(file.toByteArray().inputStream(), cache.root).use {
+            repository.importListeningState(it)
+        }
         val posted = server.takeRequest()
         assertEquals("POST", posted.method)
-        val body = posted.body.readUtf8()
-        // Wrapped, which is the shape the export handed over — the server takes it either way.
-        assertTrue(body, body.startsWith("""{"document":"""))
-        assertTrue(body, "a_key_this_build_has_never_heard_of" in body)
-        assertTrue(body, "nested" in body)
+        assertEquals("""{"document":$backup}""", posted.body.readUtf8())
+    }
+
+    @Test
+    fun `a different login cannot submit a picked backup`() = runTest {
+        val repository = repository()
+        val previous = repository.currentSession().copy(token = "previous")
+        val failure = runCatching {
+            savedBackup().use { repository.importListeningState(it, previous) }
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertEquals(1, server.requestCount)
     }
 
     @Test
@@ -274,7 +279,7 @@ class FeedsRepositoryTest {
             json("""{"status": "ok", "report": {"positions": 401, "bookmarks": 12}}"""),
         )
 
-        val report = repository.importListeningState(mapOf("version" to 2))
+        val report = savedBackup().use { repository.importListeningState(it) }
 
         assertEquals(401.0, (report?.get("positions") as Number).toDouble(), 0.001)
     }
@@ -285,8 +290,8 @@ class FeedsRepositoryTest {
 
         assertNull(repository.feeds())
         assertNull(repository.rotateLibraryFeed())
-        assertNull(repository.exportListeningState())
-        assertNull(repository.importListeningState(mapOf("version" to 2)))
+        assertNull(repository.exportListeningState(cache.root))
+        assertNull(savedBackup().use { repository.importListeningState(it) })
 
         server.takeRequest()
         assertEquals(1, server.requestCount)

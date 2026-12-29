@@ -38,7 +38,7 @@ server. `CHANGELOG.md` records what shipped in each version.
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`app/src/test` is a real JVM test source set — 1503 tests as of 0.16.0, JUnit + Robolectric +
+`app/src/test` is a real JVM test source set — JUnit + Robolectric +
 MockWebServer + Compose UI test, all wired in `app/build.gradle.kts`. **Run `./gradlew test` before
 claiming a change works.** `app/src/androidTest` exists but holds only the R8 startup smoke test,
 which needs a device and the keystore — see below.
@@ -188,7 +188,9 @@ non-extractable Android Keystore key, stored as `enc1:<base64 nonce‖ciphertext
 (a tap in the Android Auto browse tree), fetches `chapters?playable_only=true`, and returns the full
 fiction queue positioned at that chapter — that is what gives the car next/previous and auto-advance.
 The in-app player already sends a multi-item queue via `PlaybackController.playQueue`, which passes
-straight through. `onPlaybackResumption` starts the newest "continue listening" item.
+straight through. `onPlaybackResumption` starts the newest "continue listening" item. When offline,
+`download/OfflineListening.kt` supplies both the estimate on screen and the consecutive downloaded
+chapters for playback. A gap ends the run. The listener can choose a later download explicitly.
 
 **Progress sync happens only in the service** (`saveCurrentProgress`): on a 15s tick while playing,
 on pause, and at `STATE_ENDED`. `is_played` is set when past 96% or within the last 20s. The UI
@@ -231,10 +233,11 @@ Screens that grew their own file live at the package root next to it (`NewChapte
 from `MainActivity.kt` into one of those is welcome when you are already editing it; keep the
 composable private unless the tests need it, in which case `internal`.
 
-Navigation is a hand-rolled `AppScreen` sealed interface in `nav/AppNavigation.kt`, held in
-`remember { mutableStateOf }` — there is no `navigation-compose` dependency and no `NavHost` to
-find. There are no ViewModels and no `LoadState` type: each
-screen keeps its own `mutableStateOf` for data/loading/error and a local `refresh()`, and
+Navigation uses the `AppScreen` sealed interface in `nav/AppNavigation.kt`. The account-bound
+`rememberNavigationStack` in `nav/NavigationRestoration.kt` saves screen keys across recreation.
+Add each new screen to the saver and its round-trip test. `RestoreBook` reloads the fiction by ID
+before registering pending file and photo pickers. Each screen keeps its own `mutableStateOf` for
+data, loading and errors and a local `refresh()`.
 `RefreshablePane` renders the pull-to-refresh, inline error and progress bar around the result.
 
 **Theme.** `ui/TtsRoadTheme` ports the web console's AARIS design language: dark, zero corner

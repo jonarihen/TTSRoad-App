@@ -8,10 +8,29 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaConstants
 import dk.perspektiva.ttsroad.core.ServerUrls
+import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.QueueItem
 import dk.perspektiva.ttsroad.download.StreamingCacheKeys
+
+/** A transition can reach Home before the phone has ever opened the chapter list. */
+internal fun MediaItem.playingChapter(fictionId: Int, chapterId: Int, durationMs: Long?): ChapterSummary? {
+    val uri = requestMetadata.mediaUri ?: return null
+    val metadata = mediaMetadata
+    return ChapterSummary(
+        id = chapterId,
+        fictionId = fictionId,
+        title = metadata.title?.toString() ?: "Chapter",
+        fictionTitle = metadata.albumTitle?.toString(),
+        fictionAuthor = metadata.artist?.toString(),
+        coverImageUrl = metadata.artworkUri?.toString(),
+        displayNumber = metadata.extras?.takeIf { it.containsKey("display_number") }?.getDouble("display_number"),
+        playable = true,
+        audioDuration = durationMs?.takeIf { it > 0 }?.div(1000.0),
+        audio = AudioInfo(url = uri.toString(), sha256 = StreamingCacheKeys.version(uri)?.substringAfter('=')),
+    )
+}
 
 object TtsRoadMediaIds {
     const val Root = "root"
@@ -241,6 +260,7 @@ object TtsRoadMediaItems {
      * downstream from one played from a fiction: progress sync and queue expansion read the same
      * extras either way.
      */
+    @OptIn(UnstableApi::class)
     fun queueItem(item: QueueItem, serverUrl: String? = null): MediaItem? {
         val audio = item.audio ?: return null
         val audioUrl = ServerUrls.rewriteAudioUrlOrNull(audio.url, serverUrl) ?: return null
@@ -250,7 +270,10 @@ object TtsRoadMediaItems {
             putInt("fiction_id", item.fictionId)
             putInt("chapter_id", item.chapterId)
             item.chapterNumber?.let { putDouble("display_number", it) }
-            item.positionSeconds.takeIf { it > 0.0 }?.let { putDouble("position_seconds", it) }
+            item.startPositionSeconds.takeIf { it > 0.0 }?.let { putDouble("position_seconds", it) }
+            if (item.isPlayed) {
+                putInt(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS, MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED)
+            }
         }
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(item.resolvedTitle)
@@ -309,9 +332,8 @@ object TtsRoadMediaItems {
     /**
      * "Resume: Chapter 212", the first row of a fiction's chapter list (#328).
      *
-     * Built from the chapter's own item so it carries the same artwork, URI and extras — a
-     * controller that sends the item back whole gets the chapter's queue directly — under the
-     * fiction's resume id, which is what a controller that sends only the id resolves.
+     * The chapter supplies its artwork, URI and extras for display. The resume id asks the
+     * service to recheck the book's latest position, even when the controller returns all extras.
      */
     fun resumeRow(fictionId: Int, chapterItem: MediaItem): MediaItem {
         val metadata = chapterItem.mediaMetadata.buildUpon()

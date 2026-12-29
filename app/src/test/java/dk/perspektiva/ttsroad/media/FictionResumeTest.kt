@@ -4,6 +4,7 @@ import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.PlaybackInfo
+import dk.perspektiva.ttsroad.data.UnsentPosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -36,6 +37,50 @@ class FictionResumeTest {
 
     /** A server stamp [hours] after a fixed start, so tests can say which was heard later. */
     private fun heard(hours: Long): String = Instant.parse("2026-11-01T00:00:00Z").plusSeconds(hours * 3600).toString()
+
+    @Test
+    fun `a newer local transition moves the folder and resume row past a stored Continue chapter`() {
+        val fiction = FictionSummary(3, "Ashes")
+        val memo = chapter(42, position = 50.0, heardAt = heard(1))
+        val raw = listOf(memo, chapter(43), chapter(44))
+        val pending = UnsentPosition(43, 75.0, false, heard(2), fictionId = 3)
+        for (offline in listOf(true, false)) {
+            val book = PlaybackBook(fiction, raw, listOf(pending), memo, offline)
+            val chosen = requireNotNull(book.resume)
+            assertEquals(43, chosen.resolvedChapterId)
+            assertEquals(75.0, chosen.startPositionSeconds, 0.0)
+            val item = requireNotNull(TtsRoadMediaItems.chapter(chosen, fiction, "https://server.example.com"))
+            val resume = TtsRoadMediaItems.resumeRow(3, item)
+            assertEquals(3, TtsRoadMediaIds.playableFictionId(resume.mediaId))
+            assertEquals(43, resume.mediaMetadata.extras!!.getInt("chapter_id"))
+            assertEquals(75.0, resume.mediaMetadata.extras!!.getDouble("position_seconds"), 0.0)
+            assertNull(TtsRoadMediaIds.playableFictionId(item.mediaId))
+            assertEquals(50.0, book.chapters.first().startPositionSeconds, 0.0)
+        }
+    }
+
+    @Test
+    fun `a newer Continue position updates the selected car row without replacing its audio`() {
+        val raw = chapter(42, position = 80.0, heardAt = heard(1))
+        val memo = chapter(42, position = 10.0, heardAt = heard(2)).copy(audio = null)
+        val book = PlaybackBook(FictionSummary(3, "Ashes"), listOf(raw), emptyList(), memo, offline = true)
+        val selected = requireNotNull(book.resume)
+        assertEquals(10.0, selected.startPositionSeconds, 0.0)
+        assertEquals(raw.audio, selected.audio)
+        val pending = UnsentPosition(42, 0.0, false, heard(3), fictionId = 3)
+        val newer = PlaybackBook(book.fiction, listOf(raw), listOf(pending), memo, offline = true)
+        assertEquals(0.0, requireNotNull(newer.resume).startPositionSeconds, 0.0)
+    }
+
+    @Test
+    fun `a newer server Continue still wins over an older queued position`() {
+        val memo = chapter(42, position = 10.0, heardAt = heard(3))
+        val book = PlaybackBook(
+            FictionSummary(3, "Ashes"), listOf(memo, chapter(43)),
+            listOf(UnsentPosition(43, 75.0, false, heard(2), fictionId = 3)), memo, offline = false,
+        )
+        assertEquals(42, book.resume?.resolvedChapterId)
+    }
 
     @Test
     fun `the continue-listening chapter wins when the fiction has it`() {

@@ -834,6 +834,32 @@ amount when an alert fired), and nullable `message`. Prefer a nonblank message o
 Backlog alerts arrive directly in `ready` state; announce newly seen ready IDs only after the first
 successful poll. Keep using the server's `playable` and `dismissible` flags for actions.
 
+With server 1.15.1 and later, `GET /api/mobile/notifications` returns a nullable
+`next_before_id`. Send its value as `before_id` for the next page of up to 200 rows.
+The server sorts by descending creation time and notice ID. Each page carries the full
+`unread` and `ready` counts. A missing or null cursor ends the list. Only the open screen
+loads extra pages. The background poll still asks for the first page.
+
+Group by `fiction.id` and use the included title and `cover_image_url`. For Play new,
+intersect the notice chapter IDs marked `playable` with the book's playable chapter
+response and take the first match in that response's reading order. Individual chapter
+actions remain scoped to the selected notice.
+
+### Listening-state backup
+
+With `listening_state_backup`, use the signed-in account's bearer token for
+`GET /api/mobile/listening-state` and `POST /api/mobile/listening-state`. Save the GET
+response's `document` as a standalone JSON file. The document has
+`"format":"ttsroad-listening-state"`, integer `"format_version":1` and a `fictions`
+array. Preserve the numeric types, explicit nulls, the optional `hunt` object and
+unknown keys. The version is independent of the mobile API version.
+
+Import accepts both a standalone file and the mobile envelope. The app posts
+`{"document": …}` and displays counts from the returned `report`. The server merges
+positions by recency and deduplicates bookmarks. The server's request limit is 256 MiB.
+Older Android files with `format_version: 1.0` need a compatibility pass for exact
+integer fields and required nulls in the v1 Hunt format.
+
 ### Fiction Hunt report
 
 Gate on `fiction_hunt`, treating a missing key as false. The app uses one Hunt route, and only reads
@@ -913,6 +939,16 @@ do-not-recommend. The stopped note is kept.
 If the stopped book is the one playing, it is paused where it is, so that it does not go on into
 its next chapter. If it was deleted, the player is cleared. A different book that is playing
 carries on, as on the web.
+
+### Stopped-book lists (server 1.15.1+)
+
+Only show the two lists when discovery advertises `library_endings`.
+`GET /api/mobile/library/endings` uses bearer authentication. It returns `api_version`,
+`totals` keyed by `dnf` and `never_again`, and the two arrays of the same names.
+Each includes the latest 100 matches in descending order. An entry contains `memory_id`,
+nullable `fiction_id`, `title`, nullable `author`, `cover_image_url` and `note`,
+`updated_at`, `on_server` and nullable `enabled`. Only live entries with a fiction ID
+can be opened or picked back up. The full Hunt report is never needed for either list.
 
 ### A book met before (server 1.8.0+)
 
@@ -1005,7 +1041,7 @@ The same MP3 URL can serve a new recording. When present, `audio.sha256` or the 
 `audio_sha256` identifies the audio bytes. Include that version in the streaming cache key.
 Keep the URL-based key for downloads and for streams with no known hash. The Android client
 carries the version in the playback URI fragment so it survives a controller round trip without
-changing the HTTP request. A queue response can omit the hash even when chapter details have it.
+changing the HTTP request. Server 1.15.1 also supplies the recording hash on Up Next and queue advance. Older servers can omit the hash on queue entries.
 
 The backend accepts bearer auth on `/audio/{fiction_slug}/{filename}`. Configure the Media3 data source to send:
 
