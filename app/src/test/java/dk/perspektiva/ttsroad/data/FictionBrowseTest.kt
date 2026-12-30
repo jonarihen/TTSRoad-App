@@ -68,13 +68,15 @@ class FictionBrowseTest {
     }
 
     @Test
-    fun `the tag list is de-duplicated, lower-cased and alphabetical`() {
+    fun `the tag list keeps its first spelling and sorts unique lowercase filter keys`() {
         val rows = listOf(
-            fiction(id = 1, tags = listOf("LitRPG", "Adventure")),
+            fiction(id = 1, tags = listOf(" LitRPG ", "Adventure")),
             fiction(id = 2, tags = listOf("litrpg", "", "  ")),
         )
 
-        assertEquals(listOf("adventure", "litrpg"), rows.availableTags())
+        val tags = rows.availableTags()
+        assertEquals(listOf("adventure", "litrpg"), tags.keys.toList())
+        assertEquals(listOf("Adventure", "LitRPG"), tags.values.toList())
     }
 
     @Test

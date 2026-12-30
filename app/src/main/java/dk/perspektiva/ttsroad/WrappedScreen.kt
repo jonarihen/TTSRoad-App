@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -55,7 +56,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -63,7 +63,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -87,10 +86,9 @@ import dk.perspektiva.ttsroad.data.wrappedSmallPrint
 import dk.perspektiva.ttsroad.data.wrappedYearChoices
 import dk.perspektiva.ttsroad.ui.AarisCard
 import dk.perspektiva.ttsroad.ui.AarisColor
+import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
-import dk.perspektiva.ttsroad.ui.ThinProgress
-import dk.perspektiva.ttsroad.ui.labelCase
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -215,8 +213,8 @@ internal fun WrappedContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     MetaText(text = error, color = AarisColor.Danger)
-                    OutlinedButton(onClick = onRetry, shape = RectangleShape) {
-                        Text(labelCase("Retry"))
+                    OutlinedButton(onClick = onRetry) {
+                        Text("Retry")
                     }
                 }
             }
@@ -229,7 +227,7 @@ internal fun WrappedContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     MetaText(text = "Gathering your year…")
-                    ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                 }
             }
 
@@ -240,7 +238,7 @@ internal fun WrappedContent(
                     onPick = onPickYear,
                 )
                 // Switching years keeps the last one readable: a hairline, not a spinner.
-                if (isLoading) ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+                if (isLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                 // A switch that failed leaves the year already on screen and offers to try again.
                 // Pressing the failed year's chip asks again too, but nothing says so, and with two
                 // years the only other chip is the one already showing.
@@ -251,8 +249,8 @@ internal fun WrappedContent(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         MetaText(text = failed, color = AarisColor.Danger, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = onRetry, shape = RectangleShape) {
-                            Text(labelCase("Retry"))
+                        OutlinedButton(onClick = onRetry) {
+                            Text("Retry")
                         }
                     }
                 }
@@ -274,7 +272,7 @@ internal fun WrappedContent(
 private fun WrappedYearPicker(choices: List<Int>, selected: Int, onPick: (Int) -> Unit) {
     if (choices.size < 2) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        MetaText(text = "// Choose a year", color = AarisColor.Accent)
+        MetaHeading(text = "Choose a year", color = AarisColor.Accent)
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
@@ -413,12 +411,11 @@ private fun WrappedStory(cards: List<WrappedCard>, year: Int, onOpenFiction: ((I
     }
     OutlinedButton(
         onClick = { showAll = !showAll },
-        shape = RectangleShape,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = MinTouchTargetSize),
     ) {
-        Text(labelCase(if (showAll) "One card at a time" else "Show all cards"))
+        Text(if (showAll) "One card at a time" else "Show all cards")
     }
 }
 
@@ -499,8 +496,7 @@ private fun WrappedCardView(
             .testTag("wrapped-card-${card.kind.name}"),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // The kicker is the card's heading (the `//` marks it so), as each card is an h2 on the web.
-        MetaText(text = "// ${card.kicker}", color = CardInk)
+        MetaHeading(text = card.kicker, color = CardInk)
         for (block in card.blocks) {
             WrappedBlockView(block = block, onOpenFiction = onOpenFiction, onRestart = onRestart)
         }
@@ -713,10 +709,9 @@ private fun WrappedBlockView(block: WrappedBlock, onOpenFiction: ((Int) -> Unit)
 
         WrappedBlock.Restart -> OutlinedButton(
             onClick = onRestart,
-            shape = RectangleShape,
             modifier = Modifier.heightIn(min = MinTouchTargetSize),
         ) {
-            Text(labelCase("Watch again"))
+            Text("Watch again")
         }
     }
 }
@@ -868,7 +863,7 @@ private fun WrappedSmallPrint(recap: WrappedRecap) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            MetaText(text = "// How your year is counted", color = AarisColor.Accent)
+            MetaHeading(text = "How your year is counted", color = AarisColor.Accent)
             for (note in wrappedSmallPrint(recap)) {
                 MetaText(text = note, color = AarisColor.Dim)
             }

@@ -1,19 +1,25 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
+import dk.perspektiva.ttsroad.player.BookmarkMarker
 import dk.perspektiva.ttsroad.player.PlayerUiState
 import dk.perspektiva.ttsroad.player.QueueItem
+import dk.perspektiva.ttsroad.player.SleepTimerMode
 import dk.perspektiva.ttsroad.player.SleepTimerState
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Assert.assertEquals
@@ -43,7 +49,6 @@ class PlayerLayoutTest {
     /** Every action the player offers, by the content description or label a user would hit. */
     private val transportControls = listOf(
         "Previous chapter",
-        // Lower-case s: content descriptions are not the AARIS uppercase label style.
         "Back 30s",
         "Pause",
         "Forward 30s",
@@ -69,9 +74,51 @@ class PlayerLayoutTest {
             compose.onNodeWithContentDescription(description).performScrollTo().assertIsDisplayed()
         }
         // What is left with a written label is the three settings, and they say their own state.
-        for (label in listOf("SPEED 1×", "SLEEP", "SKIP SILENCE")) {
+        for (label in listOf("Speed 1×", "Sleep", "Skip silence")) {
             compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
         }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h520dp")
+    fun `wrapped settings remain reachable with a long title, a bookmark and a running timer`() {
+        checkWrappedSettings()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h528dp")
+    fun `a regular phone with three-button navigation can scroll to the final player row`() {
+        checkWrappedSettings()
+    }
+
+    private fun checkWrappedSettings() {
+        val actions = mutableListOf<String>()
+        renderPlayer(
+            fictionTitle = "The Sea at Midnight and the Long Way Back Across the Mountains",
+            skipSilence = true,
+            sleepTimerState = SleepTimerState(mode = SleepTimerMode.Duration, remainingMs = 3_600_000L),
+            bookmarkMarkers = listOf(BookmarkMarker(1, "Opening", 60_000L, 1f / 30f)),
+            actionFeedback = PlayerActionFeedback("Bookmarked at 1:00"),
+            onOpenSleepTimer = { actions += "sleep" },
+            onToggleSkipSilence = { actions += "silence" },
+        )
+
+        compose.onNodeWithContentDescription("1 bookmark in this chapter").performScrollTo().assertIsDisplayed()
+        for (description in listOf("Sleep timer, 1 hour left", "Skip silence")) {
+            compose.onNodeWithContentDescription(description).performScrollTo()
+                .assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        }
+        assertEquals(listOf("sleep", "silence"), actions)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h560dp")
+    fun `a regular phone with room for artwork keeps the wide cover`() {
+        renderPlayer()
+
+        compose.onNode(hasScrollAction()).assertDoesNotExist()
+        compose.onNodeWithTag(PlayerArtworkTag).assertWidthIsEqualTo(312.dp).assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithContentDescription("Skip silence").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     }
 
     @Test
@@ -84,7 +131,7 @@ class PlayerLayoutTest {
             compose.onNodeWithContentDescription(it).fetchSemanticsNode().boundsInRoot
         }
         bounds.forEach {
-            assertTrue("transport target $it must be at least 46dp", it.width >= 46f && it.height >= 46f)
+            assertTrue("transport target $it must be at least 48dp", it.width >= 48f && it.height >= 48f)
             assertTrue("transport target $it must remain inside $root", root.contains(it.topLeft) && root.contains(it.bottomRight))
         }
         bounds.indices.forEach { first ->
@@ -158,14 +205,16 @@ class PlayerLayoutTest {
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
     fun `the foot of the player holds three settings and nothing else`() {
-        // The clutter this pass removed, asserted as an absence so it cannot creep back one label
-        // at a time. These six were text buttons in the same FlowRow as SPEED and SLEEP.
         renderPlayer()
 
-        for (gone in listOf("READ", "BOOKMARK", "SAID WRONG", "JUMP BACK", "UP NEXT")) {
+        val pause = compose.onNodeWithContentDescription("Pause").fetchSemanticsNode().boundsInRoot
+        for (label in listOf("Speed 1×", "Sleep", "Skip silence")) {
+            val setting = compose.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("$label overlaps the transport", setting.top >= pause.bottom)
+        }
+        for (gone in listOf("Read", "Bookmark", "Said wrong", "Jump back", "Up next", "Chapters 2/12")) {
             compose.onNodeWithText(gone).assertDoesNotExist()
         }
-        compose.onNodeWithText("CHAPTERS 2/12").assertDoesNotExist()
     }
 
     @Test
@@ -175,7 +224,32 @@ class PlayerLayoutTest {
         // its own state — a toggle you cannot read is one people press twice to find out.
         renderPlayer(skipSilence = true)
 
-        compose.onNodeWithText("SKIP SILENCE ON").assertIsDisplayed()
+        compose.onNodeWithText("Skip silence on").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `one timeline announces buffer progress and seeks once on release`() {
+        val seeks = mutableListOf<Long>()
+        renderPlayer(onSeek = { seeks += it }, speed = 1.5f)
+        compose.onNodeWithText("Now playing", ignoreCase = true, substring = true).assertDoesNotExist()
+        compose.onNodeWithText("19:19 left").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Position")
+            .assert(hasStateDescription("1 minute 1 second of 30 minutes, 40 percent buffered"))
+            .performTouchInput { swipe(centerLeft, center, durationMillis = 250) }
+        compose.waitForIdle()
+        assertEquals(1, seeks.size)
+        assertTrue("seek should land near the midpoint", seeks.single() in 780_000L..1_020_000L)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `pending playback offers pause before the first sound`() {
+        var toggles = 0
+        renderPlayer(waitingForAudio = true, onTogglePlayPause = { toggles++ })
+        compose.onNodeWithText("Buffering").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Pause").assert(hasStateDescription("Buffering")).performClick()
+        assertEquals(1, toggles)
     }
 
     @Test
@@ -290,14 +364,25 @@ class PlayerLayoutTest {
         onTogglePlayPause: () -> Unit = {},
         skipSilence: Boolean = false,
         onOpenCover: (() -> Unit)? = null,
+        waitingForAudio: Boolean = false,
+        onSeek: (Long) -> Unit = {},
+        speed: Float = 1f,
+        fictionTitle: String = "Some Very Long Serial Indeed",
+        sleepTimerState: SleepTimerState = SleepTimerState(),
+        bookmarkMarkers: List<BookmarkMarker> = emptyList(),
+        actionFeedback: PlayerActionFeedback? = null,
+        onOpenSleepTimer: () -> Unit = {},
+        onToggleSkipSilence: () -> Unit = {},
     ) {
         compose.setContent {
             TtsRoadTheme {
                 PlayerScreenBody(
                     playerState = PlayerUiState(
                         title = "Chapter 47: The Lighthouse Keeper Does Not Sleep",
-                        fictionTitle = "Some Very Long Serial Indeed",
-                        isPlaying = true,
+                        fictionTitle = fictionTitle,
+                        isPlaying = !waitingForAudio,
+                        waitingForAudio = waitingForAudio,
+                        speed = speed,
                         hasMedia = true,
                         positionMs = 61_000L,
                         durationMs = 1_800_000L,
@@ -307,8 +392,9 @@ class PlayerLayoutTest {
                         hasNext = true,
                     ),
                     skipIntervalMs = 30_000L,
-                    sleepTimerState = SleepTimerState(),
-                    actionFeedback = null,
+                    sleepTimerState = sleepTimerState,
+                    actionFeedback = actionFeedback,
+                    bookmarkMarkers = bookmarkMarkers,
                     canRead = true,
                     canBookmark = true,
                     canReportPronunciation = true,
@@ -316,14 +402,15 @@ class PlayerLayoutTest {
                     canOpenQueue = true,
                     skipSilence = skipSilence,
                     onRetry = {},
-                    onSeek = {},
+                    onSeek = onSeek,
                     onPreviousChapter = {},
                     onSkipBack = {},
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipForward = {},
                     onNextChapter = {},
                     onOpenSpeed = {},
-                    onOpenSleepTimer = {},
+                    onOpenSleepTimer = onOpenSleepTimer,
+                    onToggleSkipSilence = onToggleSkipSilence,
                     onRead = {},
                     onBookmark = {},
                     onReportPronunciation = {},

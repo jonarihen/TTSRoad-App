@@ -2,11 +2,14 @@ package dk.perspektiva.ttsroad
 
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
@@ -33,7 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-private const val Unreachable = "CAN'T REACH THIS ADDRESS YET"
+private const val Unreachable = "Can't reach this address yet"
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp")
@@ -61,6 +64,29 @@ class LoginServerProbeTest {
     }
 
     @Test
+    fun `the sign in label stays legible while the form is incomplete`() {
+        val repository = TtsRoadRepository(FakeSessionStore(SessionState()))
+        compose.setContent { TtsRoadTheme { LoginScreen(repository, SessionState()) } }
+
+        val label = compose.onNodeWithText("Sign in", useUnmergedTree = true)
+        assertEquals(AarisColor.Dim, label.textLayout().layoutInput.style.color)
+    }
+
+    @Test
+    fun `the optional phone name announces whether its field is available`() {
+        val repository = TtsRoadRepository(FakeSessionStore(SessionState()))
+        compose.setContent { TtsRoadTheme { LoginScreen(repository, SessionState()) } }
+
+        val toggle = compose.onNodeWithText("Phone name")
+        toggle.assert(hasStateDescription("Collapsed")).performClick()
+        toggle.assert(hasStateDescription("Expanded"))
+        compose.onNodeWithText("Phone name (optional)").assertExists()
+        toggle.performClick()
+        toggle.assert(hasStateDescription("Collapsed"))
+        compose.onNodeWithText("Phone name (optional)").assertDoesNotExist()
+    }
+
+    @Test
     fun `failed probe is quiet, debounced and does not block sign in`() {
         val address = server.url("/").toString()
         compose.setContent {
@@ -69,7 +95,7 @@ class LoginServerProbeTest {
             }
         }
         compose.mainClock.autoAdvance = false
-        compose.onNodeWithText("SERVER ADDRESS").performTextReplacement(address)
+        compose.onNodeWithText("Server address").performTextReplacement(address)
         compose.mainClock.advanceTimeBy(799)
         compose.waitForIdle()
         compose.onNodeWithText(Unreachable, useUnmergedTree = true).assertDoesNotExist()
@@ -83,12 +109,12 @@ class LoginServerProbeTest {
         assertEquals(AarisColor.Muted, message.textLayout().layoutInput.style.color)
         assertEquals("/api/mobile/capabilities", requests.single().path)
 
-        compose.onNodeWithText("USERNAME").performTextInput("reader")
-        compose.onNodeWithText("PASSWORD").performTextInput("secret")
-        compose.onNode(hasText("SIGN IN") and hasClickAction()).assertIsEnabled()
+        compose.onNodeWithText("Username").performTextInput("reader")
+        compose.onNodeWithText("Password").performTextInput("secret")
+        compose.onNode(hasText("Sign in") and hasClickAction()).assertIsEnabled()
 
         compose.mainClock.autoAdvance = false
-        compose.onNodeWithText("SERVER ADDRESS").performTextInput("x")
+        compose.onNodeWithText("Server address").performTextInput("x")
         compose.mainClock.advanceTimeBy(100)
         compose.waitForIdle()
         compose.onNodeWithText(Unreachable, useUnmergedTree = true).assertDoesNotExist()
@@ -110,7 +136,7 @@ class LoginServerProbeTest {
         )
         compose.setContent { TtsRoadTheme { LoginScreen(repository, SessionState()) } }
         compose.mainClock.autoAdvance = false
-        val field = compose.onNodeWithText("SERVER ADDRESS")
+        val field = compose.onNodeWithText("Server address")
         for (typed in listOf("http://n", "http://na", "http://nas")) {
             field.performTextReplacement(typed)
             compose.mainClock.advanceTimeBy(200)

@@ -120,7 +120,7 @@ class NewChaptersState internal constructor() {
 }
 
 /**
- * "New chapters (2 ready · 3 waiting)". Split so the row does not present converting chapters as
+ * "2 ready · 3 waiting". Split so the row does not present converting chapters as
  * things to listen to (#346); "waiting" rather than "converting" because a failed conversion is
  * counted here too.
  *
@@ -128,14 +128,14 @@ class NewChaptersState internal constructor() {
  * rows are one capped page (200). Counting rows here would quietly under-report exactly when the
  * backlog is largest.
  */
-internal fun newChaptersRowTitle(unread: Int, ready: Int): String {
+internal fun chapterCountSummary(unread: Int, ready: Int): String {
     val readyCount = ready.coerceIn(0, unread.coerceAtLeast(0))
     val waiting = unread - readyCount
     val parts = listOfNotNull(
         "$readyCount ready".takeIf { readyCount > 0 },
         "$waiting waiting".takeIf { waiting > 0 },
     )
-    return if (parts.isEmpty()) "New chapters" else "New chapters (${parts.joinToString(" · ")})"
+    return parts.joinToString(" · ")
 }
 
 /**

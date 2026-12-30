@@ -88,11 +88,11 @@ class NewChaptersRetryTest {
     fun `convert again posts the chapter retry and reloads the list`() {
         val state = show()
 
-        compose.onNodeWithText("CONVERT AGAIN").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Convert again").assertIsDisplayed().performClick()
         compose.waitUntil(5_000) { state.refreshRequest == 1 }
 
         assertTrue(requests.contains("POST /api/mobile/chapters/101/retry"))
-        compose.onNodeWithText("RETRY").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
     }
 
     @Test
@@ -100,7 +100,7 @@ class NewChaptersRetryTest {
         retryResponse = { MockResponse().setResponseCode(409) }
         val state = show()
 
-        compose.onNodeWithText("CONVERT AGAIN").performClick()
+        compose.onNodeWithText("Convert again").performClick()
         // Wait for the answer, not the request: MockWebServer records the request before OkHttp has
         // handed the 409 back, and waitForIdle does not wait for that I/O.
         val refusal = "That chapter is already converting, or is excluded"
@@ -117,7 +117,7 @@ class NewChaptersRetryTest {
         show()
 
         compose.onNodeWithText("The Arrival").assertIsDisplayed()
-        compose.onNodeWithText("CONVERT AGAIN").assertDoesNotExist()
+        compose.onNodeWithText("Convert again").assertDoesNotExist()
     }
 
     private fun show(): NewChaptersState {

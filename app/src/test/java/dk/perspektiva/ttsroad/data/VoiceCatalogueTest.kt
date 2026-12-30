@@ -190,23 +190,32 @@ class VoiceCatalogueTest {
 
     @Test
     fun `the add form's button names the voice the book will actually get`() {
-        assertEquals("LOADING VOICES", addFictionVoiceLabel(isLoaded = false, chosen = null, defaultVoice = null))
+        assertEquals("Loading voices…", addFictionVoiceLabel(isLoaded = false, chosen = null, defaultVoice = null))
         assertEquals(
-            "VOICE · BRIAN",
+            "Voice · Brian",
             addFictionVoiceLabel(isLoaded = true, chosen = "en-US-BrianNeural", defaultVoice = "en-GB-SoniaNeural"),
         )
         // Nothing chosen: the server's default, by name, and marked as the default (#564).
         assertEquals(
-            "VOICE · SONIA (DEFAULT)",
+            "Voice · Sonia (default)",
             addFictionVoiceLabel(isLoaded = true, chosen = null, defaultVoice = "en-GB-SoniaNeural"),
         )
         assertEquals(
-            "VOICE · SONIA (DEFAULT)",
+            "Voice · Sonia (default)",
             addFictionVoiceLabel(isLoaded = true, chosen = "  ", defaultVoice = "en-GB-SoniaNeural"),
+        )
+        // A name can include internal capitals. Preserve how the catalogue spells it.
+        assertEquals(
+            "Voice · XiaoXiao",
+            addFictionVoiceLabel(isLoaded = true, chosen = "zh-CN-XiaoXiaoNeural", defaultVoice = null),
+        )
+        assertEquals(
+            "Voice · Server default",
+            addFictionVoiceLabel(isLoaded = true, chosen = null, defaultVoice = "  "),
         )
         // A server that does not say which voice is the default is not guessed at.
         assertEquals(
-            "VOICE · SERVER DEFAULT",
+            "Voice · Server default",
             addFictionVoiceLabel(isLoaded = true, chosen = null, defaultVoice = null),
         )
     }

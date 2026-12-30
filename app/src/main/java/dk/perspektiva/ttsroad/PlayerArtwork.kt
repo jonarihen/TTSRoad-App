@@ -1,13 +1,10 @@
 package dk.perspektiva.ttsroad
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -16,17 +13,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
@@ -115,6 +110,7 @@ internal fun PlayerArtwork(
         modifier = Modifier
             .size(frame)
             .testTag(PlayerArtworkTag)
+            .shadow(8.dp, RoundedCornerShape(20.dp), clip = true)
             .then(
                 if (open != null) {
                     Modifier
@@ -124,32 +120,13 @@ internal fun PlayerArtwork(
                     Modifier
                 },
             )
-            .background(AarisColor.BgInput)
-            .border(1.dp, AarisColor.Line),
+            .background(AarisColor.BgRaise),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = fallback.trim().take(1).uppercase().ifBlank { "T" },
-            style = MaterialTheme.typography.displaySmall,
-            color = AarisColor.Accent,
-            // Decoration behind the artwork (#355): the title below it is the real label, and a
-            // stray capital read before every title is noise.
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        if (model != null) {
-            AsyncImage(
-                model = model,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = BiasAlignment(0f, PlayerArtworkCropBias),
-                modifier = Modifier.fillMaxSize(),
-                onSuccess = { loaded ->
-                    val size = loaded.painter.intrinsicSize
-                    if (size.isSpecified && size.width > 0f && size.height > 0f) {
-                        aspect = size.width / size.height
-                    }
-                },
-            )
+        BookArtwork(model, fallback, BiasAlignment(0f, PlayerArtworkCropBias)) { size ->
+            if (size.isSpecified && size.width > 0f && size.height > 0f) {
+                aspect = size.width / size.height
+            }
         }
     }
 }

@@ -1,30 +1,40 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,14 +48,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,12 +85,24 @@ import dk.perspektiva.ttsroad.ui.AarisTag
 import dk.perspektiva.ttsroad.ui.ErrorDetails
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
-import dk.perspektiva.ttsroad.ui.ThinProgress
-import dk.perspektiva.ttsroad.ui.labelCase
 import dk.perspektiva.ttsroad.ui.lastErrorDetailsFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
+
+/** The whole list waits for one request. Only its originating control shows progress. */
+private sealed interface NoticeAction {
+    data class PlayNew(val book: String) : NoticeAction
+    data class OpenBook(val book: String) : NoticeAction
+    data class Play(val id: Int) : NoticeAction
+    data class Open(val id: Int) : NoticeAction
+    data class Retry(val id: Int) : NoticeAction
+    data class Dismiss(val id: Int) : NoticeAction
+    data object Clear : NoticeAction
+}
+
+private fun List<ChapterNotificationEntry>.readyIds() =
+    filter { it.presentation == ChapterNotificationState.Ready }.map { it.id }.toSet()
 
 /**
  * New chapters on the serials you follow, from pulled to playable (#175).
@@ -97,8 +127,10 @@ internal fun NewChaptersScreen(
     val scope = rememberCoroutineScope()
     val library by repository.currentCapabilities.collectAsStateWithLifecycle()
     var actionError by remember { mutableStateOf<String?>(null) }
-    var busyId by remember { mutableStateOf<Int?>(null) }
-    var clearing by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<NoticeAction?>(null) }
+    val idle = pending == null
+    val narrow = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() < 360.dp }
+    val largeText = LocalDensity.current.fontScale >= 1.4f
     var query by rememberSaveable { mutableStateOf("") }
     var readyOnly by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -119,18 +151,38 @@ internal fun NewChaptersScreen(
     val visible = groups.filter {
         (!readyOnly || it.playable.isNotEmpty()) && it.title.contains(query.trim(), ignoreCase = true)
     }
-    val clearable = selectedKey == null && state.hasClearable && !clearing
+    fun canClearReady() = selectedKey == null && state.hasClearable && !readyOnly && query.isBlank()
+    // A poll can replace one ready update with another without changing the total.
+    val readyCount = state.ready
+    val readyIds = remember(rows) { rows.readyIds() }
+    var confirmingClear by remember(readyCount, readyIds, canClearReady()) { mutableStateOf(false) }
     LaunchedEffect(actionError) {
         if (actionError != null) listState.scrollToItem(0)
     }
 
     fun refresh() {
+        if (pending != null || state.isLoading) return
+        actionError = null
         state.refreshRequest += 1
     }
 
-    fun open(entry: ChapterNotificationEntry) {
+    // Reserve the action before launch. A second tap can reach the old callbacks before
+    // recomposition disables them, so check the live state here as well as in the controls.
+    fun runAction(source: NoticeAction, action: suspend () -> Unit) {
+        if (pending != null) return
+        pending = source
+        actionError = null
         scope.launch {
-            actionError = null
+            try {
+                action()
+            } finally {
+                pending = null
+            }
+        }
+    }
+
+    fun open(entry: ChapterNotificationEntry, source: NoticeAction) {
+        runAction(source) {
             runCatching { onOpenFiction(entry) }
                 .onFailure {
                     if (it is CancellationException) throw it
@@ -141,26 +193,25 @@ internal fun NewChaptersScreen(
 
     // Awaited here rather than fired into another scope, so a failure lands on this screen as an
     // inline error instead of vanishing (#348).
-    fun play(entries: List<ChapterNotificationEntry>) {
-        if (busyId != null || entries.isEmpty()) return
-        val entry = entries.first()
-        scope.launch {
-            busyId = entry.id
-            actionError = null
+    fun play(entries: List<ChapterNotificationEntry>, source: NoticeAction) {
+        if (entries.isEmpty()) return
+        runAction(source) {
             runCatching { onPlay(entries) }
                 .onFailure {
                     if (it is CancellationException) throw it
                     actionError = it.message ?: "Could not play that chapter"
                 }
-            busyId = null
         }
     }
 
-    fun clearReady() {
-        if (!clearable) return
-        scope.launch {
-            clearing = true
-            actionError = null
+    fun clearReady(confirmed: Boolean = false) {
+        if (pending != null || !canClearReady()) return
+        if (state.ready != readyCount || state.rows.readyIds() != readyIds) return
+        if (readyCount > 1 && !confirmed) {
+            confirmingClear = true
+            return
+        }
+        runAction(NoticeAction.Clear) {
             try {
                 if (!repository.dismissReadChapterNotifications()) {
                     actionError = "Could not clear the ready chapters"
@@ -170,11 +221,26 @@ internal fun NewChaptersScreen(
             } catch (failure: Exception) {
                 actionError = failure.message ?: "Could not clear the ready chapters"
             } finally {
-                clearing = false
-                // The poller owns the badge and seen set as well as this list.
-                refresh()
+                // A failed connection can still mean the server applied the clear.
+                state.refreshRequest += 1
             }
         }
+    }
+
+    if (confirmingClear) {
+        AlertDialog(
+            onDismissRequest = { confirmingClear = false },
+            containerColor = AarisColor.BgRaise,
+            title = { Text("Clear $readyCount ready updates?") },
+            text = { Text("This clears ready updates across all books. You can’t undo this.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmingClear = false
+                    clearReady(confirmed = true)
+                }) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { confirmingClear = false }) { Text("Cancel") } },
+        )
     }
 
     val filterable = selectedKey == null && detail == null && (groups.size > 1 || readyOnly || query.isNotEmpty())
@@ -188,9 +254,22 @@ internal fun NewChaptersScreen(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(padding),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (state.loadedOnce && rows.isNotEmpty()) {
+        if (detail != null && state.loadedOnce && !state.isUnsupported) {
+            item(key = "book-${detail.key}") {
+                BookUpdateHeader(
+                    group = detail,
+                    pending = pending,
+                    playEnabled = idle && !state.hasOlderPages,
+                    onPlayNew = { play(detail.playable, NoticeAction.PlayNew(detail.key)) },
+                    onOpen = { open(detail.entries.first(), NoticeAction.OpenBook(detail.key)) },
+                )
+            }
+        }
+        // The last dismissal can empty the selected book while other books still have notices.
+        // In that case the account totals do not belong above this book's empty state.
+        if (state.loadedOnce && rows.isNotEmpty() && (selectedKey == null || detail != null)) {
             item(key = "summary") {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -198,14 +277,20 @@ internal fun NewChaptersScreen(
                             state.pageError != null -> "Some updates unavailable"
                             state.hasOlderPages -> "Loading older chapters…"
                             state.unread > rows.size -> "Showing ${rows.size} of ${state.unread} updates"
-                            selectedKey != null -> "In reading order"
+                            detail != null -> if (detail.entries.size > 1) "In reading order" else "1 update"
                             readyOnly || query.isNotBlank() -> "${visible.size} of ${groups.size} books"
                             else -> "${groups.size} ${if (groups.size == 1) "book" else "books"} · " +
                                 "${rows.size} ${if (rows.size == 1) "update" else "updates"}"
                         }
-                        MetaText(summary, modifier = Modifier.weight(1f))
+                        Text(
+                            text = summary,
+                            style = if (detail == null) MaterialTheme.typography.titleMedium
+                            else MaterialTheme.typography.bodyMedium,
+                            color = if (detail == null) AarisColor.Ink else AarisColor.Muted,
+                            modifier = Modifier.weight(1f),
+                        )
                         if (filterable) {
-                            IconButton(onClick = {
+                            IconButton(modifier = Modifier.size(MinTouchTargetSize), onClick = {
                                 if (searching) query = ""
                                 focusSearch = !searching
                                 searchOpen = !searching
@@ -213,10 +298,14 @@ internal fun NewChaptersScreen(
                                 if (searching) Icon(Icons.Default.Close, contentDescription = "Close book search")
                                 else Icon(Icons.Default.Search, contentDescription = "Find a book")
                             }
-                        } else if (clearable) {
-                            TextButton(onClick = ::clearReady) { Text(labelCase("Clear ${state.ready} ready")) }
+                        } else if (canClearReady()) {
+                            ClearReadyButton(readyCount, pending) { clearReady() }
                         }
-                        IconButton(onClick = ::refresh, enabled = !state.isLoading) {
+                        IconButton(
+                            onClick = ::refresh,
+                            enabled = idle && !state.isLoading,
+                            modifier = Modifier.size(MinTouchTargetSize),
+                        ) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = AarisColor.Accent)
                         }
                     }
@@ -232,7 +321,8 @@ internal fun NewChaptersScreen(
                             value = query,
                             onValueChange = { query = it },
                             singleLine = true,
-                            label = { Text(labelCase("Find a book")) },
+                            label = { Text("Find a book") },
+                            shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth().focusRequester(focus),
                         )
                     }
@@ -240,33 +330,15 @@ internal fun NewChaptersScreen(
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = AarisColor.Accent.copy(alpha = 0.14f),
-                                selectedLabelColor = AarisColor.Accent,
-                            )
-                            FilterChip(
-                                selected = !readyOnly,
-                                onClick = { readyOnly = false },
-                                label = { Text(labelCase("All books")) },
-                                colors = colors,
-                                shape = RectangleShape,
-                            )
-                            FilterChip(
-                                selected = readyOnly,
-                                onClick = { readyOnly = true },
-                                label = { Text(labelCase("Playable")) },
-                                colors = colors,
-                                shape = RectangleShape,
-                            )
+                            NoticeFilter(if (largeText) "All" else "All books", !readyOnly, narrow) { readyOnly = false }
+                            NoticeFilter("Playable", readyOnly, narrow) { readyOnly = true }
                             // The server clears the whole account. Never imply it only applies
                             // to one search result or the currently selected book.
-                            if (clearable && !readyOnly && query.isBlank()) {
-                                TextButton(
-                                    onClick = ::clearReady,
-                                    contentPadding = PaddingValues(horizontal = 4.dp),
-                                ) { MetaText("Clear ${state.ready} ready") }
+                            if (canClearReady()) {
+                                ClearReadyButton(readyCount, pending) { clearReady() }
                             }
                         }
                     }
@@ -275,7 +347,13 @@ internal fun NewChaptersScreen(
         }
 
         if (state.isLoading) {
-            item { ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp) }
+            item {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = AarisColor.Accent,
+                    trackColor = AarisColor.Line,
+                )
+            }
         }
 
         if (state.isUnsupported) {
@@ -292,8 +370,8 @@ internal fun NewChaptersScreen(
                     Column {
                         Text(it, color = MaterialTheme.colorScheme.error)
                         ErrorDetails(details = lastErrorDetailsFor(it))
-                        TextButton(onClick = { actionError = null; refresh() }, enabled = !state.isLoading) {
-                            Text(labelCase("Retry"))
+                        TextButton(onClick = ::refresh, enabled = idle && !state.isLoading) {
+                            Text("Retry")
                         }
                     }
                 }
@@ -303,18 +381,15 @@ internal fun NewChaptersScreen(
                 item { MetaText("Loading new chapters…", color = AarisColor.Muted) }
             } else if (!state.loadedOnce && state.error != null) {
                 Unit
-            } else if (selectedKey != null && detail == null) {
+            } else if (selectedKey != null && detail == null && state.hasOlderPages) {
+                item { MetaText("Looking for this book…", color = AarisColor.Muted) }
+            } else if (rows.isEmpty() || (selectedKey != null && detail == null)) {
                 item {
-                    MetaText(
-                        if (state.hasOlderPages) "Looking for this book…" else "No more updates for this book",
-                        color = AarisColor.Muted,
-                    )
-                }
-            } else if (rows.isEmpty()) {
-                item {
-                    MetaText(
-                        chapterNotificationsEmptyNote(followsAnything = state.followsAnything != false),
-                        color = AarisColor.Muted,
+                    EmptyCard(
+                        message = if (selectedKey != null) "No more updates for this book"
+                        else chapterNotificationsEmptyNote(followsAnything = state.followsAnything != false),
+                        actionLabel = "Refresh",
+                        onAction = if (idle && !state.isLoading) ::refresh else null,
                     )
                 }
             } else if (detail == null) {
@@ -327,46 +402,36 @@ internal fun NewChaptersScreen(
                     }
                 }
                 items(visible, key = { "group-${it.key}" }) { book ->
-                    BookNotices(
+                    BookUpdateCard(
                         group = book,
-                        detail = false,
-                        busy = busyId != null || state.hasOlderPages,
-                        onPlayNew = { play(book.playable) },
-                        onOpen = { onSelectBook(book.key) },
+                        pending = pending,
+                        narrow = narrow,
+                        playEnabled = idle && !state.hasOlderPages,
+                        onPlayNew = { play(book.playable, NoticeAction.PlayNew(book.key)) },
+                        onOpen = { if (pending == null) onSelectBook(book.key) },
                     )
                 }
             } else {
-                item(key = "book-${detail.key}") {
-                    BookNotices(
-                        group = detail,
-                        detail = true,
-                        busy = busyId != null || state.hasOlderPages,
-                        onPlayNew = { play(detail.playable) },
-                        onOpen = { open(detail.entries.first()) },
-                    )
-                }
                 items(detail.entries, key = { it.id }) { entry ->
                     NewChapterRow(
                         entry = entry,
-                        busy = busyId == entry.id,
+                        pending = pending,
                         // Awaited here rather than fired into another scope, so a failure lands
                         // on this screen as an inline error instead of vanishing (#348).
-                        onPlay = { play(listOf(entry)) },
-                        onOpen = { open(entry) },
+                        onPlay = { play(listOf(entry), NoticeAction.Play(entry.id)) },
+                        onOpen = { open(entry, NoticeAction.Open(entry.id)) },
                         // The same route as "Convert again" on the fiction screen (#350), offered
                         // only on a row whose chapter actually failed: a stalled row can also be an
                         // excluded chapter, which the server answers with a 409.
                         onRetry = if (library.chapterMaintenance && entry.canRetryConversion) {
                             {
-                                scope.launch {
-                                    busyId = entry.id
-                                    actionError = null
+                                runAction(NoticeAction.Retry(entry.id)) {
                                     runCatching { repository.retryChapter(entry.chapter.id) }
                                         .onSuccess { result ->
                                             if (result == null) {
                                                 actionError = "This server cannot retry conversions"
                                             } else {
-                                                refresh()
+                                                state.refreshRequest += 1
                                             }
                                         }
                                         .onFailure {
@@ -377,25 +442,22 @@ internal fun NewChaptersScreen(
                                                 it.userMessage("Could not retry that chapter")
                                             }
                                         }
-                                    busyId = null
                                 }
                             }
                         } else {
                             null
                         },
                         onDismiss = {
-                            scope.launch {
-                                busyId = entry.id
-                                actionError = null
+                            runAction(NoticeAction.Dismiss(entry.id)) {
                                 runCatching { repository.dismissChapterNotification(entry.id) }
                                     .onSuccess { dismissed ->
-                                        if (dismissed) refresh() else actionError = "Could not dismiss that chapter"
+                                        if (dismissed) state.refreshRequest += 1
+                                        else actionError = "Could not dismiss that chapter"
                                     }
                                     .onFailure {
                                         if (it is CancellationException) throw it
                                         actionError = it.message ?: "Could not dismiss that chapter"
                                     }
-                                busyId = null
                             }
                         },
                     )
@@ -438,113 +500,96 @@ internal fun newChapterGroups(rows: List<ChapterNotificationEntry>): List<NewCha
         }
 
 @Composable
-private fun BookNotices(
+private fun NoticeFilter(label: String, active: Boolean, narrow: Boolean, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        shape = CircleShape,
+        contentPadding = PaddingValues(horizontal = if (narrow) 8.dp else 16.dp),
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = if (active) AarisColor.Accent.copy(alpha = 0.16f) else AarisColor.BgRaise,
+            contentColor = if (active) AarisColor.Accent else AarisColor.Muted,
+        ),
+        modifier = Modifier.heightIn(min = MinTouchTargetSize).semantics { selected = active },
+    ) { Text(label) }
+}
+
+@Composable
+private fun NoticeProgress() {
+    CircularProgressIndicator(
+        modifier = Modifier.size(20.dp).testTag("notice-progress"),
+        color = AarisColor.Accent,
+        strokeWidth = 2.dp,
+    )
+}
+
+@Composable
+private fun ClearReadyButton(count: Int, pending: NoticeAction?, onClear: () -> Unit) {
+    TextButton(
+        onClick = onClear,
+        enabled = pending == null,
+        contentPadding = PaddingValues(horizontal = 8.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = AarisColor.Muted),
+        modifier = Modifier.heightIn(min = MinTouchTargetSize),
+    ) {
+        if (pending == NoticeAction.Clear) {
+            NoticeProgress()
+            Spacer(Modifier.width(6.dp))
+        }
+        Text("Clear $count ready")
+    }
+}
+
+/** The jacket, title and counts open the book's updates. Only the circle starts playback. */
+@Composable
+private fun BookUpdateCard(
     group: NewChapterGroup,
-    detail: Boolean,
-    busy: Boolean,
+    pending: NoticeAction?,
+    narrow: Boolean,
+    playEnabled: Boolean,
     onPlayNew: () -> Unit,
     onOpen: () -> Unit,
 ) {
-    val fiction = group.entries.first().fiction
-    // A single row already shows status, title and actions. Leave room for them on small phones.
-    if (detail && group.entries.size == 1) {
-        AarisCard(modifier = Modifier.fillMaxWidth().testTag("new-chapter-group"), onClick = onOpen) {
-            Row(
-                Modifier.fillMaxWidth().padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CoverThumb(fiction.coverImageUrl, group.title, size = 48)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(group.title, style = MaterialTheme.typography.titleMedium, color = AarisColor.Ink)
-                    MetaText("Open book", color = AarisColor.Accent)
-                }
-            }
-        }
-        return
-    }
-    if (!detail) {
-        AarisCard(
-            modifier = Modifier.fillMaxWidth().testTag("new-chapter-group")
-                .semantics { onClick(label = "View chapters for ${group.title}", action = null) },
-            onClick = onOpen,
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CoverThumb(fiction.coverImageUrl, group.title, size = 56)
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            group.title,
-                            modifier = Modifier.weight(1f, fill = false),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AarisColor.Ink,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = AarisColor.Muted,
-                        )
-                    }
-                    MetaText(group.chapterLabel)
-                    StatusCounts(group)
-                }
-                if (group.playable.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = onPlayNew,
-                        enabled = !busy,
-                        shape = RectangleShape,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                        modifier = Modifier.heightIn(min = MinTouchTargetSize)
-                            .semantics { onClick(label = "Play new chapters of ${group.title}", action = null) },
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = if (busy) AarisColor.Muted else AarisColor.Accent)
-                            MetaText("Play new", color = if (busy) AarisColor.Muted else AarisColor.Accent)
-                        }
-                    }
-                }
-            }
-        }
-        return
-    }
-
+    val largeText = LocalDensity.current.fontScale >= 1.4f
+    val playing = pending == NoticeAction.PlayNew(group.key)
     AarisCard(
-        modifier = Modifier.fillMaxWidth().testTag("new-chapter-group"),
-        onClick = onOpen,
+        modifier = Modifier.fillMaxWidth().testTag("new-chapter-group")
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(
+                enabled = pending == null,
+                role = Role.Button,
+                onClickLabel = "View chapters for ${group.title}",
+                onClick = onOpen,
+            ),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverThumb(fiction.coverImageUrl, group.title, size = 76)
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(group.title, style = MaterialTheme.typography.titleLarge, color = AarisColor.Ink)
-                    MetaText(group.chapterLabel)
-                    StatusCounts(group)
+                UpdateJacket(group, compact = true)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = group.title,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontSize = 18.sp, lineHeight = 22.sp),
+                        color = AarisColor.Ink,
+                        maxLines = if (largeText || narrow) 3 else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!largeText) UpdateSummary(group)
                 }
+                if (!largeText) BookUpdateAction(group, playEnabled, playing, onPlayNew)
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (group.playable.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = onPlayNew,
-                        enabled = !busy,
-                        shape = RectangleShape,
-                        modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                    ) { Text(labelCase("Play new")) }
-                }
-                TextButton(onClick = onOpen, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
-                    Text(labelCase("Open book"))
+            // With large text, use the whole row under the jacket for the status counts.
+            if (largeText) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        UpdateSummary(group)
+                    }
+                    BookUpdateAction(group, playEnabled, playing, onPlayNew)
                 }
             }
         }
@@ -552,16 +597,157 @@ private fun BookNotices(
 }
 
 @Composable
-private fun StatusCounts(group: NewChapterGroup) {
+private fun BookUpdateAction(group: NewChapterGroup, enabled: Boolean, playing: Boolean, onPlayNew: () -> Unit) {
+    if (group.playable.isNotEmpty()) {
+        NoticePlayButton(
+            label = "Play new chapters of ${group.title}",
+            enabled = enabled,
+            playing = playing,
+            onClick = onPlayNew,
+        )
+    } else {
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = AarisColor.Muted,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
+@Composable
+private fun UpdateJacket(group: NewChapterGroup, compact: Boolean) {
+    CoverFill(
+        imageUrl = group.entries.first().fiction.coverImageUrl,
+        fallback = group.title,
+        modifier = Modifier.width(if (compact) 56.dp else 88.dp).aspectRatio(2f / 3f),
+    )
+}
+
+/** A selected book gets a single queue action in reading order. One notice already has Play. */
+@Composable
+private fun BookUpdateHeader(
+    group: NewChapterGroup,
+    pending: NoticeAction?,
+    playEnabled: Boolean,
+    onPlayNew: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val multiple = group.entries.size > 1
+    val largeText = LocalDensity.current.fontScale >= 1.4f
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("new-chapter-group"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.medium)
+                .clickable(
+                    enabled = pending == null,
+                    role = Role.Button,
+                    onClickLabel = "Open ${group.title}",
+                    onClick = onOpen,
+                )
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            UpdateJacket(group, compact = !multiple || largeText)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = group.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = AarisColor.Ink,
+                    modifier = Modifier.semantics { heading() },
+                )
+                if (multiple && !largeText) UpdateSummary(group)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Open book", style = MaterialTheme.typography.labelLarge, color = AarisColor.Accent)
+                    if (pending == NoticeAction.OpenBook(group.key)) NoticeProgress()
+                    else Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = AarisColor.Accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+        if (multiple && largeText) UpdateSummary(group)
+        if (multiple && group.playable.isNotEmpty()) {
+            Button(
+                onClick = onPlayNew,
+                enabled = playEnabled,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                    .semantics { onClick(label = "Play new chapters of ${group.title}", action = null) },
+                colors = ButtonDefaults.buttonColors(containerColor = AarisColor.Accent, contentColor = AarisColor.Bg),
+            ) {
+                if (pending == NoticeAction.PlayNew(group.key)) NoticeProgress()
+                else Icon(Icons.Default.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Play new", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateSummary(group: NewChapterGroup) {
+    MetaText(group.chapterLabel, color = AarisColor.Muted)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (group.ready > 0) MetaText("${group.ready} ready", color = AarisColor.Accent)
-        if (group.waiting > 0) MetaText("${group.waiting} waiting")
-        if (group.stalled > 0) MetaText("${group.stalled} stalled", color = AarisColor.Warning)
+        if (group.ready > 0) UpdateCount("${group.ready} ready", AarisColor.Accent)
+        if (group.waiting > 0) UpdateCount("${group.waiting} waiting", AarisColor.Muted)
+        if (group.stalled > 0) UpdateCount("${group.stalled} stalled", AarisColor.Warning)
         if (group.hasBacklog) MetaText("Backlog")
     }
+}
+
+@Composable
+private fun UpdateCount(label: String, color: Color) {
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(6.dp).background(color, CircleShape))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+    }
+}
+
+@Composable
+private fun NoticePlayButton(label: String, enabled: Boolean, playing: Boolean, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(MinTouchTargetSize).semantics { contentDescription = label },
+    ) {
+        Box(
+            modifier = Modifier.size(40.dp).background(
+                if (enabled) AarisColor.Accent.copy(alpha = .14f) else AarisColor.BgHover,
+                CircleShape,
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (playing) NoticeProgress()
+            else Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = null,
+                tint = if (enabled) AarisColor.Accent else AarisColor.Disabled,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+    }
+}
+
+/** Many serials put the number in the chapter title. Avoid showing that prefix twice. */
+private fun ChapterNotificationEntry.noticeStatus(): String {
+    val prefix = chapterNumberText(chapter.chapterNumber)?.let { "Chapter $it" } ?: chapter.title
+    val inTitle = chapter.title.equals(prefix, ignoreCase = true) ||
+        chapter.title.startsWith("$prefix ", ignoreCase = true) ||
+        chapter.title.startsWith("$prefix:", ignoreCase = true)
+    val label = detailLabel()
+    return if (inTitle) label.removePrefix("$prefix  ·  ").replaceFirstChar { it.uppercase() } else label
 }
 
 @Composable
@@ -570,66 +756,93 @@ private fun NewChapterRow(
     onPlay: () -> Unit,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
-    busy: Boolean = false,
+    pending: NoticeAction?,
     onRetry: (() -> Unit)? = null,
 ) {
-    AarisCard(modifier = Modifier.fillMaxWidth(), onClick = onOpen) {
+    val enabled = pending == null
+    AarisCard(
+        modifier = Modifier.fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = "Open ${entry.fiction.title}",
+                onClick = onOpen,
+            ),
+    ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (entry.kind == "backlog") {
                 AarisTag("Backlog alert", color = AarisColor.Accent)
             }
-            val body = entry.notificationBody()
-            Text(
-                body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = AarisColor.Ink,
-            )
-            if (body != entry.chapter.title) {
-                Text(
-                    entry.chapter.title,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AarisColor.Muted,
-                )
-            }
-            MetaText(
-                entry.detailLabel(),
-                color = when (entry.presentation) {
-                    ChapterNotificationState.Ready -> AarisColor.Accent
-                    ChapterNotificationState.Stalled -> AarisColor.Warning
-                    else -> AarisColor.Muted
-                },
-            )
-            // Only a chapter with audio offers Play, and only the server's own `dismissible` offers
-            // Dismiss. Neither is inferred from the state name.
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (onRetry != null) {
-                    OutlinedButton(
-                        onClick = onRetry,
-                        enabled = !busy,
-                        shape = RectangleShape,
-                        modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                    ) { Text(if (busy) labelCase("Working") else labelCase("Convert again")) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val body = entry.notificationBody()
+                    Text(body, style = MaterialTheme.typography.titleMedium, color = AarisColor.Ink)
+                    if (body != entry.chapter.title) {
+                        Text(
+                            entry.chapter.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AarisColor.Muted,
+                        )
+                    }
+                    MetaText(
+                        text = entry.noticeStatus(),
+                        color = when (entry.presentation) {
+                            ChapterNotificationState.Ready -> AarisColor.Accent
+                            ChapterNotificationState.Stalled -> AarisColor.Warning
+                            else -> AarisColor.Muted
+                        },
+                    )
                 }
+                if (pending == NoticeAction.Open(entry.id)) NoticeProgress()
+                // The server sets playable and dismissible independently, including on backlog alerts.
                 if (entry.playable) {
-                    OutlinedButton(
+                    NoticePlayButton(
+                        label = "Play ${entry.chapter.title} from ${entry.fiction.title}",
+                        enabled = enabled,
+                        playing = pending == NoticeAction.Play(entry.id),
                         onClick = onPlay,
-                        enabled = !busy,
-                        shape = RectangleShape,
+                    )
+                }
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onRetry != null) {
+                    TextButton(
+                        onClick = onRetry,
+                        enabled = enabled,
+                        colors = ButtonDefaults.textButtonColors(contentColor = AarisColor.Warning),
                         modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                    ) { Text(if (busy) labelCase("Working") else labelCase("Play")) }
+                    ) {
+                        Text(if (pending == NoticeAction.Retry(entry.id)) "Retrying…" else "Convert again")
+                    }
                 }
                 if (entry.dismissible) {
-                    OutlinedButton(
+                    TextButton(
                         onClick = onDismiss,
-                        enabled = !busy,
-                        shape = RectangleShape,
-                        modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                    ) { Text(if (busy) labelCase("Working") else labelCase("Dismiss")) }
+                        enabled = enabled,
+                        colors = ButtonDefaults.textButtonColors(contentColor = AarisColor.Muted),
+                        modifier = Modifier.heightIn(min = MinTouchTargetSize)
+                            .semantics { onClick(label = "Dismiss ${entry.chapter.title}", action = null) },
+                    ) {
+                        Text(if (pending == NoticeAction.Dismiss(entry.id)) "Dismissing…" else "Dismiss")
+                    }
                 }
-                ErrorDetails(details = entry.rawStateDetail())
+                if (!entry.playable || entry.presentation != ChapterNotificationState.Ready ||
+                    entry.chapter.status == "error" || entry.chapter.status == "converting"
+                ) {
+                    ErrorDetails(details = entry.rawStateDetail())
+                }
             }
         }
     }

@@ -5,13 +5,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -30,13 +39,16 @@ import dk.perspektiva.ttsroad.data.FakeSessionStore
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp")
@@ -52,10 +64,10 @@ class NewChaptersUiTest {
         compose.setContent {
             TtsRoadTheme { RestoreChapterNotices(PaddingValues(0.dp), offline) { retries++ } }
         }
-        compose.onNodeWithText("RETRY").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
         compose.runOnIdle { offline = true }
         compose.onNodeWithText("Reconnect to check for new chapters.").assertIsDisplayed()
-        compose.onNodeWithText("RETRY").performClick()
+        compose.onNodeWithText("Retry").performClick()
         compose.runOnIdle { assertEquals(1, retries) }
     }
 
@@ -77,7 +89,7 @@ class NewChaptersUiTest {
                 )
             }
         }
-        compose.onNodeWithText("LOADING NEW CHAPTERS…").assertIsDisplayed()
+        compose.onNodeWithText("Loading new chapters…").assertIsDisplayed()
     }
 
     @Test
@@ -99,8 +111,8 @@ class NewChaptersUiTest {
                 )
             }
         }
-        compose.onNodeWithText("THIS SERVER CAN'T TELL THE APP ABOUT NEW CHAPTERS YET. ASK WHOEVER SET UP YOUR SERVER TO UPDATE IT.").assertIsDisplayed()
-        compose.onNodeWithText("RETRY").assertDoesNotExist()
+        compose.onNodeWithText("This server can't tell the app about new chapters yet. Ask whoever set up your server to update it.").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
     }
 
     @Test
@@ -123,7 +135,7 @@ class NewChaptersUiTest {
             }
         }
         compose.onNodeWithText("Could not reach server").assertIsDisplayed()
-        compose.onNodeWithText("RETRY").assertIsDisplayed().assertHasClickAction()
+        compose.onNodeWithText("Retry").assertIsDisplayed().assertHasClickAction()
     }
 
     @Test
@@ -144,13 +156,13 @@ class NewChaptersUiTest {
         showEntry(entry, onPlay = { played = it }, onOpenFiction = { opened = it })
 
         compose.onNodeWithText("Test Serial").assertIsDisplayed()
-        compose.onNodeWithText("BACKLOG ALERT").assertIsDisplayed()
+        compose.onNodeWithText("Backlog alert").assertIsDisplayed()
         compose.onNodeWithText("2 hours ready to listen").assertIsDisplayed()
         compose.onNodeWithText("The Arrival").assertIsDisplayed()
-        compose.onNodeWithText("CHAPTER 1  ·  READY TO LISTEN").assertIsDisplayed()
-        compose.onNodeWithText("PLAY").assertIsDisplayed().assertIsEnabled().performClick()
+        compose.onNodeWithText("Chapter 1  ·  ready to listen").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Play The Arrival from Test Serial").assertIsDisplayed().assertIsEnabled().performClick()
         assertEquals(entry, played)
-        compose.onNodeWithText("DISMISS").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Dismiss").assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithText("Test Serial").performClick()
         assertEquals(entry, opened)
     }
@@ -168,7 +180,7 @@ class NewChaptersUiTest {
 
         compose.onNodeWithText("A new chapter is ready").assertIsDisplayed()
         compose.onNodeWithText("The Arrival").assertIsDisplayed()
-        compose.onNodeWithText("BACKLOG ALERT").assertDoesNotExist()
+        compose.onNodeWithText("Backlog alert").assertDoesNotExist()
     }
 
     @Test
@@ -188,11 +200,11 @@ class NewChaptersUiTest {
                 }
                 compose.onNodeWithText("Test Serial").assertIsDisplayed()
                 compose.onNodeWithText("The Arrival").assertIsDisplayed()
-                compose.onNodeWithText("CHAPTER 1  ·  READY TO LISTEN").assertIsDisplayed()
+                compose.onNodeWithText("Chapter 1  ·  ready to listen").assertIsDisplayed()
                 if (kind == "backlog") {
-                    compose.onNodeWithText("BACKLOG ALERT").assertIsDisplayed()
+                    compose.onNodeWithText("Backlog alert").assertIsDisplayed()
                 } else {
-                    compose.onNodeWithText("BACKLOG ALERT").assertDoesNotExist()
+                    compose.onNodeWithText("Backlog alert").assertDoesNotExist()
                 }
             }
         }
@@ -213,20 +225,44 @@ class NewChaptersUiTest {
         val state = showEntry(entry)
 
         compose.onNodeWithText("2 hours ready to listen").assertIsDisplayed()
-        compose.onNodeWithText("PLAY").assertDoesNotExist()
-        compose.onNodeWithText("DISMISS").assertDoesNotExist()
+        compose.onNodeWithText("Details").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Play The Arrival from Test Serial").assertDoesNotExist()
+        compose.onNodeWithText("Dismiss").assertDoesNotExist()
 
         compose.runOnIdle {
             state.notifications = listOf(entry.copy(playable = true))
         }
-        compose.onNodeWithText("PLAY").assertIsDisplayed().assertIsEnabled()
-        compose.onNodeWithText("DISMISS").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Play The Arrival from Test Serial").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Dismiss").assertDoesNotExist()
 
         compose.runOnIdle {
             state.notifications = listOf(entry.copy(dismissible = true))
         }
-        compose.onNodeWithText("PLAY").assertDoesNotExist()
-        compose.onNodeWithText("DISMISS").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithContentDescription("Play The Arrival from Test Serial").assertDoesNotExist()
+        compose.onNodeWithText("Dismiss").assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test
+    fun `a numbered waiting chapter shows conversion progress without repeating its number`() {
+        val entry = ChapterNotificationEntry(
+            id = 12,
+            state = "pulled",
+            fiction = ChapterNotificationFiction(id = 7, title = "The Garden"),
+            chapter = ChapterNotificationChapter(
+                id = 112,
+                title = "Chapter 12 · The Gate",
+                chapterNumber = 12.0,
+                status = "converting",
+                ttsProgress = 62,
+            ),
+        )
+        showEntry(entry)
+        compose.onNodeWithText("Chapter 12 · The Gate").assertIsDisplayed()
+        compose.onNodeWithText("Getting ready 62%").assertIsDisplayed()
+        compose.onNodeWithText("Dismiss").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Play Chapter 12 · The Gate from The Garden").assertDoesNotExist()
+        compose.onNodeWithText("Details").performClick()
+        compose.onNodeWithText("Converted: 62%", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -241,12 +277,12 @@ class NewChaptersUiTest {
         )
         showEntry(entry, onPlay = { throw java.io.IOException("Server unreachable") })
 
-        compose.onNodeWithText("PLAY").performClick()
+        compose.onNodeWithContentDescription("Play The Arrival from Test Serial").performClick()
 
         compose.onNodeWithText("Server unreachable").assertIsDisplayed()
-        compose.onNodeWithText("RETRY").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
         // The row is usable again once the attempt has finished.
-        compose.onNodeWithText("PLAY").assertIsEnabled()
+        compose.onNodeWithContentDescription("Play The Arrival from Test Serial").assertIsEnabled()
     }
 
     @Test
@@ -292,6 +328,7 @@ class NewChaptersUiTest {
     @Test
     fun `play and dismiss buttons are 48dp targets and honour busy state`() {
         var played = 0
+        val finish = CompletableDeferred<Unit>()
         val entry = ChapterNotificationEntry(
             id = 10,
             state = ChapterNotificationState.Ready.wire,
@@ -312,15 +349,18 @@ class NewChaptersUiTest {
                     padding = PaddingValues(0.dp),
                     state = state,
                     repository = fakeRepo,
-                    onPlay = { played++ },
+                    onPlay = {
+                        played++
+                        finish.await()
+                    },
                     onSelectBook = {},
                     onOpenFiction = {},
                 )
             }
         }
 
-        val playBtn = compose.onNodeWithText("PLAY")
-        val dismissBtn = compose.onNodeWithText("DISMISS")
+        val playBtn = compose.onNodeWithContentDescription("Play Chapter 1 from Test Serial")
+        val dismissBtn = compose.onNodeWithText("Dismiss")
 
         playBtn.assertIsDisplayed()
             .assertWidthIsAtLeast(48.dp)
@@ -332,8 +372,23 @@ class NewChaptersUiTest {
             .assertHeightIsAtLeast(48.dp)
             .assertIsEnabled()
 
+        compose.onNodeWithText("Details").assertDoesNotExist()
         playBtn.performClick()
-        assertEquals(1, played)
+        try {
+            assertEquals(1, played)
+            playBtn.assertIsNotEnabled()
+            dismissBtn.assertIsNotEnabled()
+            compose.onNode(
+                hasContentDescription("Play Chapter 1 from Test Serial") and hasAnyDescendant(hasTestTag("notice-progress")),
+                useUnmergedTree = true,
+            ).assertExists()
+            compose.onAllNodesWithTag("notice-progress", useUnmergedTree = true).assertCountEquals(1)
+        } finally {
+            finish.complete(Unit)
+        }
+        compose.onAllNodesWithTag("notice-progress", useUnmergedTree = true).assertCountEquals(0)
+        playBtn.assertIsEnabled()
+        dismissBtn.assertIsEnabled()
     }
 
     private fun ready(id: Int, fictionId: Int, fiction: String) = ChapterNotificationEntry(
@@ -343,6 +398,94 @@ class NewChaptersUiTest {
         fiction = ChapterNotificationFiction(id = fictionId, title = fiction),
         chapter = ChapterNotificationChapter(id = 1000 + id, title = "Chapter $id"),
     )
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `one pending chapter blocks other rows and old callbacks until the action finishes`() {
+        val finish = CompletableDeferred<Unit>()
+        val state = NewChaptersState().apply {
+            isLoading = false
+            loadedOnce = true
+            notifications = listOf(ready(1, 7, "Oak"), ready(2, 7, "Oak").copy(dismissible = true))
+        }
+        val played = mutableListOf<Int>()
+        var opened = 0
+        compose.setContent {
+            TtsRoadTheme {
+                NewChaptersScreen(
+                    PaddingValues(0.dp), state, fakeRepo, selectedKey = "id:7",
+                    onSelectBook = {},
+                    onOpenFiction = { opened++ },
+                    onPlay = { entries ->
+                        played += entries.first().id
+                        finish.await()
+                    },
+                )
+            }
+        }
+        val first = compose.onNodeWithContentDescription("Play Chapter 1 from Oak")
+        val second = compose.onNodeWithContentDescription("Play Chapter 2 from Oak")
+        val open = compose.onNodeWithText("Open book")
+        val refresh = compose.onNodeWithContentDescription("Refresh")
+        val controls = listOf(first, second, open, refresh, compose.onNodeWithText("Play new"), compose.onNodeWithText("Dismiss"))
+
+        // Capture the enabled handlers to reproduce closely spaced taps before recomposition.
+        val taps = listOf(first, second, open, refresh).map {
+            requireNotNull(it.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        }
+        compose.runOnIdle { taps.forEach { tap -> tap() } }
+        try {
+            controls.forEach { it.assertIsNotEnabled() }
+            compose.runOnIdle {
+                assertEquals(listOf(1), played)
+                assertEquals(0, opened)
+                assertEquals(0, state.refreshRequest)
+            }
+        } finally {
+            finish.complete(Unit)
+        }
+        controls.forEach { it.assertIsEnabled() }
+        second.performClick()
+        compose.runOnIdle { assertEquals(listOf(1, 2), played) }
+    }
+
+    @Test
+    fun `play new shows progress on the book action only even for a single playable chapter`() {
+        val finish = CompletableDeferred<Unit>()
+        val state = NewChaptersState().apply {
+            isLoading = false
+            loadedOnce = true
+            notifications = listOf(
+                ready(1, 7, "Oak").copy(dismissible = true),
+                ready(2, 7, "Oak").copy(state = "pulled", playable = false),
+            )
+        }
+        compose.setContent {
+            TtsRoadTheme {
+                NewChaptersScreen(
+                    PaddingValues(0.dp), state, fakeRepo, selectedKey = "id:7",
+                    onSelectBook = {}, onOpenFiction = {}, onPlay = { finish.await() },
+                )
+            }
+        }
+        val play = compose.onNodeWithText("Play new")
+        play.performClick()
+        try {
+            play.assertIsNotEnabled()
+            compose.onNodeWithText("Dismiss").assertIsNotEnabled()
+            compose.onNodeWithContentDescription("Play Chapter 1 from Oak").assertIsNotEnabled()
+            compose.onAllNodesWithTag("notice-progress", useUnmergedTree = true).assertCountEquals(1)
+            compose.onNode(
+                hasClickAction() and hasAnyDescendant(hasText("Play new")) and
+                    hasAnyDescendant(hasTestTag("notice-progress")),
+                useUnmergedTree = true,
+            ).assertExists()
+        } finally {
+            finish.complete(Unit)
+        }
+        play.assertIsEnabled()
+        compose.onAllNodesWithTag("notice-progress", useUnmergedTree = true).assertCountEquals(0)
+    }
 
     @Test
     fun `a long shelf filters books and opens just the selected book in reading order`() {
@@ -368,19 +511,138 @@ class NewChaptersUiTest {
         compose.onNodeWithText("Chapter 41").assertDoesNotExist()
         compose.onNodeWithContentDescription("Find a book").performClick()
         compose.onNode(hasSetTextAction()).performTextReplacement("oAk")
-        compose.onNodeWithText("PLAYABLE").performClick()
-        compose.onNodeWithText("3 READY").assertIsDisplayed()
-        compose.onNodeWithText("PLAY NEW").performScrollTo().performClick()
+        compose.onNodeWithText("Playable").performClick()
+        compose.onNodeWithText("3 ready").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Play new chapters of Oak").performScrollTo().performClick()
         assertEquals(listOf(1041, 1042, 1043), played)
         compose.onNodeWithText("Oak").performClick()
-        compose.onNodeWithText("OPEN BOOK").performClick()
+        played = emptyList()
+        compose.onNodeWithText("Play new").assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf(1041, 1042, 1043), played)
+        compose.onNodeWithText("Open book").performClick()
         assertEquals(7, opened)
         compose.onNodeWithText("Book 1").assertDoesNotExist()
         compose.onNodeWithText("Chapter 41").assertIsDisplayed()
-        compose.onAllNodesWithText("PLAY")[0].performClick()
+        compose.onNodeWithContentDescription("Play Chapter 41 from Oak").performClick()
         assertEquals(listOf(1041), played)
         compose.runOnIdle { state.notifications = state.notifications.filter { it.fiction.id != 7 } }
-        compose.onNodeWithText("NO MORE UPDATES FOR THIS BOOK").assertIsDisplayed()
+        compose.onNodeWithText("No more updates for this book").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 1.6f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `a narrow shelf keeps counts and a named play target apart at large text`() {
+        val title = "The Last Cartographer of Silver Bay"
+        val state = NewChaptersState().apply {
+            isLoading = false
+            loadedOnce = true
+            notifications = listOf(
+                ready(1, 7, title),
+                ready(2, 7, title).copy(state = "pulled", playable = false),
+                ready(3, 7, title).copy(state = "stalled", playable = false),
+                ready(4, 9, "The Crossing").copy(state = "pulled", playable = false),
+            )
+        }
+        var selected: String? = null
+        var played = emptyList<Int>()
+        compose.setContent {
+            TtsRoadTheme {
+                NewChaptersScreen(
+                    PaddingValues(0.dp), state, fakeRepo,
+                    onSelectBook = { selected = it },
+                    onPlay = { entries -> played = entries.map { it.id } },
+                    onOpenFiction = {},
+                )
+            }
+        }
+        val all = compose.onNodeWithText("All").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val playable = compose.onNodeWithText("Playable").assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        assertEquals(all.top, playable.top)
+        assertTrue(all.right < playable.left)
+        val play = compose.onNodeWithContentDescription("Play new chapters of $title")
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performScrollTo()
+        val bounds = play.getUnclippedBoundsInRoot()
+        assertTrue("Play leaves the viewport", bounds.left >= 16.dp && bounds.right <= 304.dp)
+        val book = hasTestTag("new-chapter-group") and hasAnyDescendant(hasText(title))
+        for (label in listOf("1 ready", "1 waiting", "1 stalled")) {
+            val text = compose.onNode(hasText(label) and hasAnyAncestor(book), useUnmergedTree = true)
+                .assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$label overlaps Play", text.right <= bounds.left)
+        }
+        play.performClick()
+        assertEquals(listOf(1), played)
+        assertEquals(null, selected)
+        compose.onNodeWithText(title).performClick()
+        assertEquals("id:7", selected)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `a narrow shelf keeps both filters and the two digit ready count on one line`() {
+        val state = NewChaptersState().apply {
+            isLoading = false
+            loadedOnce = true
+            unread = 20
+            ready = 20
+            notifications = (1..20).map { ready(it, it, "Serial $it") }
+        }
+        compose.setContent {
+            TtsRoadTheme {
+                NewChaptersScreen(
+                    PaddingValues(0.dp), state, fakeRepo,
+                    onSelectBook = {}, onPlay = {}, onOpenFiction = {},
+                )
+            }
+        }
+        val clear = compose.onNodeWithText("Clear 20 ready").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        for (label in listOf("Find a book", "Refresh")) {
+            compose.onNodeWithContentDescription(label).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        }
+        for (filter in listOf("All books", "Playable")) {
+            val bounds = compose.onNodeWithText(filter).assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+            assertEquals(bounds.top, clear.getUnclippedBoundsInRoot().top)
+        }
+    }
+
+    @Test
+    fun `search filters and a selected book never expose the account wide clear action`() {
+        val state = NewChaptersState().apply {
+            isLoading = false
+            loadedOnce = true
+            unread = 3
+            ready = 2
+            notifications = listOf(
+                ready(1, 7, "Oak"),
+                ready(2, 8, "Fir"),
+                ready(3, 9, "Pine").copy(state = "pulled", playable = false),
+            )
+        }
+        compose.setContent {
+            var key by remember { mutableStateOf<String?>(null) }
+            TtsRoadTheme {
+                NewChaptersScreen(
+                    PaddingValues(0.dp), state, fakeRepo, selectedKey = key,
+                    onSelectBook = { key = it }, onPlay = {}, onOpenFiction = {},
+                )
+            }
+        }
+        val clear = compose.onNodeWithText("Clear 2 ready")
+        clear.assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithContentDescription("Play new chapters of Pine").assertDoesNotExist()
+        compose.onNodeWithText("Playable").performClick()
+        clear.assertDoesNotExist()
+        compose.onNodeWithText("Pine").assertDoesNotExist()
+        compose.onNodeWithText("All books").performClick()
+        clear.assertIsDisplayed()
+        compose.onNodeWithContentDescription("Find a book").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Oak")
+        clear.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Close book search").performClick()
+        clear.assertIsDisplayed()
+        compose.onNodeWithText("Oak").performClick()
+        compose.onNodeWithText("Open book").assertIsDisplayed()
+        clear.assertDoesNotExist()
     }
 
     @Test
@@ -420,7 +682,7 @@ class NewChaptersUiTest {
         // One header per fiction (the title is no longer repeated on every row).
         compose.onAllNodesWithTag("new-chapter-group").assertCountEquals(2)
         compose.onAllNodesWithText("Alpha").assertCountEquals(1)
-        compose.onAllNodesWithText("PLAY NEW")[0].performClick()
+        compose.onNodeWithContentDescription("Play new chapters of Alpha").performClick()
         assertEquals(listOf(1), played)
     }
 

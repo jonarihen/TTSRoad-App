@@ -1,6 +1,5 @@
 package dk.perspektiva.ttsroad
 
-import dk.perspektiva.ttsroad.ui.labelCase
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,7 +14,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dk.perspektiva.ttsroad.data.ChapterSummary
@@ -83,12 +81,10 @@ internal fun DownloadsOverview(
                 OutlinedButton(
                     onClick = { pending = PendingCleanup("Played downloads of $name", playedIds) },
                     enabled = playedIds.isNotEmpty(),
-                    shape = RectangleShape,
-                ) { Text("DELETE PLAYED (${playedIds.size})") }
+                ) { Text("Delete played (${playedIds.size})") }
                 OutlinedButton(
                     onClick = { pending = PendingCleanup("All downloads of $name", group.chapterIds) },
-                    shape = RectangleShape,
-                ) { Text(labelCase("Delete all")) }
+                ) { Text("Delete all") }
             }
         }
     }
@@ -96,15 +92,14 @@ internal fun DownloadsOverview(
         onClick = { pending = PendingCleanup("Played downloads in every book", allPlayed) },
         enabled = allPlayed.isNotEmpty(),
         modifier = Modifier.fillMaxWidth(),
-        shape = RectangleShape,
-    ) { Text("DELETE PLAYED DOWNLOADS (${allPlayed.size})") }
+    ) { Text("Delete played downloads (${allPlayed.size})") }
 
     pending?.let { cleanup ->
         ConfirmDialog(
-            title = cleanup.title.uppercase(),
+            title = cleanup.title,
             body = "${cleanup.chapterIds.size} downloaded chapters are removed from this phone. " +
                 "Nothing is lost on the server, and they stream again if you play them.",
-            confirmLabel = labelCase("Delete"),
+            confirmLabel = "Delete",
             onConfirm = {
                 pending = null
                 val failed = cleanup.chapterIds.count { !downloads.remove(it) }

@@ -61,6 +61,16 @@ internal fun canRequestNextChapter(player: Player): Boolean = player.hasNextMedi
     (player.currentMediaItem?.mediaMetadata?.extras?.getInt("fiction_id", 0)?.let { it > 0 } == true &&
         player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
 
+// isPlaying stays false while buffering. Keep the pending play request cancellable without
+// advancing the read-along clock or treating a completed chapter as a pending start.
+internal val Player.waitingForAudio: Boolean
+    get() = playWhenReady && playbackState == Player.STATE_BUFFERING
+
+// Duration may be unknown, and a paused chapter can be in its last second. Only Media3 knows
+// whether a tap should resume the current queue or take the normal replay path.
+internal val Player.pausedForResume: Boolean
+    get() = !playWhenReady && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
+
 /**
  * Map the player's current state onto the UI state, given an already-resolved [queue].
  *
@@ -84,6 +94,8 @@ internal fun playerUiStateOf(player: Player, queue: List<QueueItem>): PlayerUiSt
         fictionId = metadata?.extras?.getInt("fiction_id")?.takeIf { it > 0 },
         coverImageUrl = metadata?.artworkUri?.toString(),
         isPlaying = player.isPlaying,
+        waitingForAudio = player.waitingForAudio,
+        pausedForResume = player.pausedForResume,
         hasMedia = player.currentMediaItem != null,
         // Media3 can briefly report a negative position around a seek or a discontinuity.
         positionMs = player.currentPosition.coerceAtLeast(0L),

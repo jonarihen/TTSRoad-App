@@ -60,7 +60,7 @@ class SettingsSwitchSemanticsTest {
             }
         }
 
-        val fullRow = compose.onNodeWithText("MARK CHAPTERS PLAYED AUTOMATICALLY", substring = true)
+        val fullRow = compose.onNodeWithText("Mark chapters played automatically", substring = true)
         fullRow.assertIsDisplayed()
             .assertHasClickAction()
             .assertWidthIsAtLeast(48.dp)
@@ -97,7 +97,7 @@ class SettingsSwitchSemanticsTest {
             }
         }
 
-        val fullRow = compose.onNodeWithText("SKIP SILENCE", substring = true)
+        val fullRow = compose.onNodeWithText("Skip silence", substring = true)
         fullRow.assertIsDisplayed()
             .assertHasClickAction()
             .assertWidthIsAtLeast(48.dp)

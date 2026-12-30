@@ -3,7 +3,6 @@ package dk.perspektiva.ttsroad
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.geometry.Rect
@@ -212,7 +211,7 @@ class TouchTargetTest {
         // The three settings at the foot are TextButtons, which Material stops at 40 dp. Width is
         // not asserted: a label sets it well past 48 dp, and forcing a minimum would only pad
         // short labels.
-        for (label in listOf("SPEED 1×", "SLEEP", "SKIP SILENCE")) {
+        for (label in listOf("Speed 1×", "Sleep", "Skip silence")) {
             compose.onNodeWithText(label).assertHeightIsAtLeast(MinimumTarget)
         }
     }
@@ -233,9 +232,9 @@ class TouchTargetTest {
             }
         }
 
-        compose.onNodeWithText("OFF").assertIsAtLeastATouchTarget()
+        compose.onNodeWithText("Off").assertIsAtLeastATouchTarget()
         // Selection was signalled by colour alone, which a screen reader cannot read out.
-        compose.onNodeWithText("NIGHT").assertIsSelected()
+        compose.onNodeWithText("Night").assertIsSelected()
     }
 
     private fun SemanticsNodeInteraction.assertIsAtLeastATouchTarget() = this

@@ -3,13 +3,7 @@ package dk.perspektiva.ttsroad.ui
 import androidx.compose.ui.graphics.Color
 import dk.perspektiva.ttsroad.data.ReaderTheme
 
-/**
- * Colours for the reader surface.
- *
- * The reader is the one screen that gets to leave the AARIS dark, because it is the one screen a
- * user stares at for an hour. Everything else about it stays in the design language — square
- * corners, mono labels, orange accent — so only the page itself changes.
- */
+/** Reading modes keep independent page colours, with a matching sentence and word highlight. */
 data class ReaderPalette(
     val background: Color,
     val ink: Color,
@@ -28,7 +22,7 @@ fun readerPalette(theme: ReaderTheme): ReaderPalette = when (theme) {
         muted = AarisColor.Muted,
         // A dark accent wash rather than a bright fill: at this size a saturated band vibrates
         // against the text and is harder to read than no band at all.
-        band = Color(0xFF3A2412),
+        band = Color(0xFF193632),
         accent = AarisColor.Accent,
         line = AarisColor.Line,
     )
@@ -37,8 +31,8 @@ fun readerPalette(theme: ReaderTheme): ReaderPalette = when (theme) {
         background = Color(0xFFF4EFE6),
         ink = Color(0xFF17191C),
         muted = Color(0xFF5F6670),
-        band = Color(0xFFFBDCC5),
-        accent = Color(0xFFC43D06),
+        band = Color(0xFFD0E6D8),
+        accent = Color(0xFF155345),
         line = Color(0xFFD9D1C4),
     )
 
@@ -46,9 +40,9 @@ fun readerPalette(theme: ReaderTheme): ReaderPalette = when (theme) {
         background = Color(0xFF06070A),
         // Dimmed rather than pure white: this theme exists for reading next to someone asleep.
         ink = Color(0xFF9AA1AB),
-        muted = Color(0xFF565D67),
-        band = Color(0xFF1B1712),
-        accent = Color(0xFFB0561F),
+        muted = Color(0xFF828F9F),
+        band = Color(0xFF101F22),
+        accent = Color(0xFF77BCA9),
         line = Color(0xFF14171C),
     )
 }

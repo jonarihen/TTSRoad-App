@@ -52,8 +52,8 @@ class CoverViewerTest {
     fun `it says which book this is and that there is nothing to show`() {
         render()
 
-        compose.onNodeWithText("QUIET HARBOUR").assertIsDisplayed()
-        compose.onNodeWithText("THIS BOOK HAS NO COVER YET.").assertIsDisplayed()
+        compose.onNodeWithText("Quiet Harbour").assertIsDisplayed()
+        compose.onNodeWithText("This book has no cover yet.").assertIsDisplayed()
     }
 
     @Test
@@ -62,8 +62,8 @@ class CoverViewerTest {
         // a question the screen should not raise.
         render(onChangeCover = null)
 
-        compose.onNodeWithText("CHOOSE A COVER").assertDoesNotExist()
-        compose.onNodeWithText("CHANGE COVER").assertDoesNotExist()
+        compose.onNodeWithText("Choose a cover").assertDoesNotExist()
+        compose.onNodeWithText("Change cover").assertDoesNotExist()
         compose.onNodeWithText("everywhere, for everyone", substring = true, ignoreCase = true)
             .assertDoesNotExist()
     }
@@ -73,7 +73,7 @@ class CoverViewerTest {
         var asked = 0
         render(onChangeCover = { asked++ })
 
-        compose.onNodeWithText("CHOOSE A COVER").assertIsDisplayed().assertIsEnabled().performClick()
+        compose.onNodeWithText("Choose a cover").assertIsDisplayed().assertIsEnabled().performClick()
 
         assertEquals(1, asked)
         // It replaces the cover for every account, which is worth saying before the picker opens.
@@ -85,14 +85,14 @@ class CoverViewerTest {
     fun `an upload in flight cannot be started twice`() {
         render(onChangeCover = {}, isUploading = true)
 
-        compose.onNodeWithText("UPLOADING").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText("Uploading").assertIsDisplayed().assertIsNotEnabled()
     }
 
     @Test
     fun `what became of an upload is said where it was started`() {
         render(onChangeCover = {}, message = "That image is over the 10 MB limit. Pick a smaller one.", isError = true)
 
-        compose.onNodeWithText("THAT IMAGE IS OVER THE 10 MB LIMIT. PICK A SMALLER ONE.").assertIsDisplayed()
+        compose.onNodeWithText("That image is over the 10 MB limit. Pick a smaller one.").assertIsDisplayed()
     }
 
     @Test
@@ -100,7 +100,7 @@ class CoverViewerTest {
         var dismissed = 0
         render(onDismiss = { dismissed++ })
 
-        compose.onNodeWithText("CLOSE").performClick()
+        compose.onNodeWithText("Close").performClick()
 
         assertEquals(1, dismissed)
     }

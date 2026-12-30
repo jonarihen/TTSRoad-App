@@ -1,6 +1,5 @@
 package dk.perspektiva.ttsroad
 
-import dk.perspektiva.ttsroad.ui.labelCase
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -22,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,6 +34,7 @@ import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.ui.AarisCard
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.ErrorDetails
+import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.MetaText
 import kotlinx.coroutines.launch
 
@@ -98,7 +97,7 @@ internal fun ServerAddressCard(
         }
     }
 
-    MetaText(text = "// Other addresses", color = AarisColor.Accent)
+    MetaHeading(text = "Other addresses", color = AarisColor.Accent)
     AarisCard {
         Column(
             modifier = Modifier
@@ -107,18 +106,17 @@ internal fun ServerAddressCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             MetaText(
-                text = "The same server under another name — its home network address, its " +
-                    "Tailscale name. Switching keeps you signed in. Each address is checked to be this " +
-                    "server before your sign-in is sent to it, and checked again every time you switch.",
+                text = "Save a home network or Tailscale address for this server. " +
+                    "The app verifies the server before sending your sign-in details and " +
+                    "checks it again whenever you switch.",
                 color = AarisColor.Dim,
             )
             MetaText(text = "In use")
             Text(text = inUse, style = MaterialTheme.typography.bodyMedium)
             autoSwitchedFrom?.let {
                 MetaText(
-                    text = "Switched here automatically because $it could not be reached. " +
-                        "The app tries your other saved addresses when the one in use is " +
-                        "unreachable, and only ones that pass the same checks as SWITCH.",
+                    text = "Couldn’t reach $it. The app switched to this saved address " +
+                        "after the same checks as a manual switch.",
                     color = AarisColor.Accent,
                 )
             }
@@ -133,13 +131,12 @@ internal fun ServerAddressCard(
                     OutlinedButton(
                         onClick = { run(address, ServerAddressAction.Use) },
                         enabled = checking == null,
-                        shape = RectangleShape,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag(ServerAddressUseTag)
                             .semantics { contentDescription = "Switch to $address" },
                     ) {
-                        Text(if (checking == address) labelCase("Checking") else labelCase("Switch"))
+                        Text(if (checking == address) "Checking" else "Switch")
                     }
                     TextButton(
                         onClick = {
@@ -147,12 +144,11 @@ internal fun ServerAddressCard(
                             scope.launch { forget(address) }
                         },
                         enabled = checking == null,
-                        shape = RectangleShape,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .semantics { contentDescription = "Forget $address" },
                     ) {
-                        Text(labelCase("Forget"))
+                        Text("Forget")
                     }
                 }
             }
@@ -161,7 +157,7 @@ internal fun ServerAddressCard(
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
-                label = { Text(labelCase("Another address")) },
+                label = { Text("Another address") },
                 placeholder = { Text("https://server.tailnet.ts.net") },
                 singleLine = true,
                 enabled = checking == null,
@@ -179,18 +175,16 @@ internal fun ServerAddressCard(
                 OutlinedButton(
                     onClick = { run(draft, ServerAddressAction.Remember) },
                     enabled = checking == null && draft.isNotBlank(),
-                    shape = RectangleShape,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(labelCase("Check and save"))
+                    Text("Check and save")
                 }
                 OutlinedButton(
                     onClick = { run(draft, ServerAddressAction.Use) },
                     enabled = checking == null && draft.isNotBlank(),
-                    shape = RectangleShape,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(labelCase("Check and switch"))
+                    Text("Check and switch")
                 }
             }
             if (checking != null) MetaText(text = "Checking ${checking.orEmpty()}…", color = AarisColor.Dim)
@@ -207,8 +201,8 @@ private data class AddressOutcome(val message: String, val isError: Boolean, val
 private fun sameDraft(draft: String, address: String): Boolean = draft.trim() == address.trim()
 
 internal fun serverAddressDoneMessage(action: ServerAddressAction): String = when (action) {
-    ServerAddressAction.Remember -> "Saved. It is checked again whenever you switch to it."
-    ServerAddressAction.Use -> "Switched, and still signed in. Anything that was playing over the old address has stopped."
+    ServerAddressAction.Remember -> "Address saved. The app will check it again when you switch."
+    ServerAddressAction.Use -> "Address changed. You’re still signed in. Playback on the previous address has stopped."
 }
 
 internal const val ServerAddressUseTag = "server-address-use"

@@ -1,6 +1,7 @@
 <resources>
     <style name="Theme.TTSRoad" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/ttsroad_bg</item>
+        <item name="android:windowBackground">@drawable/app_launch</item>
+        <item name="android:colorAccent">@color/ttsroad_accent</item>
         <item name="android:statusBarColor">@color/ttsroad_bg</item>
         <item name="android:navigationBarColor">@color/ttsroad_bg</item>
         <item name="android:windowLightStatusBar">false</item>

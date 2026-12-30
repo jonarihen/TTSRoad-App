@@ -3,7 +3,6 @@ package dk.perspektiva.ttsroad
 import android.app.Application
 import android.content.Context
 import android.os.Looper
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -153,14 +152,14 @@ class JumpBackOfferUiTest {
     }
 
     private fun assertOffer() {
-        compose.onNodeWithText("MARK AS UNPLAYED?").assertIsDisplayed()
+        compose.onNodeWithText("Mark as unplayed?").assertIsDisplayed()
         compose.onNodeWithText("Playback carried on through 2 chapters", substring = true).assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(listOf(0 to 12_000L), player.seeks)
             assertTrue(player.playWhenReady)
         }
-        compose.onNodeWithText("KEEP").performClick()
-        compose.onNodeWithText("MARK AS UNPLAYED?").assertDoesNotExist()
+        compose.onNodeWithText("Keep").performClick()
+        compose.onNodeWithText("Mark as unplayed?").assertDoesNotExist()
     }
 
     @Test

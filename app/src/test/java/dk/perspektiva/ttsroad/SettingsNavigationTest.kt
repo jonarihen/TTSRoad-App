@@ -1,54 +1,67 @@
 package dk.perspektiva.ttsroad
 
 import android.app.Application
+import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
-import androidx.activity.OnBackPressedDispatcher
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dk.perspektiva.ttsroad.core.ServiceLocator
 import dk.perspektiva.ttsroad.data.BrowseScope
+import dk.perspektiva.ttsroad.data.CapabilityCatalog
+import dk.perspektiva.ttsroad.data.FakeSessionStore
 import dk.perspektiva.ttsroad.data.LoginResponse
 import dk.perspektiva.ttsroad.data.MobileUser
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.SessionStore
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
-import kotlinx.coroutines.runBlocking
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.RecordedRequest
 import dk.perspektiva.ttsroad.nav.AppScreen
 import dk.perspektiva.ttsroad.nav.SettingsCategory
 import dk.perspektiva.ttsroad.nav.navigateTo
 import dk.perspektiva.ttsroad.nav.popScreen
 import dk.perspektiva.ttsroad.nav.saveKey
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,15 +69,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp", application = Application::class)
@@ -92,13 +102,37 @@ class SettingsNavigationTest {
         var selected: SettingsCategory? = null
         compose.setContent { TtsRoadTheme { SettingsRootScreen { selected = it } } }
         for (category in SettingsCategory.entries) {
-            compose.onNodeWithText("${category.title} ›").performScrollTo()
+            compose.onNodeWithText(category.title).performScrollTo()
                 .assertIsDisplayed().assertHasClickAction().assertHeightIsAtLeast(48.dp)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                .assert(hasText(category.description))
                 .performClick()
             assertEquals(category, selected)
         }
-        compose.onNodeWithText("SIGN OUT").assertDoesNotExist()
-        compose.onNodeWithText("DELETE ALL DOWNLOADS").assertDoesNotExist()
+        compose.onNodeWithText("Sign out").assertDoesNotExist()
+        compose.onNodeWithText("Delete all downloads").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 2f, application = Application::class)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `category titles and summaries wrap without clipping at large text sizes`() {
+        compose.setContent { TtsRoadTheme(readableText = true) { SettingsRootScreen {} } }
+        for (category in SettingsCategory.entries) {
+            for (text in listOf(category.title, category.description)) {
+                val layouts = mutableListOf<TextLayoutResult>()
+                val action = compose.onNodeWithText(text, useUnmergedTree = true)
+                    .performScrollTo().assertIsDisplayed().fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult]
+                assertTrue(action.action?.invoke(layouts) == true)
+                val layout = layouts.single()
+                assertFalse(
+                    "$text has ${layout.lineCount} lines at ${layout.size}, paragraph " +
+                        "${layout.multiParagraph.width} x ${layout.multiParagraph.height}, " +
+                        "constraints ${layout.layoutInput.constraints}",
+                    layout.hasVisualOverflow,
+                )
+            }
+        }
     }
 
     @Test
@@ -127,12 +161,13 @@ class SettingsNavigationTest {
                 }
             }
         }
-        compose.onNodeWithText("Profile ›").performClick()
-        compose.onNodeWithText("PROFILE").assertIsDisplayed()
-        compose.onNodeWithText("BACK").performClick()
-        compose.onNodeWithText("Profile ›").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Profile").performClick()
+        compose.onNodeWithText("Profile").assertIsDisplayed()
+        compose.onNodeWithText("Category controls").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Profile").assertIsDisplayed().performClick()
         compose.runOnIdle { dispatcher.onBackPressed() }
-        compose.onNodeWithText("Profile ›").assertIsDisplayed()
+        compose.onNodeWithText("Profile").assertIsDisplayed()
         compose.runOnIdle { dispatcher.onBackPressed() }
         compose.onNodeWithText("Previous screen").assertIsDisplayed()
     }
@@ -189,20 +224,20 @@ class SettingsNavigationTest {
     @Test
     fun `profile retains session and sign out without unrelated controls`() {
         show(SettingsCategory.Profile)
-        controls("Listener", "DEVICE SESSIONS", "SIGN OUT")
-        compose.onNodeWithText("CHECK FOR UPDATES").assertDoesNotExist()
-        compose.onNodeWithText("ACCOUNT SECURITY").assertDoesNotExist()
+        controls("Listener", "Device sessions", "Sign out")
+        compose.onNodeWithText("Check for updates").assertDoesNotExist()
+        compose.onNodeWithText("Account security").assertDoesNotExist()
     }
 
     @Test
     fun `sign out asks before signing out`() {
         show(SettingsCategory.Profile)
-        compose.onNodeWithText("SIGN OUT").performScrollTo().performClick()
-        compose.onNodeWithText("SIGN OUT?").assertIsDisplayed()
+        compose.onNodeWithText("Sign out").performScrollTo().performClick()
+        compose.onNodeWithText("Sign out?").assertIsDisplayed()
 
-        compose.onNodeWithText("CANCEL").performClick()
-        compose.onNodeWithText("SIGN OUT?").assertDoesNotExist()
-        compose.onNodeWithText("SIGN OUT").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Sign out?").assertDoesNotExist()
+        compose.onNodeWithText("Sign out").assertIsDisplayed()
     }
 
     @Test
@@ -245,25 +280,25 @@ class SettingsNavigationTest {
             try {
                 // resolvedSession is async: the screen is not composed on the first frame.
                 compose.waitUntil(10_000) {
-                    compose.onAllNodes(hasText("SIGN OUT")).fetchSemanticsNodes().isNotEmpty()
+                    compose.onAllNodes(hasText("Sign out")).fetchSemanticsNodes().isNotEmpty()
                 }
-                compose.onNodeWithText("SIGN OUT").performScrollTo().performClick()
-                val dialogSignOut = hasText("SIGN OUT") and hasAnyAncestor(isDialog())
+                compose.onNodeWithText("Sign out").performScrollTo().performClick()
+                val dialogSignOut = hasText("Sign out") and hasAnyAncestor(isDialog())
                 compose.waitUntil(10_000) { compose.onAllNodes(dialogSignOut).fetchSemanticsNodes().isNotEmpty() }
                 compose.onNode(dialogSignOut).performClick()
                 compose.waitUntil(10_000) { flushing.count == 0L }
                 // The latch trips on the server thread; the busy label lands on a later recomposition.
                 compose.waitUntil(10_000) {
-                    compose.onAllNodes(hasText("SIGNING OUT")).fetchSemanticsNodes().isNotEmpty()
+                    compose.onAllNodes(hasText("Signing out")).fetchSemanticsNodes().isNotEmpty()
                 }
-                compose.onNodeWithText("SIGNING OUT").assertIsNotEnabled()
+                compose.onNodeWithText("Signing out").assertIsNotEnabled()
                 release.countDown()
                 compose.waitUntil(10_000) {
-                    compose.onAllNodes(hasText("PROGRESS NOT SYNCED")).fetchSemanticsNodes().isNotEmpty()
+                    compose.onAllNodes(hasText("Progress not synced")).fetchSemanticsNodes().isNotEmpty()
                 }
                 assertEquals(1, pending.pending().size)
                 assertTrue(runBlocking { tokenStore.current().isLoggedIn })
-                compose.onNodeWithText("SIGN OUT ANYWAY").performClick()
+                compose.onNodeWithText("Sign out anyway").performClick()
                 compose.waitUntil(10_000) {
                     compose.onAllNodes(hasText("may still be valid", substring = true)).fetchSemanticsNodes().isNotEmpty()
                 }
@@ -281,29 +316,63 @@ class SettingsNavigationTest {
     @Test
     fun `playback retains every baseline preference`() {
         show(SettingsCategory.Playback)
-        controls("SKIP INTERVAL", "PLAYBACK SPEED", "SLEEP TIMER DEFAULT",
-            "MARK CHAPTERS PLAYED AUTOMATICALLY", "SKIP SILENCE", "VOLUME BOOST")
-        compose.onNodeWithText("SIGN OUT").assertDoesNotExist()
+        for (group in listOf("Skip interval", "Sleep timer default", "Automatic sleep timer", "Volume boost")) {
+            compose.onNodeWithText(group).performScrollTo().assertIsDisplayed()
+                .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        }
+        for (label in listOf(
+            "Skip with headset and car buttons", "Mark chapters played automatically",
+            "Skip silence", "Night mode", "Readable text",
+        )) {
+            val control = compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+                .assertHasClickAction().assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+            assertFalse(SemanticsProperties.Heading in control.fetchSemanticsNode().config)
+        }
+        controls("Playback speed")
+        compose.onNodeWithText("30 minutes", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("05:00", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Sign out").assertDoesNotExist()
     }
 
     @Test
     fun `storage retains download cache and destructive controls`() {
         show(SettingsCategory.Storage)
-        controls("DOWNLOAD ON WI-FI ONLY", "KEEP CHAPTERS AHEAD", "KEEP STREAMED AUDIO",
-            "STORAGE USED", "CLEAR STREAMED AUDIO", "DELETE ALL DOWNLOADS")
+        controls("Download on Wi-Fi only", "Keep chapters ahead", "Keep streamed audio",
+            "Storage used", "Clear streamed audio", "Delete all downloads")
     }
 
     @Test
     fun `notifications always offers the system settings action`() {
         show(SettingsCategory.Notifications)
-        controls("OPEN NOTIFICATION SETTINGS")
+        controls("Open notification settings")
+        // The scaffold already supplies the page title.
+        compose.onNodeWithText(SettingsCategory.Notifications.title).assertDoesNotExist()
     }
 
     @Test
     fun `about retains updates and server information`() {
         show(SettingsCategory.About)
-        controls("CHECK FOR UPDATES")
-        compose.onNodeWithText("SIGN OUT").assertDoesNotExist()
+        controls("Check for updates")
+        compose.onNodeWithText("Sign out").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 2f, application = Application::class)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `a long server note stays below its visible feature name at large text sizes`() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"capabilities":{"audiobook_encoding":true}}"""))
+            server.start()
+            val session = SessionState(serverUrl = server.url("/").toString(), token = "test")
+            val repository = TtsRoadRepository(FakeSessionStore(session))
+            runBlocking { repository.refreshCurrentCapabilities() }
+            show(SettingsCategory.About, repository, session)
+
+            val message = requireNotNull(CapabilityCatalog.note("audiobook_encoding", supported = true))
+            val note = compose.onNodeWithText(message, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+            val label = compose.onNodeWithText("Build audiobook files", useUnmergedTree = true).assertIsDisplayed()
+            assertTrue(label.fetchSemanticsNode().boundsInRoot.bottom <= note.fetchSemanticsNode().boundsInRoot.top)
+        }
     }
 
     @Test
@@ -327,8 +396,8 @@ class SettingsNavigationTest {
             })
             runBlocking { repository.refreshCurrentCapabilities() }
             show(SettingsCategory.Library, repository, session)
-            controls("REGENERATE LINKS", "SAVE A COPY", "RESTORE", "EMPTY MY SHELF")
-            compose.onNodeWithText("AUDIOBOOK EXPORTS").assertExists()
+            controls("Regenerate links", "Save a copy", "Restore", "Empty my shelf")
+            compose.onNodeWithText("Audiobook exports").assertExists()
         }
     }
 
@@ -394,7 +463,7 @@ class SettingsNavigationTest {
                 val holder = rememberSaveableStateHolder()
                 TtsRoadTheme {
                     Column(Modifier.fillMaxSize()) {
-                        Row {
+                        FlowRow {
                             TextButton(onClick = { stack = stack.navigateTo(AppScreen.Library) }) { Text("Home tab") }
                             TextButton(onClick = { stack = stack.navigateTo(AppScreen.Fictions) }) { Text("Browse tab") }
                             TextButton(onClick = { stack = stack.navigateTo(AppScreen.SettingsDetail(SettingsCategory.Library)) }) {
@@ -444,28 +513,28 @@ class SettingsNavigationTest {
                 !cache.browseAll.value.isInitialLoad && !cache.browseAll.value.isRefreshing
             }
             assertNull(cache.browseAll.value.error)
-            compose.onNodeWithText("FOLLOWING  1").assertIsDisplayed()
+            compose.onNodeWithText("Following  1").assertIsDisplayed()
             val originalBrowse = cache.browseAll.value.value!!
             compose.onNodeWithText("Home tab").performClick()
             compose.onNodeWithText("Shelf settings").performClick()
-            compose.onNodeWithText("EMPTY MY SHELF").performScrollTo().performClick()
+            compose.onNodeWithText("Empty my shelf").performScrollTo().performClick()
             compose.waitUntil(10_000) {
-                compose.onAllNodes(hasText("EMPTY SHELF")).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodes(hasText("Empty shelf")).fetchSemanticsNodes().isNotEmpty()
             }
             if (unsupported) {
                 bulkUnfollow.set(false)
                 runBlocking { repository.refreshCurrentCapabilities(forceRefresh = true) }
             }
-            compose.onNodeWithText("EMPTY SHELF").performClick()
+            compose.onNodeWithText("Empty shelf").performClick()
             val note = when {
-                unsupported -> "THIS SERVER CANNOT EMPTY A SHELF IN ONE CALL."
-                failureCode != null -> "COULD NOT EMPTY YOUR SHELF:"
-                removed == 0 -> "YOUR SHELF WAS ALREADY EMPTY."
-                else -> "ONE BOOK REMOVED FROM YOUR SHELF."
+                unsupported -> "This server cannot empty a shelf in one call."
+                failureCode != null -> "Could not empty your shelf:"
+                removed == 0 -> "Your shelf was already empty."
+                else -> "One book removed from your shelf."
             }
             compose.waitUntil(10_000) {
                 if (unsupported) {
-                    compose.onAllNodes(hasText("EMPTY SHELF")).fetchSemanticsNodes().isEmpty()
+                    compose.onAllNodes(hasText("Empty shelf")).fetchSemanticsNodes().isEmpty()
                 } else {
                     compose.onAllNodes(hasText(note, substring = true)).fetchSemanticsNodes().isNotEmpty()
                 }
@@ -486,7 +555,7 @@ class SettingsNavigationTest {
             }
             assertNull("Library failed: ${cache.library.value}; requests: ${requests.map { it.path }}", cache.library.value.error)
             if (succeeded) {
-                compose.onNodeWithText("NO BOOKS FOUND").assertExists()
+                compose.onNodeWithText("Start your library").assertExists()
                 compose.onNodeWithText("Cached book").assertDoesNotExist()
                 val shelf = cache.library.value.value!!
                 assertTrue(shelf.fictions.isEmpty())
@@ -502,7 +571,7 @@ class SettingsNavigationTest {
                 !cache.browseAll.value.isInitialLoad && !cache.browseAll.value.isRefreshing
             }
             assertNull(cache.browseAll.value.error)
-            compose.onNodeWithText("FOLLOWING  ${if (succeeded) 0 else 1}").assertIsDisplayed()
+            compose.onNodeWithText("Following  ${if (succeeded) 0 else 1}").assertIsDisplayed()
             val browse = cache.browseAll.value.value!!
             assertEquals(listOf("Cached book"), browse.fictions.map { it.title })
             if (succeeded) {
@@ -511,7 +580,7 @@ class SettingsNavigationTest {
                 val reloads = requests.drop(beforeReturn)
                 assertEquals(listOf("followed", "all"), reloads.map { it.requestUrl!!.queryParameter("scope") })
                 reloads.forEach { assertNull(it.requestUrl!!.queryParameter("updated_since")) }
-                compose.onNodeWithText("FOLLOWING  0").performClick()
+                compose.onNodeWithText("Following  0").performClick()
                 compose.waitUntil(10_000) {
                     compose.onAllNodes(hasText("Cached book")).fetchSemanticsNodes().isEmpty()
                 }
@@ -553,8 +622,8 @@ class SettingsNavigationTest {
     @Test
     fun `unsupported library tools show an explanation not unsafe actions`() {
         show(SettingsCategory.Library)
-        controls("THIS SERVER DOES NOT OFFER LIBRARY SHARING OR BACKUP TOOLS.")
-        for (label in listOf("REGENERATE LINKS", "SAVE A COPY", "RESTORE", "EMPTY MY SHELF")) {
+        controls("This server does not offer library sharing or backup tools.")
+        for (label in listOf("Regenerate links", "Save a copy", "Restore", "Empty my shelf")) {
             compose.onNodeWithText(label).assertDoesNotExist()
         }
     }

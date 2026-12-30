@@ -124,17 +124,18 @@ fun fictionMetadataPatch(
     return request.takeIf { it != FictionUpdateRequest() }
 }
 
-/** Labels for the fields actually touched in a metadata/narration patch. */
-fun changedFieldLabels(patch: FictionUpdateRequest?): List<String> {
-    if (patch == null) return emptyList()
-    val labels = mutableListOf<String>()
-    if (patch.title != null) labels.add("title")
-    if (patch.author != null) labels.add("author")
-    if (patch.description != null) labels.add("synopsis")
-    if (patch.tags != null) labels.add("tags")
-    if (patch.voice != null) labels.add("voice")
-    if (patch.rate != null) labels.add("narration rate")
-    return labels
+/** Include unfinished edits in the discard prompt without putting invalid fields on the wire. */
+fun changedFieldLabels(
+    patch: FictionUpdateRequest?,
+    clearedTitle: Boolean = false,
+    invalidRate: Boolean = false,
+): List<String> = buildList {
+    if (clearedTitle || patch?.title != null) add("title")
+    if (patch?.author != null) add("author")
+    if (patch?.description != null) add("synopsis")
+    if (patch?.tags != null) add("tags")
+    if (patch?.voice != null) add("voice")
+    if (invalidRate || patch?.rate != null) add("narration rate")
 }
 
 /** Formats the discard confirmation text for only the exact changed fields. */

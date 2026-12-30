@@ -59,10 +59,38 @@ class LargeFontLayoutTest {
         assertTrue("card is ${cardPx}px, it should have grown past 196", cardPx > 196)
         // Bounds in root are clipped by every ancestor, so a button cut off by the card would
         // report less than its full 48 dp here.
-        compose.onNodeWithText("RESUME").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
-        val resume = compose.onNodeWithText("RESUME").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("Resume").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        val resume = compose.onNodeWithText("Resume").fetchSemanticsNode().boundsInRoot
         assertTrue("RESUME ends at ${resume.bottom}, card at $cardPx", resume.bottom <= cardPx)
-        compose.onNodeWithText("14:00 LEFT").assertIsDisplayed()
+        compose.onNodeWithText("14:00 left").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(fontScale = 2f)
+    fun `a narrow phone gives the chapter its own line and the book title room for whole words`() {
+        val name = "The Clockwork Forest"
+        val story = "Chapter 42 · Beneath the canopy"
+        compose.setContent {
+            TtsRoadTheme {
+                ContinueHero(
+                    chapter.copy(title = story), fiction.copy(title = name),
+                    onOpenFiction = {}, onResume = {},
+                )
+            }
+        }
+
+        val book = compose.onNodeWithText(name, useUnmergedTree = true)
+        val chapterLabel = compose.onNodeWithText(story, useUnmergedTree = true)
+        val title = book.textLayout()
+        assertFalse("The book name was cut off", title.hasVisualOverflow)
+        assertTrue("Clockwork should fit on a single line", (0 until title.lineCount).any { line ->
+            name.substring(title.getLineStart(line), title.getLineEnd(line)).contains("Clockwork")
+        })
+        val titleBounds = book.fetchSemanticsNode().boundsInRoot
+        val chapterBounds = chapterLabel.fetchSemanticsNode().boundsInRoot
+        assertTrue(chapterBounds.top >= titleBounds.bottom)
+        assertTrue(chapterBounds.left < titleBounds.left)
+        compose.onNodeWithText("Resume").assertIsDisplayed()
     }
 
     /**
@@ -91,7 +119,7 @@ class LargeFontLayoutTest {
                 PrimaryNavigationBar(
                     selected = AppRoot.Home,
                     onSelect = {},
-                    badges = mapOf(AppRoot.Listening to 3),
+                    badges = mapOf(AppRoot.Listening to 321),
                 )
             }
         }
@@ -101,8 +129,8 @@ class LargeFontLayoutTest {
             val layout = label.textLayout()
             assertFalse("${root.label} overflows its tab", layout.hasVisualOverflow)
             assertTrue(
-                "${root.label} is ${layout.size.width}px wide in an 80px tab",
-                layout.size.width <= 80,
+                "${root.label} is ${layout.size.width}px wide after the tab’s 5dp side insets",
+                layout.size.width <= 70,
             )
         }
     }
@@ -115,18 +143,19 @@ class LargeFontLayoutTest {
                 PrimaryNavigationBar(
                     selected = AppRoot.Home,
                     onSelect = {},
-                    badges = mapOf(AppRoot.Listening to 3),
+                    badges = mapOf(AppRoot.Listening to 321),
                 )
             }
         }
 
         val badge = compose.onNodeWithTag("nav-badge", useUnmergedTree = true).assertIsDisplayed()
         val bounds = badge.fetchSemanticsNode().boundsInRoot
-        assertTrue("badge is ${bounds.width}px wide", bounds.width > 0f)
-        val layout = compose.onNodeWithText("LISTENING", useUnmergedTree = true).textLayout()
-        assertFalse("LISTENING overflows beside its badge", layout.hasVisualOverflow)
+        assertTrue("badge is ${bounds.width}px wide", bounds.width in 1f..31f)
+        assertFalse("99+ overflows the count bubble", badge.textLayout().hasVisualOverflow)
+        val layout = compose.onNodeWithText("Listening", useUnmergedTree = true).textLayout()
+        assertFalse("Listening overflows beside its badge", layout.hasVisualOverflow)
         // Both inside the Listening tab, the third quarter of the bar.
-        val label = compose.onNodeWithText("LISTENING", useUnmergedTree = true)
+        val label = compose.onNodeWithText("Listening", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         assertTrue("label starts at ${label.left}", label.left >= 160f)
         assertTrue("badge ends at ${bounds.right}", bounds.right <= 240f)
@@ -155,7 +184,7 @@ class LargeFontLayoutTest {
             }
         }
 
-        val layout = compose.onNodeWithText(chapter.title!!, useUnmergedTree = true).textLayout()
+        val layout = compose.onNodeWithText(chapter.title, useUnmergedTree = true).textLayout()
         assertEquals(2, layout.lineCount)
     }
 
@@ -168,7 +197,7 @@ class LargeFontLayoutTest {
             }
         }
 
-        val layout = compose.onNodeWithText(chapter.title!!, useUnmergedTree = true).textLayout()
+        val layout = compose.onNodeWithText(chapter.title, useUnmergedTree = true).textLayout()
         assertEquals(2, layout.lineCount)
     }
 

@@ -4,8 +4,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- The waveform rises from the crease of an open book. -->
     <path
-        android:fillColor="#FF5A1F"
-        android:pathData="M39,29 L39,79 L83,54 Z" />
+        android:fillColor="#79E0C4"
+        android:pathData="M24,46 Q24,44 26,44 L30,45 L30,61 Q45,62 54,70 Q63,62 78,61 L78,45 L82,44 Q84,44 84,46 L84,65 Q84,67 82,67 Q66,67 56,77 Q54,79 52,77 Q42,67 26,67 Q24,67 24,65 Z" />
+    <path
+        android:strokeColor="#79E0C4"
+        android:strokeLineCap="round"
+        android:strokeWidth="6"
+        android:pathData="M36,45 L36,55 M45,36 L45,57 M63,39 L63,57 M72,34 L72,55" />
+    <path
+        android:strokeColor="#F9F6EE"
+        android:strokeLineCap="round"
+        android:strokeWidth="6"
+        android:pathData="M54,28 L54,61" />
 </vector>
-

@@ -2,6 +2,34 @@
 
 Notable changes to the TTSRoad Android client.
 
+## Unreleased
+
+### Changed
+
+- TTSRoad has a new open-book icon, midnight blue and sea-glass colours, warmer text and
+  larger labels. Night mode stays black. A missing cover gets a locally drawn illustration
+  that follows the book from the shelf to the player. (#593)
+- Home puts the book, chapter, time left and Resume together. A first visit has one way into
+  Browse. Progress bars on the shelves show how much you've heard. (#593)
+- Open new chapters with the bell on Home or the first card in Listening. Preview recent
+  covers and see separate ready and waiting counts. Open a book to see its updates in order.
+  Book details put playback first and move longer information into About this book. (#593)
+- The player has one timeline, larger playback controls and a mini player with a direct skip
+  back. Browse, sign-in and Settings share the new navigation and typography. (#593)
+
+### Fixed
+
+- Home shows live progress for the current chapter. Resume keeps your paused position and
+  queue unless a newer listening position has synced from another device. You can pause
+  while audio is still buffering. (#593)
+- New chapters confirms before clearing several ready updates across books. Each action
+  shows when it’s working and ignores repeated taps until it finishes. (#593)
+- Browse keeps tag names like LitRPG intact and holds the list still when you select
+  the first tag. A link shared during an import waits until the current book is added. (#593)
+- Changing tabs or opening the player with an unsaved book edit now asks before discarding
+  it, even when the title or narration rate is unfinished. Fields scroll above the keyboard
+  without moving the top bar off screen. (#593)
+
 ## 0.26.0 — 2026-12-30
 
 ### Added

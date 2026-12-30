@@ -1,10 +1,16 @@
 package dk.perspektiva.ttsroad
 
 import android.content.Intent
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import dk.perspektiva.ttsroad.data.FictionAddResult
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -80,10 +86,48 @@ class SharedFictionLinkTest {
     @Test
     fun `a waiting link opens the add sheet with the url filled in`() {
         SharedFictionInbox.offer("https://www.royalroad.com/fiction/4")
-        compose.setContent { TtsRoadTheme { AddFictionSection(canAddByUrl = true) } }
+        compose.setContent { TtsRoadTheme { AddFictionSection(canAddByUrl = true, canUploadEpub = true) } }
 
-        compose.onNodeWithText("BOOK URL OR ID").assertIsDisplayed()
+        compose.onNodeWithText("Book URL or ID").assertIsDisplayed()
         compose.onNodeWithText("https://www.royalroad.com/fiction/4").assertIsDisplayed()
         assertNull(SharedFictionInbox.pending.value)
+    }
+
+    @Test
+    fun `a link shared during an add waits for completion and opens without submitting`() {
+        val first = "https://www.royalroad.com/fiction/5"
+        val next = "https://www.royalroad.com/fiction/6"
+        val finish = CompletableDeferred<Unit>()
+        val submitted = mutableListOf<String>()
+        SharedFictionInbox.offer(first)
+        compose.setContent {
+            TtsRoadTheme {
+                AddFictionSection(
+                    canAddByUrl = true,
+                    canUploadEpub = true,
+                    onAdd = { url, _ ->
+                        submitted += url
+                        finish.await()
+                        FictionAddResult.Added(null)
+                    },
+                )
+            }
+        }
+
+        compose.onNodeWithTag("add-book-submit").performSemanticsAction(SemanticsActions.OnClick)
+        try {
+            compose.runOnIdle {
+                assertEquals(listOf(first), submitted)
+                SharedFictionInbox.offer(next)
+            }
+            compose.onNodeWithText(first).assertExists()
+            assertEquals(next, SharedFictionInbox.pending.value)
+        } finally {
+            finish.complete(Unit)
+        }
+        compose.onNodeWithText(next).assertIsDisplayed()
+        compose.onNodeWithTag("add-book-submit").assertIsEnabled()
+        assertNull(SharedFictionInbox.pending.value)
+        assertEquals(listOf(first), submitted)
     }
 }

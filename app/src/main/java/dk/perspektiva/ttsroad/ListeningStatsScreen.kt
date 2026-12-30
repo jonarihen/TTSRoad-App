@@ -1,6 +1,5 @@
 package dk.perspektiva.ttsroad
 
-import dk.perspektiva.ttsroad.ui.labelCase
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,11 +10,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -29,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -47,6 +47,7 @@ import dk.perspektiva.ttsroad.player.parseServerInstant
 import dk.perspektiva.ttsroad.ui.AarisCard
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.AarisTag
+import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.ThinProgress
 import java.util.Date
@@ -161,7 +162,7 @@ internal fun AccountStatsSection(
 ) {
     val context = LocalContext.current
 
-    MetaText(text = "// On your account", color = AarisColor.Accent)
+    MetaHeading(text = "On your account", color = AarisColor.Accent)
     when {
         !supported -> EmptyCard(
             "This server does not publish listening statistics. Everything above is worked out " +
@@ -190,8 +191,8 @@ internal fun AccountStatsSection(
                     text = error ?: "Could not load your listening statistics",
                     color = AarisColor.Danger,
                 )
-                OutlinedButton(onClick = onRetry, shape = RectangleShape) {
-                    Text(labelCase("Retry"))
+                OutlinedButton(onClick = onRetry) {
+                    Text("Retry")
                 }
             }
         }
@@ -207,7 +208,7 @@ internal fun AccountStatsSection(
             // A refresh over a payload already on screen is a hairline, not a spinner: the numbers
             // below stay readable while it runs.
             if (isLoading) {
-                ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
             error?.let { MetaText(text = it, color = AarisColor.Danger) }
             ListeningTotalsCard(stats = stats)
@@ -498,7 +499,7 @@ internal fun WrappedEntryCard(onOpen: () -> Unit) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MetaText(text = "// Wrapped", color = AarisColor.Accent)
+            MetaHeading(text = "Wrapped", color = AarisColor.Accent)
             Text(text = "Your year in stories", style = MaterialTheme.typography.titleMedium)
             MetaText(
                 text = "Your top stories, your listening clock and your biggest day, one card at a time.",

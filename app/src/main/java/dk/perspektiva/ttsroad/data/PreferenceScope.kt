@@ -24,18 +24,13 @@ object PreferenceScope {
         "Kept on this phone. This server cannot hold reader settings on your account."
     }
 
-    /**
-     * The four device player keys — speed, skip interval, skip silence, volume boost.
-     *
-     * Deliberately never synced: see `AccountPreferences.kt`. The line exists because "kept across
-     * restarts" was all the old copy said, which left the reader of it to assume either answer.
-     */
-    const val DevicePlayer: String = "Kept on this phone, not on your account."
+    /** Local playback and appearance settings stay on the phone across restarts. */
+    const val DevicePlayer: String = "Saved on this phone only."
 
     /** A setting that follows the account whenever the server can hold it. */
     fun account(syncsWithAccount: Boolean): String = if (syncsWithAccount) {
-        "Follows your account, so the browser agrees."
+        "Syncs with your account."
     } else {
-        "Kept on this phone. This server cannot hold it on your account."
+        "$DevicePlayer Your server can’t sync this setting."
     }
 }

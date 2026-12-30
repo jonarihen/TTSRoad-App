@@ -6,17 +6,17 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,8 +42,6 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -50,7 +51,6 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.DragInteraction
@@ -58,8 +58,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -68,9 +68,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
@@ -78,10 +78,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.PlainTooltip
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -93,14 +89,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -124,14 +117,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -140,7 +130,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
@@ -156,10 +145,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -168,7 +155,6 @@ import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import dk.perspektiva.ttsroad.widget.NowPlayingWidget
 import java.time.Instant
 import java.time.ZoneId
@@ -189,6 +175,7 @@ import dk.perspektiva.ttsroad.data.ChapterFilter
 import dk.perspektiva.ttsroad.data.ChapterStatus
 import dk.perspektiva.ttsroad.data.Bookmark
 import dk.perspektiva.ttsroad.data.CapabilityCatalog
+import dk.perspektiva.ttsroad.data.ChapterNotificationFiction
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.DefaultMaxEpubBytes
 import dk.perspektiva.ttsroad.data.DeviceSession
@@ -197,7 +184,6 @@ import dk.perspektiva.ttsroad.data.EbookExportResult
 import dk.perspektiva.ttsroad.data.FictionAddResult
 import dk.perspektiva.ttsroad.data.FictionEditResult
 import dk.perspektiva.ttsroad.data.FictionMetadataDraft
-import dk.perspektiva.ttsroad.data.FictionNotificationSettings
 import dk.perspektiva.ttsroad.data.defersRenarration
 import dk.perspektiva.ttsroad.data.chapterDeleteWarning
 import dk.perspektiva.ttsroad.player.parseServerInstant
@@ -221,9 +207,7 @@ import dk.perspektiva.ttsroad.data.formatDiscardBody
 import dk.perspektiva.ttsroad.data.renarrateConfirmation
 import dk.perspektiva.ttsroad.data.renarrateSubtitle
 import dk.perspektiva.ttsroad.data.renarrateWarning
-import dk.perspektiva.ttsroad.data.shortVoiceName
 import dk.perspektiva.ttsroad.data.parseSyncLimit
-import dk.perspektiva.ttsroad.data.probeableBaseUrl
 import dk.perspektiva.ttsroad.data.SyncDirection
 import dk.perspektiva.ttsroad.data.SyncMode
 import dk.perspektiva.ttsroad.data.VoiceCatalogue
@@ -264,9 +248,6 @@ import dk.perspektiva.ttsroad.data.formatExpiresIn
 import dk.perspektiva.ttsroad.data.formatServerTimestamp
 import dk.perspektiva.ttsroad.data.FeedsResponse
 import dk.perspektiva.ttsroad.data.LibraryFeed
-import dk.perspektiva.ttsroad.data.LibraryProgress
-import dk.perspektiva.ttsroad.data.LibraryScopeAll
-import dk.perspektiva.ttsroad.data.LoginResult
 import dk.perspektiva.ttsroad.data.MaintenanceResponse
 import dk.perspektiva.ttsroad.data.PollScope
 import dk.perspektiva.ttsroad.data.pollConfirmation
@@ -281,7 +262,6 @@ import dk.perspektiva.ttsroad.data.ReaderTheme
 import dk.perspektiva.ttsroad.data.SearchGroup
 import dk.perspektiva.ttsroad.data.SearchHit
 import dk.perspektiva.ttsroad.data.SearchResponse
-import dk.perspektiva.ttsroad.data.ServerCapabilities
 import dk.perspektiva.ttsroad.data.DefaultSkipIntervalMs
 import dk.perspektiva.ttsroad.data.DefaultSkipSilence
 import dk.perspektiva.ttsroad.data.DownloadPrefs
@@ -299,10 +279,8 @@ import dk.perspektiva.ttsroad.data.signOut
 import dk.perspektiva.ttsroad.data.unsyncedSignOutMessage
 import dk.perspektiva.ttsroad.data.SkipIntervalOptionsMs
 import dk.perspektiva.ttsroad.data.SleepTimerDefaultOptions
+import dk.perspektiva.ttsroad.data.SleepAutoArmEndHour
 import dk.perspektiva.ttsroad.data.SleepAutoArmOptions
-import dk.perspektiva.ttsroad.data.speedOptions
-import dk.perspektiva.ttsroad.data.canStepSpeed
-import dk.perspektiva.ttsroad.data.stepSpeed
 import dk.perspektiva.ttsroad.data.TextSpan
 import dk.perspektiva.ttsroad.data.VolumeBoost
 import dk.perspektiva.ttsroad.data.formatReaderFontScale
@@ -331,10 +309,7 @@ import dk.perspektiva.ttsroad.data.sortedForBrowsing
 import dk.perspektiva.ttsroad.data.voiceChangeConsequence
 import dk.perspektiva.ttsroad.data.voiceRateProblem
 import dk.perspektiva.ttsroad.data.withNarration
-import dk.perspektiva.ttsroad.download.ChapterDownload
 import dk.perspektiva.ttsroad.download.ChapterDownloadState
-import dk.perspektiva.ttsroad.download.OfflineListening
-import dk.perspektiva.ttsroad.download.FictionDownloadSummary
 import dk.perspektiva.ttsroad.download.fictionDownloadSummary
 import dk.perspektiva.ttsroad.download.formatStorageSize
 import dk.perspektiva.ttsroad.download.chapterIn
@@ -344,7 +319,6 @@ import dk.perspektiva.ttsroad.download.streamingCacheChoiceLabel
 import dk.perspektiva.ttsroad.media.PronunciationReportOutcome
 import dk.perspektiva.ttsroad.media.pronunciationReportOutcomeFor
 import dk.perspektiva.ttsroad.media.pronunciationWordAt
-import dk.perspektiva.ttsroad.media.resumeChapterIn
 import dk.perspektiva.ttsroad.media.TtsRoadMediaIds
 import dk.perspektiva.ttsroad.nav.SettingsCategory
 import dk.perspektiva.ttsroad.nav.AppScreen
@@ -359,19 +333,16 @@ import dk.perspektiva.ttsroad.nav.rootBackStack
 import dk.perspektiva.ttsroad.nav.saveKey
 import dk.perspektiva.ttsroad.nav.switchToRoot
 import dk.perspektiva.ttsroad.nav.withFiction
-import dk.perspektiva.ttsroad.player.FictionListeningSummary
 import dk.perspektiva.ttsroad.player.fictionListeningSummary
 import dk.perspektiva.ttsroad.player.jumpBackAndOffer
 import dk.perspektiva.ttsroad.player.jumpBackOptions
 import dk.perspektiva.ttsroad.player.excerptAt
-import dk.perspektiva.ttsroad.player.formatListeningSpan
 import dk.perspektiva.ttsroad.player.HistorySnapshot
 import dk.perspektiva.ttsroad.player.jumpBackTo
 import dk.perspektiva.ttsroad.player.breadcrumbSnapshot
 import dk.perspektiva.ttsroad.player.mergeBreadcrumbs
 import dk.perspektiva.ttsroad.player.SleepTimeMatch
 import dk.perspektiva.ttsroad.player.matchSleepTime
-import dk.perspektiva.ttsroad.player.listeningSpanAtSpeed
 import dk.perspektiva.ttsroad.player.remainingMs
 import dk.perspektiva.ttsroad.player.remainingMsAtSpeed
 import dk.perspektiva.ttsroad.player.BookmarkMarker
@@ -392,21 +363,18 @@ import dk.perspektiva.ttsroad.ui.AarisTag
 import dk.perspektiva.ttsroad.ui.ErrorDetails
 import dk.perspektiva.ttsroad.ui.ErrorLine
 import dk.perspektiva.ttsroad.ui.lastErrorDetailsFor
+import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.SectionHeader
-import dk.perspektiva.ttsroad.ui.labelCase
 import dk.perspektiva.ttsroad.ui.ReaderPalette
 import dk.perspektiva.ttsroad.ui.readerPalette
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
-import dk.perspektiva.ttsroad.ui.ThinProgress
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import dk.perspektiva.ttsroad.core.LastError
 import dk.perspektiva.ttsroad.core.diagnosticsReport
 import dk.perspektiva.ttsroad.ui.copyToClipboard
 import dk.perspektiva.ttsroad.update.installedSignerDigests
-import dk.perspektiva.ttsroad.update.ReleaseInfo
 import dk.perspektiva.ttsroad.update.UpdatePreferences
 import dk.perspektiva.ttsroad.update.UpdateState
 import dk.perspektiva.ttsroad.update.shouldAnnounceUpdate
@@ -433,6 +401,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Let the current palette extend behind both system bars, including on phones
+        // that still default to opaque bars. Both palettes need light system icons.
+        val systemBars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = systemBars, navigationBarStyle = systemBars)
         // Pick up any download that was still running when the app was last killed. Done from the
         // activity because the process is in the foreground here, so starting the service is allowed.
         ServiceLocator.offlineDownloads(this).resumeUnfinished()
@@ -685,7 +657,9 @@ private fun TtsRoadApp(
 
     CompositionLocalProvider(LocalServerUrl provides session?.serverUrl.orEmpty()) {
         when {
-            session == null -> Unit
+            session == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                RoadMark(Modifier.size(108.dp))
+            }
             !session.isLoggedIn -> LoginScreen(repository = repository, session = session)
             else -> MainScaffold(
                 session = session,
@@ -769,390 +743,6 @@ internal fun resolvedSession(
     return session
 }
 
-/**
- * Why the login form is in front of the user: a failed attempt, or the server's word on why the
- * session ended. A polite live region (#352): a blind user who pressed SIGN IN otherwise heard
- * nothing at all, and the form simply seemed to hang.
- */
-@Composable
-internal fun LoginNotice(text: String) {
-    Text(
-        text = text,
-        color = MaterialTheme.colorScheme.error,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-    )
-}
-
-@Composable
-internal fun LoginScreen(repository: TtsRoadRepository, session: SessionState) {
-    val scope = rememberCoroutineScope()
-    // Empty rather than pre-filled with "https://": a pasted address used to land after the
-    // pre-filled scheme as https://https://… (#361). normalizeBaseUrl assumes https:// anyway.
-    var serverUrl by remember { mutableStateOf(session.serverUrl) }
-    // The last account used on this phone, or nothing: a pre-filled "admin" left people who were
-    // only given a password unsure whether to change it (#362).
-    var username by remember { mutableStateOf(session.username.orEmpty()) }
-    var password by remember { mutableStateOf("") }
-    var deviceName by remember { mutableStateOf("${Build.MANUFACTURER} ${Build.MODEL}".trim()) }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var totpCode by remember { mutableStateOf("") }
-    var twoFactorRequired by remember { mutableStateOf(false) }
-    var isBusy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var errorDetails by remember { mutableStateOf<String?>(null) }
-    var showPassword by remember { mutableStateOf(false) }
-    val sessionEnd by repository.sessionEnd.collectAsStateWithLifecycle()
-    // A failed attempt has more to say than "your old token went stale", so it wins. Otherwise the
-    // server's own wording explains which of expiry, revocation or a reset put the user here.
-    val notice = error ?: sessionEnd?.message
-    var probed by remember { mutableStateOf<ServerCapabilities?>(null) }
-    var unreachable by remember { mutableStateOf(false) }
-
-    // Capability discovery is public, so the URL can be checked before any credentials are typed.
-    // Only once the host could be a real one (#361), and debounced, because "https://n" is usually
-    // on its way to "https://nas" and a finished-looking "home.ex" to "home.example.dk" (#513).
-    // No answer at all is said quietly once typing pauses; it never blocks Sign in, since the
-    // server may simply not be up yet. A 404 is an older server and stays silent.
-    val probeUrl = remember(serverUrl) { probeableBaseUrl(serverUrl) }
-    LaunchedEffect(probeUrl) {
-        probed = null
-        unreachable = false
-        val url = probeUrl ?: return@LaunchedEffect
-        delay(800)
-        val found = repository.resolvedCapabilitiesFor(url)
-        probed = found?.takeIf { it.serverVersion != null }
-        unreachable = found == null
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        MetaText(text = "// Sign in", color = AarisColor.Accent)
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "TTSROAD",
-            modifier = Modifier.semantics { heading() },
-            style = MaterialTheme.typography.displaySmall,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        MetaText(text = "Connect to your private server")
-        Spacer(modifier = Modifier.height(28.dp))
-        OutlinedTextField(
-            value = serverUrl,
-            onValueChange = { serverUrl = it },
-            label = { Text(labelCase("Server address")) },
-            placeholder = { Text("https://ttsroad.example.com") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Uri,
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-            ),
-            supportingText = probed?.let { found ->
-                { MetaText(text = "${found.serverName} ${found.serverVersion}", color = AarisColor.Accent) }
-            } ?: if (unreachable) {
-                { MetaText(text = "Can't reach this address yet") }
-            } else {
-                null
-            },
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        OutlinedTextField(
-            value = username,
-            onValueChange = { username = it },
-            label = { Text(labelCase("Username")) },
-            placeholder = { Text("The username you were given") },
-            singleLine = true,
-            isError = error != null,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            label = { Text(labelCase("Password")) },
-            singleLine = true,
-            isError = error != null,
-            modifier = Modifier.fillMaxWidth().then(
-                error?.let { message -> Modifier.semantics { error(message) } } ?: Modifier,
-            ),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                TextButton(
-                    onClick = { showPassword = !showPassword },
-                    modifier = Modifier.semantics {
-                        contentDescription = if (showPassword) "Hide password" else "Show password"
-                    },
-                ) { Text(labelCase(if (showPassword) "Hide" else "Show")) }
-            },
-        )
-        // The device name only labels this sign-in under Device sessions, and the default is fine;
-        // shown up front it read like one more thing that had to be filled in (#362).
-        TextButton(
-            onClick = { showAdvanced = !showAdvanced },
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) {
-            MetaText(
-                text = if (showAdvanced) "Hide advanced" else "Advanced",
-                color = AarisColor.Accent,
-            )
-        }
-        if (showAdvanced) {
-            OutlinedTextField(
-                value = deviceName,
-                onValueChange = { deviceName = it },
-                label = { Text(labelCase("Phone name (optional)")) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                supportingText = { MetaText(text = "How this phone is listed under Device sessions") },
-            )
-        }
-        if (twoFactorRequired) {
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
-                value = totpCode,
-                onValueChange = { totpCode = it },
-                label = { Text(labelCase("Sign-in code")) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                supportingText = {
-                    MetaText(text = "The code from your authenticator app, or a recovery code")
-                },
-            )
-        }
-        notice?.let {
-            Spacer(modifier = Modifier.height(12.dp))
-            LoginNotice(text = it)
-            if (error != null) ErrorDetails(details = errorDetails)
-        }
-        Spacer(modifier = Modifier.height(20.dp))
-        Button(
-            onClick = {
-                scope.launch {
-                    isBusy = true
-                    error = null
-                    errorDetails = null
-                    val result = repository.login(
-                        baseUrl = serverUrl,
-                        username = username,
-                        password = password,
-                        deviceName = deviceName,
-                        totpCode = if (twoFactorRequired) totpCode else null,
-                    )
-                    when (result) {
-                        LoginResult.Success -> Unit // session change navigates away
-                        LoginResult.TotpRequired -> {
-                            error = if (twoFactorRequired && totpCode.isNotBlank()) {
-                                "Invalid authentication code"
-                            } else {
-                                null
-                            }
-                            twoFactorRequired = true
-                        }
-
-                        is LoginResult.Failure -> {
-                            error = result.message
-                            errorDetails = result.details
-                        }
-                    }
-                    isBusy = false
-                }
-            },
-            enabled = !isBusy && serverUrl.isNotBlank() && username.isNotBlank() &&
-                password.isNotBlank() && (!twoFactorRequired || totpCode.isNotBlank()),
-            shape = RectangleShape,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                labelCase(
-                    when {
-                        isBusy && twoFactorRequired -> "Checking code"
-                        isBusy -> "Signing in"
-                        twoFactorRequired -> "Check code"
-                        else -> "Sign in"
-                    },
-                ),
-            )
-        }
-    }
-}
-
-/** Stable chrome: BACK when nested, then the title; primary destinations live below the content. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun AppTopBar(title: String, canGoBack: Boolean, onBack: () -> Unit) {
-    Column {
-        TopAppBar(
-            title = {
-                Text(
-                    text = labelCase(title),
-                    modifier = Modifier.semantics { heading() },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            },
-            navigationIcon = {
-                if (canGoBack) {
-                    TextButton(onClick = onBack) { Text(labelCase("Back")) }
-                }
-            },
-            actions = {},
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = AarisColor.Bg,
-                titleContentColor = AarisColor.Ink,
-                navigationIconContentColor = AarisColor.Accent,
-                actionIconContentColor = AarisColor.Muted,
-            ),
-        )
-        HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-    }
-}
-
-/**
- * AARIS-shaped bottom navigation: four equal, square-edged, 56 dp tab targets.
- *
- * [badges] puts a count beside a tab's label — today only Listening, for new chapters that can be
- * played (#346). Zero draws nothing.
- */
-@Composable
-internal fun PrimaryNavigationBar(
-    selected: AppRoot,
-    onSelect: (AppRoot) -> Unit,
-    badges: Map<AppRoot, Int> = emptyMap(),
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(AarisColor.BgRaise)
-            .navigationBarsPadding(),
-    ) {
-        HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectableGroup(),
-        ) {
-            AppRoot.entries.forEach { root ->
-                val isSelected = root == selected
-                // The label is centred with padding rather than between two weighted spacers,
-                // and that is the whole bug fix. A Column with a weighted child expands to its
-                // *maximum* height constraint, and Scaffold measures `bottomBar` with the entire
-                // screen available — so this bar rendered 360 dp tall on a 360 dp screen, and the
-                // body's bottom inset became the height of the window. Every destination was laid
-                // out off-screen, which reads as "the tabs do nothing".
-                //
-                // Padding keeps the 56 dp target, keeps the accent rule pinned to the top edge,
-                // and still grows at a large display size instead of clipping the label.
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 56.dp)
-                        .selectable(
-                            selected = isSelected,
-                            role = Role.Tab,
-                            onClick = { onSelect(root) },
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .background(if (isSelected) AarisColor.Accent else Color.Transparent),
-                    )
-                    val badge = badges[root] ?: 0
-                    // A FlowRow, so the badge drops under the label when the two do not fit side
-                    // by side. In a Row the shrink-to-fit label took the whole tab at 200 % font
-                    // and squeezed the badge to nothing; sharing the width instead would have
-                    // needed the label smaller than anyone can read.
-                    FlowRow(
-                        modifier = Modifier.padding(vertical = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        NavigationTabLabel(
-                            text = labelCase(root.sentenceLabel),
-                            color = if (isSelected) AarisColor.Accent else AarisColor.Muted,
-                        )
-                        if (badge > 0) NavigationCountBadge(badge)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * A tab label that shrinks to fit its quarter of the bar instead of being cut off (#354).
- *
- * At 200 % font "LISTENING" is far wider than a quarter of a 320 dp phone, and one word cannot
- * wrap without splitting it mid-letter. It is drawn at the theme's size, scaled with the user's
- * font setting, until that no longer fits, and then steps down until it does. At ordinary font
- * sizes it never shrinks.
- */
-@Composable
-private fun NavigationTabLabel(text: String, color: Color) {
-    val style = MaterialTheme.typography.labelMedium
-    BasicText(
-        text = text,
-        style = style.copy(color = color),
-        maxLines = 1,
-        softWrap = false,
-        autoSize = TextAutoSize.StepBased(
-            minFontSize = NavigationTabLabelMinSize,
-            maxFontSize = style.fontSize,
-            stepSize = 0.5.sp,
-        ),
-    )
-}
-
-private val NavigationTabLabelMinSize = 6.sp
-
-/**
- * A square accent count, the AARIS stand-in for a Material badge. Capped at 99+ so it never
- * pushes a tab label out of a narrow phone's quarter of the bar.
- *
- * The spoken form says what is counted; the digits alone would read as part of the tab's name.
- */
-@Composable
-private fun NavigationCountBadge(count: Int) {
-    val spoken = if (count == 1) "1 new chapter ready" else "$count new chapters ready"
-    Text(
-        // "new" is spelled out so the bare number is not mistaken for part of the tab name.
-        text = (if (count > 99) "99+" else count.toString()) + " new",
-        modifier = Modifier
-            .testTag("nav-badge")
-            .semantics { contentDescription = spoken }
-            .background(AarisColor.Accent)
-            .padding(horizontal = 4.dp, vertical = 1.dp),
-        style = MaterialTheme.typography.labelSmall,
-        color = AarisColor.Bg,
-        maxLines = 1,
-    )
-}
-
-/** The mini player belongs above navigation, so the two never compete for the system-bar inset. */
-@Composable
-internal fun AppBottomBar(
-    selected: AppRoot,
-    onSelect: (AppRoot) -> Unit,
-    miniPlayer: (@Composable () -> Unit)? = null,
-    badges: Map<AppRoot, Int> = emptyMap(),
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        miniPlayer?.invoke()
-        PrimaryNavigationBar(selected = selected, onSelect = onSelect, badges = badges)
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MainScaffold(
@@ -1185,7 +775,9 @@ internal fun MainScaffold(
     val owner = remember(session.username, session.serverInstanceId) { notificationSessionKey(session) }
     val stateHolder = androidx.compose.runtime.key(owner) { rememberSaveableStateHolder() }
     val popBackStack = {
-        stateHolder.removeState(screen.saveKey)
+        // During restoration, the editor has not mounted yet and its saved draft may be the
+        // only copy. Keep it for this account if the listener leaves while the book is loading.
+        if (screen !is AppScreen.FictionEdit || !screen.reload) stateHolder.removeState(screen.saveKey)
         onBack()
     }
     // Same bookkeeping as popping: the entry being replaced is gone for good, so its saved state
@@ -1195,16 +787,18 @@ internal fun MainScaffold(
         stateHolder.removeState(screen.saveKey)
         onReplaceScreen(next)
     }
-    var editorDirty by remember(screen.saveKey) { mutableStateOf(false) }
-    var editorIsBusy by remember(screen.saveKey) { mutableStateOf(false) }
-    var editorBackRequest by remember(screen.saveKey) { mutableStateOf(0) }
-    val requestBack: () -> Unit = {
+    val editorExit = remember(screen.saveKey) { EditorExit() }
+    val requestBack: () -> Unit = { editorExit.request(popBackStack) }
+    fun openDestination(navigate: () -> Unit) {
         if (screen is AppScreen.FictionEdit) {
-            if (!editorIsBusy) {
-                if (editorDirty) editorBackRequest++ else popBackStack()
+            editorExit.request {
+                // Remove the draft before an alternate destination is pushed. Otherwise backing
+                // out of the player can resurrect the text the listener just chose to discard.
+                popBackStack()
+                navigate()
             }
         } else {
-            popBackStack()
+            navigate()
         }
     }
     BackHandler(enabled = canGoBack, onBack = requestBack)
@@ -1216,10 +810,10 @@ internal fun MainScaffold(
         preferences.prefs.map { it.skipIntervalMs }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = DefaultSkipIntervalMs)
     val title = when (screen) {
-        is AppScreen.Fiction -> screen.fiction.title
+        is AppScreen.Fiction -> "Book details"
         is AppScreen.FictionEdit -> "Edit details"
         AppScreen.Library -> session.serverName
-        AppScreen.Fictions -> "All books"
+        AppScreen.Fictions -> "Browse books"
         AppScreen.Listening -> "Listening"
         AppScreen.Player -> "Now playing"
         is AppScreen.Reader -> screen.title
@@ -1246,12 +840,25 @@ internal fun MainScaffold(
     Scaffold(
         containerColor = AarisColor.Bg,
         topBar = {
-            AppTopBar(title = title, canGoBack = canGoBack, onBack = requestBack)
+            AppTopBar(
+                title = title,
+                canGoBack = canGoBack,
+                onBack = requestBack,
+                home = screen == AppScreen.Library,
+                readyChapters = newChapters.ready,
+                onOpenNewChapters = if (screen == AppScreen.Library &&
+                    canUseChapterNotifications(scaffoldCapabilities, session, scaffoldCapabilitiesResolved)
+                ) {
+                    { onScreenChange(AppScreen.NewChapters) }
+                } else {
+                    null
+                },
+            )
         },
         bottomBar = {
             AppBottomBar(
                 selected = selectedRoot,
-                onSelect = onRootChange,
+                onSelect = { root -> openDestination { onRootChange(root) } },
                 // Ready only: a converting chapter is a promise, not something to go and hear. The
                 // server's count, over every open notice — the rows are one capped page.
                 badges = mapOf(AppRoot.Listening to newChapters.ready),
@@ -1261,8 +868,10 @@ internal fun MainScaffold(
                             state = playerState,
                             playbackController = playbackController,
                             skipIntervalMs = skipIntervalMs,
-                            onExpand = { onScreenChange(AppScreen.Player) },
-                            onOpenGapBook = openGapBook?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == gapBookId },
+                            onExpand = { openDestination { onScreenChange(AppScreen.Player) } },
+                            onOpenGapBook = openGapBook
+                                ?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == gapBookId }
+                                ?.let { open -> { openDestination(open) } },
                         )
                     }
                 } else {
@@ -1270,7 +879,16 @@ internal fun MainScaffold(
                 },
             )
         },
-    ) { padding ->
+    ) { bars ->
+        // The keyboard covers the mini player and navigation. Only reserve whichever
+        // is taller so focused fields can scroll into view without a second bottom gap.
+        val keyboard = WindowInsets.ime.asPaddingValues()
+        val padding = remember(bars, keyboard) {
+            object : PaddingValues by bars {
+                override fun calculateBottomPadding() =
+                    maxOf(bars.calculateBottomPadding(), keyboard.calculateBottomPadding() + 8.dp)
+            }
+        }
         val restoreId = when (screen) {
             is AppScreen.Fiction -> screen.fiction.id.takeIf { screen.reload }
             is AppScreen.FictionEdit -> screen.fiction.id.takeIf { screen.reload }
@@ -1316,6 +934,9 @@ internal fun MainScaffold(
                     onOpenNewChapters = { onScreenChange(AppScreen.NewChapters) },
                     unreadNewChapters = newChapters.unread,
                     readyNewChapters = newChapters.ready,
+                    updateBooks = remember(newChapters.rows) {
+                        newChapters.rows.asSequence().map { it.fiction }.distinctBy { it.id }.take(3).toList()
+                    },
                 )
 
                 is AppScreen.Fiction -> FictionScreen(
@@ -1345,9 +966,7 @@ internal fun MainScaffold(
                     // screen behind the editor is already correct when the editor closes.
                     onFictionChanged = onFictionUpdated,
                     onDone = popBackStack,
-                    externalBackRequest = editorBackRequest,
-                    onDirtyChange = { editorDirty = it },
-                    onBusyChange = { editorIsBusy = it },
+                    exit = editorExit,
                 )
 
                 AppScreen.Player -> PlayerScreen(
@@ -1581,32 +1200,27 @@ internal fun LibraryScreen(
                 errorDetails = state.errorDetails,
                 onRefresh = cache::refreshLibrary,
             ) {
+                val shelfInset = Modifier.padding(horizontal = 16.dp)
                 LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(28.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    // This list used to open with an "Audio stopped at 23:49 / RESUME THERE" card
-                    // (#564). The same jump is in the player's jump-back sheet, which is where a
-                    // listener who wants it goes looking; here it sat above the shelf every morning
-                    // for people who never pressed it.
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SectionHeader(
-                                kicker = "01",
-                                title = "Continue listening",
-                                actionLabel = "Refresh",
-                                onAction = cache::refreshLibrary,
-                            )
-                            if (library.continueListening.isEmpty()) {
-                                EmptyCard("No active chapters", FindSomethingLabel, onBrowseFictions)
-                            } else {
-                                val hero = library.continueListening.first()
-                                val heroFiction = fictionForChapter(hero)
+                    if (library.continueListening.isEmpty() && library.fictions.isEmpty() && library.recentChapters.isEmpty()) {
+                        item(key = "welcome") {
+                            Box(shelfInset) { EmptyLibrary(onBrowse = onBrowseFictions) }
+                        }
+                    }
+                    library.continueListening.firstOrNull()?.let { hero ->
+                        item(key = "continue") {
+                            val heroFiction = fictionForChapter(hero)
+                            Column(shelfInset, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ShelfHeading("Continue listening", cache::refreshLibrary)
                                 ContinueHero(
                                     chapter = hero,
                                     fiction = heroFiction,
+                                    playback = playbackController.state,
+                                    onOpenPlayer = onOpenPlayer,
                                     onOpenFiction = { heroFiction?.let(onOpenFiction) },
                                     onResume = {
                                         scope.launch {
@@ -1616,67 +1230,55 @@ internal fun LibraryScreen(
                                     },
                                 )
                                 HomeOfflineListening(hero, playbackController, LocalServerUrl.current)
-                                if (library.continueListening.size > 1) {
-                                    HorizontalChapterRail(
-                                        chapters = library.continueListening.drop(1),
-                                        fictionForChapter = fictionForChapter,
-                                        keyPrefix = "continue",
-                                        onOpenFiction = onOpenFiction,
-                                    )
-                                }
                             }
                         }
                     }
-
-                    item {
+                    if (library.continueListening.size > 1) item(key = "more-in-progress") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            // The order, not "Browse all", is the action here. Browse is already a
-                            // root in the navigation bar, so spending this slot on a second way to
-                            // reach it buys nothing; ordering the shelf could not be done from this
-                            // screen at all, which is the complaint (#243).
-                            SectionHeader(
-                                kicker = "02",
-                                title = "Books",
-                                actionLabel = settings.sort.label.takeIf { library.fictions.isNotEmpty() },
-                                onAction = { sortSheetOpen = true }.takeIf { library.fictions.isNotEmpty() },
+                            SectionHeader(title = "In progress", modifier = shelfInset)
+                            HorizontalChapterRail(
+                                chapters = library.continueListening.drop(1),
+                                fictionForChapter = fictionForChapter,
+                                keyPrefix = "continue",
+                                onOpenFiction = onOpenFiction,
                             )
-                            if (library.fictions.isEmpty()) {
-                                EmptyCard("No books found", FindSomethingLabel, onBrowseFictions)
-                            } else {
-                                HorizontalFictionRail(
-                                    fictions = sortedFictions,
-                                    onOpenFiction = onOpenFiction,
-                                    state = fictionRailState,
-                                )
-                            }
                         }
                     }
-
-                    item {
+                    if (library.fictions.isNotEmpty()) item(key = "shelf") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionHeader(
+                                title = "Your books",
+                                modifier = shelfInset,
+                                actionLabel = settings.sort.label,
+                                onAction = { sortSheetOpen = true },
+                            )
+                            HorizontalFictionRail(
+                                fictions = sortedFictions,
+                                onOpenFiction = onOpenFiction,
+                                state = fictionRailState,
+                            )
+                        }
+                    }
+                    if (library.recentChapters.isNotEmpty()) item(key = "recent") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SectionHeader(kicker = "03", title = "Recent")
-                            if (library.recentChapters.isEmpty()) {
-                                EmptyCard("No recent chapters")
-                            } else {
-                                HorizontalChapterRail(
-                                    chapters = library.recentChapters,
-                                    fictionForChapter = fictionForChapter,
-                                    keyPrefix = "recent",
-                                    onOpenFiction = onOpenFiction,
-                                )
-                            }
+                            SectionHeader(title = "Recent chapters", modifier = shelfInset)
+                            HorizontalChapterRail(
+                                chapters = library.recentChapters,
+                                fictionForChapter = fictionForChapter,
+                                keyPrefix = "recent",
+                                onOpenFiction = onOpenFiction,
+                            )
                         }
                     }
                     if (capabilities.libraryEndings) item(key = "endings") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SectionHeader(kicker = "04", title = "Stopped books")
+                        Column(shelfInset, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetaHeading("Stopped books")
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 BookEnding.entries.forEach { ending ->
                                     OutlinedButton(
                                         onClick = { stoppedShelf = ending },
-                                        shape = RectangleShape,
                                         modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                                    ) { Text(labelCase(ending.title)) }
+                                    ) { Text(if (ending == BookEnding.Dnf) "Did not finish" else ending.title) }
                                 }
                             }
                         }
@@ -1732,9 +1334,7 @@ private fun RefreshablePane(
             .padding(padding),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (isRefreshing) {
-                ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
-            }
+            // PullToRefreshBox already indicates ongoing work without moving the content.
             // A refresh that failed while content is already loaded is a notice, not a takeover.
             error?.let {
                 MetaText(
@@ -2390,7 +1990,8 @@ private fun FictionScreen(
                             )
                         }
                         Spacer(modifier = Modifier.height(16.dp))
-                        SectionHeader(kicker = "CH", title = "Chapters")
+                        SectionHeader(title = "Chapters")
+                        Spacer(modifier = Modifier.height(8.dp))
                         ChapterListControls(
                             filter = filter,
                             ascending = ascending,
@@ -2457,9 +2058,9 @@ private fun FictionScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             EmptyCard(
                                 message = if (chapterQuery.isBlank()) {
-                                    "// No chapters match this filter"
+                                    "No chapters match this filter"
                                 } else {
-                                    "// No chapter matches \"$chapterQuery\""
+                                    "No chapter matches \"$chapterQuery\""
                                 },
                             )
                         }
@@ -2561,12 +2162,12 @@ private fun FictionScreen(
 
             confirmDeleteChapter?.let { chapter ->
                 ConfirmDialog(
-                    title = labelCase("Delete this chapter?"),
+                    title = "Delete this chapter?",
                     // Specific rather than generic, for the same reason DELETE FICTION is: this is
                     // not scoped to one account, and there is no undo. What comes back afterwards
                     // depends on where the book's chapters come from (#573).
                     body = chapterDeleteWarning(chapter.resolvedTitle, shownFiction.sourceType),
-                    confirmLabel = labelCase("Delete"),
+                    confirmLabel = "Delete",
                     onDismiss = { confirmDeleteChapter = null },
                     onConfirm = {
                         confirmDeleteChapter = null
@@ -2780,13 +2381,13 @@ private fun FictionScreen(
 
             if (confirmRotateFeed) {
                 ConfirmDialog(
-                    title = labelCase("Regenerate this feed link?"),
+                    title = "Regenerate this feed link?",
                     // Deliberately not the same warning as the account links: this token is shared
                     // by everyone subscribed to the fiction, so the blast radius is not just you.
                     body = "This book's feed URL is replaced. Every podcast app subscribed to it — " +
                         "on any account — stops receiving new chapters until it is given the new " +
                         "link. No audio or progress is lost.",
-                    confirmLabel = labelCase("Regenerate"),
+                    confirmLabel = "Regenerate",
                     onDismiss = { confirmRotateFeed = false },
                     onConfirm = {
                         confirmRotateFeed = false
@@ -2804,11 +2405,11 @@ private fun FictionScreen(
 
             if (confirmReconvert) {
                 ConfirmDialog(
-                    title = labelCase("Re-narrate every chapter?"),
+                    title = "Re-narrate every chapter?",
                     // What this costs changed with server 1.6.0: finished chapters now keep
                     // playing until each is redone. The wording follows the server signed in to.
                     body = renarrateWarning(shownFiction.totalChapters, capabilities.defersRenarration),
-                    confirmLabel = labelCase("Re-narrate"),
+                    confirmLabel = "Re-narrate",
                     onDismiss = { confirmReconvert = false },
                     onConfirm = {
                         confirmReconvert = false
@@ -2821,14 +2422,14 @@ private fun FictionScreen(
 
             if (confirmDelete) {
                 ConfirmDialog(
-                    title = "DELETE ${fiction.title.uppercase()}?",
+                    title = "Delete ${fiction.title}?",
                     // Deliberately specific rather than a generic "are you sure". Deleting a fiction
                     // is not scoped to this account: it destroys the audio and every listener's
                     // saved position, and there is no undo.
                     body = "This deletes the book, all ${fiction.totalChapters} chapters and " +
                         "their audio from the server, for everyone — including saved positions and " +
                         "bookmarks on other accounts. It cannot be undone.",
-                    confirmLabel = labelCase("Delete"),
+                    confirmLabel = "Delete",
                     onDismiss = { confirmDelete = false },
                     onConfirm = {
                         confirmDelete = false
@@ -2881,13 +2482,14 @@ internal fun ChapterListControls(
     OutlinedTextField(
         value = query,
         onValueChange = onQuery,
-        label = { Text(labelCase("Find a chapter")) },
+        label = { Text("Find a chapter") },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
         placeholder = { Text("Title or number") },
         singleLine = true,
-        shape = RectangleShape,
+        shape = RoundedCornerShape(16.dp),
         trailingIcon = {
             if (query.isNotEmpty()) {
-                IconButton(onClick = { onQuery("") }) {
+                IconButton(onClick = { onQuery("") }, modifier = Modifier.size(MinTouchTargetSize)) {
                     Icon(Icons.Default.Close, contentDescription = "Clear the chapter filter")
                 }
             }
@@ -2895,6 +2497,12 @@ internal fun ChapterListControls(
         modifier = Modifier.fillMaxWidth(),
     )
     Spacer(modifier = Modifier.height(8.dp))
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = AarisColor.BgRaise,
+        labelColor = AarisColor.Muted,
+        selectedContainerColor = AarisColor.Accent.copy(alpha = .16f),
+        selectedLabelColor = AarisColor.Accent,
+    )
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2906,39 +2514,79 @@ internal fun ChapterListControls(
             selected = filter == ChapterFilter.All,
             onClick = { onFilter(ChapterFilter.All) },
             label = { Text(ChapterFilter.All.label) },
-            shape = RectangleShape,
-            modifier = Modifier.heightIn(min = MinTouchTargetSize),
+            shape = RoundedCornerShape(50),
+            colors = chipColors,
+            border = null,
+            modifier = Modifier.sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize),
         )
         FilterChip(
             selected = filter.unplayedOnly,
             onClick = { onFilter(filter.withUnplayedOnly(!filter.unplayedOnly)) },
             label = { Text(ChapterFilter.Unplayed.label) },
-            shape = RectangleShape,
-            modifier = Modifier.heightIn(min = MinTouchTargetSize),
+            shape = RoundedCornerShape(50),
+            colors = chipColors,
+            border = null,
+            modifier = Modifier.sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize),
         )
         FilterChip(
             selected = filter.readyOnly,
             onClick = { onFilter(filter.withReadyOnly(!filter.readyOnly)) },
             label = { Text(ChapterFilter.Ready.label) },
-            shape = RectangleShape,
-            modifier = Modifier.heightIn(min = MinTouchTargetSize),
+            shape = RoundedCornerShape(50),
+            colors = chipColors,
+            border = null,
+            modifier = Modifier.sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize),
         )
         TextButton(
             onClick = onToggleSort,
-            modifier = Modifier.heightIn(min = MinTouchTargetSize),
+            modifier = Modifier.sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize),
         ) {
-            Text(if (ascending) labelCase("Oldest") else labelCase("Newest"))
+            Icon(
+                if (ascending) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(if (ascending) "Oldest" else "Newest")
         }
     }
     if (showJumpToCurrent) {
-        TextButton(onClick = onJumpToCurrent) { Text(labelCase("Jump to current")) }
+        TextButton(onClick = onJumpToCurrent, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
+            Text("Jump to current")
+        }
     }
 }
 
-/** Long-press actions for catching up on chapters read elsewhere. */
+/** In a long book or with large text the last actions must still be reachable. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChapterBulkSheet(
+private fun BookActionsSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = AarisColor.BgRaise,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding(),
+        ) {
+            content()
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun BookActionHeading(label: String) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.titleLarge,
+        color = AarisColor.Ink,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp).semantics { heading() },
+    )
+}
+
+/** Available from both More and a long press, including on compact screens. */
+@Composable
+internal fun ChapterBulkSheet(
     chapter: ChapterSummary,
     previousIds: List<Int>,
     allIds: List<Int>,
@@ -2969,12 +2617,8 @@ private fun ChapterBulkSheet(
     onDelete: (() -> Unit)? = null,
     isBusy: Boolean = false,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
-        MetaText(
-            text = "// ${chapter.resolvedTitle}",
-            color = AarisColor.Accent,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-        )
+    BookActionsSheet(onDismiss) {
+        BookActionHeading(chapter.resolvedTitle)
         // The full reason, uncapped: the row shows two lines of it, and a stack trace tail or a
         // long URL is exactly the case where the rest is the part worth reading.
         chapter.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
@@ -2982,46 +2626,6 @@ private fun ChapterBulkSheet(
                 text = message,
                 color = AarisColor.Danger,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
-            )
-        }
-        AarisActionRow(
-            title = "Mark all previous as played",
-            subtitle = if (previousIds.isEmpty()) {
-                "Nothing before this chapter"
-            } else {
-                "${previousIds.size} chapters"
-            },
-            enabled = previousIds.isNotEmpty(),
-            onClick = { onMark(previousIds) },
-        )
-        AarisActionRow(
-            title = "Mark all as played",
-            subtitle = "${allIds.size} chapters",
-            enabled = allIds.isNotEmpty(),
-            onClick = { onMark(allIds) },
-        )
-        // The reverse direction (#349): fell asleep with autoplay on and it ran through chapters
-        // nobody heard, or starting a series over.
-        onMarkUnplayed?.let { markUnplayed ->
-            AarisActionRow(
-                title = "Mark this and later as unplayed",
-                subtitle = "${fromHereIds.size} chapters",
-                enabled = fromHereIds.isNotEmpty(),
-                onClick = { markUnplayed(fromHereIds) },
-            )
-            AarisActionRow(
-                title = "Mark all as unplayed",
-                subtitle = "${allIds.size} chapters",
-                enabled = allIds.isNotEmpty(),
-                onClick = { markUnplayed(allIds) },
-            )
-        }
-        onMarkRange?.let { openRange ->
-            AarisActionRow(
-                title = "Mark a range of chapters…",
-                subtitle = "From one chapter number to another, as played or unplayed",
-                enabled = allIds.isNotEmpty(),
-                onClick = openRange,
             )
         }
         onQueue?.let { queue ->
@@ -3035,14 +2639,54 @@ private fun ChapterBulkSheet(
                 } else {
                     "No audio for this chapter yet"
                 },
-                enabled = playable,
+                enabled = playable && !isBusy,
                 onClick = { queue(true) },
             )
             AarisActionRow(
                 title = "Add to queue",
                 subtitle = if (playable) "At the end of Up Next" else "No audio for this chapter yet",
-                enabled = playable,
+                enabled = playable && !isBusy,
                 onClick = { queue(false) },
+            )
+        }
+        AarisActionRow(
+            title = "Mark all previous as played",
+            subtitle = if (previousIds.isEmpty()) {
+                "Nothing before this chapter"
+            } else {
+                "${previousIds.size} chapters"
+            },
+            enabled = !isBusy && previousIds.isNotEmpty(),
+            onClick = { onMark(previousIds) },
+        )
+        AarisActionRow(
+            title = "Mark all as played",
+            subtitle = "${allIds.size} chapters",
+            enabled = !isBusy && allIds.isNotEmpty(),
+            onClick = { onMark(allIds) },
+        )
+        // The reverse direction (#349): fell asleep with autoplay on and it ran through chapters
+        // nobody heard, or starting a series over.
+        onMarkUnplayed?.let { markUnplayed ->
+            AarisActionRow(
+                title = "Mark this and later as unplayed",
+                subtitle = "${fromHereIds.size} chapters",
+                enabled = !isBusy && fromHereIds.isNotEmpty(),
+                onClick = { markUnplayed(fromHereIds) },
+            )
+            AarisActionRow(
+                title = "Mark all as unplayed",
+                subtitle = "${allIds.size} chapters",
+                enabled = !isBusy && allIds.isNotEmpty(),
+                onClick = { markUnplayed(allIds) },
+            )
+        }
+        onMarkRange?.let { openRange ->
+            AarisActionRow(
+                title = "Mark a range of chapters…",
+                subtitle = "From one chapter number to another, as played or unplayed",
+                enabled = !isBusy && allIds.isNotEmpty(),
+                onClick = openRange,
             )
         }
         // Repair, below the everyday actions. #107 was filed because "N failed" was stated on the
@@ -3077,10 +2721,10 @@ private fun ChapterBulkSheet(
                 title = "Delete this chapter",
                 subtitle = "Deletes it and its audio from the server, for everyone",
                 enabled = !isBusy,
+                color = AarisColor.Danger,
                 onClick = delete,
             )
         }
-        Spacer(modifier = Modifier.height(16.dp))
     }
 }
 
@@ -3109,7 +2753,7 @@ private fun ChapterRangeDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = AarisColor.BgRaise,
-        title = { Text(labelCase("Mark a range"), style = MaterialTheme.typography.titleLarge) },
+        title = { Text("Mark a range", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3139,28 +2783,24 @@ private fun ChapterRangeDialog(
         confirmButton = {
             Row {
                 TextButton(enabled = ids.isNotEmpty(), onClick = { onMark(ids, false) }) {
-                    Text(labelCase("Unplayed"))
+                    Text("Unplayed")
                 }
                 Button(
                     enabled = ids.isNotEmpty(),
                     onClick = { onMark(ids, true) },
-                    shape = RectangleShape,
-                ) { Text(labelCase("Played")) }
+                ) { Text("Played") }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(labelCase("Cancel")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
 /**
- * Below this much window height the player scrolls and the artwork shrinks, rather than pushing its
- * own controls out of the window (#101).
- *
- * 520 dp sits between the two cases deliberately: a landscape phone is around 360 dp tall and a
- * portrait one starts at 640, so the split falls in the gap rather than near either. Split screen
- * and freeform windows land wherever they land and are handled by the same rule.
+ * Available height between the app bars for the full player (#101). Narrow screens need room
+ * for a second row of settings and longer titles even after the cover gives up its space.
  */
-private val CompactPlayerHeight = 520.dp
+private val CompactPlayerHeight = 560.dp
+private val NarrowPlayerHeight = 600.dp
 
 /** Thumbnail height for the short-height player. Enough to recognise a cover, not enough to cost. */
 private val CompactCoverHeight = 96.dp
@@ -3189,14 +2829,21 @@ private fun PlayerTitleBlock(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.headlineSmall,
+            style = MaterialTheme.typography.headlineSmall.copy(lineBreak = LineBreak.Heading),
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
         )
-        fictionTitle?.let {
-            Spacer(modifier = Modifier.height(10.dp))
-            MetaText(text = it)
+        fictionTitle?.takeIf { it.isNotBlank() && it != title }?.let {
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodyMedium,
+                color = AarisColor.Muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = textAlign,
+            )
         }
     }
 }
@@ -3225,6 +2872,7 @@ private fun BookmarkMarkerLane(markers: List<BookmarkMarker>, onSeek: (Long) -> 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 8.dp) // The track starts and ends at the centre of the 16 dp thumb.
             // Below Android's 48 dp floor on purpose: this is not a control in its own right but an
             // annotation on the slider above it, which is the thing with the touch target. Every
             // mark it draws is reachable by the ordinary means — the list in Settings, and the
@@ -3270,140 +2918,6 @@ private fun BookmarkMarkerLane(markers: List<BookmarkMarker>, onSeek: (Long) -> 
 /** Wide enough to see against the track, narrow enough that two close marks stay two marks. */
 private val MarkerWidth = 2.dp
 
-/**
- * One of the player's tertiary actions — speed, sleep, read, bookmark, jump back, chapters.
- *
- * A `TextButton` stops at Material's 40 dp minimum height, which is a density decision rather than
- * an accessibility one, so these carry the 48 dp floor explicitly (#104). Six near-identical copies
- * of the same three arguments became one; `softWrap = false` is the reason they are identical, and
- * it matters: a squeezed label here once wrapped "CHAPTERS 53/246" into a column one character wide.
- */
-@Composable
-private fun PlayerActionButton(
-    label: String,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    color: Color = Color.Unspecified,
-    /** What a screen reader says instead of [label], whose digits and symbols read badly aloud. */
-    description: String? = null,
-) {
-    TextButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.heightIn(min = MinTouchTargetSize).then(
-            if (description != null) Modifier.semantics { contentDescription = description } else Modifier,
-        ),
-    ) {
-        Text(text = label, color = color, maxLines = 1, softWrap = false)
-    }
-}
-
-/**
- * [PlayerActionButton]'s look for a two-state setting (#358). A `TextButton` can only say "button",
- * so TalkBack heard "Skip silence on" while it was on and "Skip silence" — no state at all — while
- * it was off. This is one toggleable node with the switch role: the spoken name is [name] (a
- * content description wins over the text) and the on/off is announced as state, while the visible
- * [label] keeps carrying it for sighted use.
- */
-@Composable
-private fun PlayerToggleButton(
-    label: String,
-    name: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .heightIn(min = MinTouchTargetSize)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .semantics { contentDescription = name }
-            .padding(ButtonDefaults.TextButtonContentPadding),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (checked) AarisColor.Accent else MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
-/**
- * A square, bordered icon control for the player's head and its scrubber row.
- *
- * Built on the same two-box arrangement as [TransportIconButton] and for the same reason (#104):
- * the outer box takes the tap and never measures under 48 dp, the inner one is the 32 dp square
- * that gets drawn. These sit close to the transport controls, where a near miss does something
- * rather than nothing.
- *
- * [badge] is for a value the glyph cannot carry — the chapter position, in practice. It is inside
- * the same clickable node rather than beside it, so the number is part of the target rather than a
- * label sitting next to one.
- *
- * @param accent draws the glyph in the accent colour, for the actions that mark the moment being
- *   heard. The content description carries the same meaning, so this is never the only signal.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PlayerIconAction(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    badge: String? = null,
-    accent: Boolean = false,
-) {
-    // A long press names the icon (#502); the description is what TalkBack already reads.
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(contentDescription) } },
-        state = rememberTooltipState(),
-    ) {
-    Row(
-        modifier = Modifier
-            .sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize)
-            .clickable(onClick = onClick, role = Role.Button)
-            // On the node that takes the tap, not on the glyph inside it, and it replaces the
-            // children's own text so TalkBack reads one button rather than a button and a number.
-            .semantics(mergeDescendants = true) {
-                this.contentDescription = contentDescription
-            }
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .border(1.dp, if (accent) AarisColor.Accent else AarisColor.ControlOutline),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (accent) AarisColor.Accent else AarisColor.Muted,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        badge?.let {
-            MetaText(text = it, color = AarisColor.Muted, maxLines = 1)
-        }
-    }
-    }
-}
-
-/**
- * Everything the player *shows*, with none of what it is wired to.
- *
- * Split out of [PlayerScreen] so the layout can be rendered in a test at a stated viewport. The
- * screen itself pulls a repository, a history store, a sleep timer and a preference store out of
- * [ServiceLocator] and holds a live [PlaybackController]; none of that can be stood up on the JVM,
- * and all of it is beside the point when the question is whether pause is on screen at 360 dp.
- *
- * So the parameters are deliberately data and lambdas rather than the objects they came from —
- * [canRead] rather than the capability set, [onBookmark] rather than the repository.
- */
 internal data class PlayerActionFeedback(val message: String, val danger: Boolean = false)
 
 @Composable
@@ -3425,6 +2939,7 @@ internal fun PlayerScreenBody(
     /** The server can store a captured mispronunciation, and there is a chapter to hang it on. */
     canReportPronunciation: Boolean,
     canJumpBack: Boolean,
+    modifier: Modifier = Modifier,
     /**
      * Whether synthesised pauses are being shortened.
      *
@@ -3458,372 +2973,255 @@ internal fun PlayerScreenBody(
     onOpenChapters: () -> Unit,
     onOpenQueue: () -> Unit,
     onToggleSkipSilence: () -> Unit = {},
-    modifier: Modifier = Modifier,
     /**
      * Open the cover on its own (#564). Null when there is no cover, and then the artwork is the
      * decoration it always was rather than a control that opens nothing.
      */
     onOpenCover: (() -> Unit)? = null,
 ) {
-    // Track the drag locally and only seek on release, so scrubbing does not spam the player.
-    var dragMs by remember { mutableStateOf<Float?>(null) }
+    // A drag previews locally. Only release seeks, and switching chapters drops a stale preview.
+    val itemId = playerState.queue.getOrNull(playerState.currentIndex)?.mediaId
+    var dragMs by remember(itemId) { mutableStateOf<Float?>(null) }
+    val positionMs = dragMs?.toLong() ?: playerState.positionMs
+    val durationMs = playerState.durationMs
+    val queueSize = playerState.queue.size
+    val hasMarks = canJumpBack || canBookmark || canReportPronunciation
 
-    // #101: the cover used to be the only weighted child, so once it had given up all its height
-    // there was no strategy left and the scrubber, the transport and every tertiary action were
-    // laid out below the window with nothing that could scroll to them. On a player, "pause is
-    // off-screen" is the bug; the artwork being small is not.
-    //
-    // The font scale belongs in the breakpoint rather than beside it. A short viewport is only one
-    // of the two ways to run out of room; the other is an ordinary 640 dp portrait phone at a large
-    // display size, where the window is normal and the text in it is half again as tall. Both
-    // arrive at the same place, so both take the same exit.
-    val isShortHeight = LocalConfiguration.current.screenHeightDp.dp <
-        CompactPlayerHeight * LocalDensity.current.fontScale
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            // Weight needs a bounded height and scrolling gives an unbounded one, so these two are
-            // genuinely exclusive: the tall layout hands leftover height to the cover, and the
-            // short one has no leftover height to hand out.
-            .then(
-                if (isShortHeight) Modifier.verticalScroll(rememberScrollState()) else Modifier,
-            )
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // The player's own head, holding everything that *leaves* the player (#159's second rank).
-        //
-        // Up here rather than in the button wall at the bottom, and the split is the one the web
-        // console draws: its `player-window-actions` sit in the player's head while the transport
-        // and its options sit at the foot. What survives the move is the reason for the rank —
-        // READ, CHAPTERS and UP NEXT all open something you have to look at, so they belong at the
-        // far end of the screen from the thumb, while marking the moment does not and does not.
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+    // Measure the actual room between the app bars. A large font or expanded error can consume
+    // the same space as landscape, so these get the scrollable thumbnail layout too.
+    BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val scale = LocalDensity.current.fontScale
+        val fullPlayerHeight = if (maxWidth < 360.dp * scale) NarrowPlayerHeight else CompactPlayerHeight
+        val compact = maxHeight < fullPlayerHeight * scale ||
+            playerState.errorDetails != null || (playerState.error != null && maxHeight < 640.dp)
+        Column(
+            modifier = Modifier
+                .width(minOf(maxWidth, MaxPlayerArtworkWidth + 48.dp))
+                .fillMaxHeight()
+                .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            MetaText(
-                text = "// Now Playing",
-                color = AarisColor.Accent,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-            )
-            // Hidden outright on a server without read-along, rather than offered and then 404ing.
-            if (canRead) {
-                PlayerIconAction(
-                    icon = ImageVector.vectorResource(R.drawable.ic_article),
-                    contentDescription = "Read along",
-                    onClick = onRead,
+            if (queueSize > 1 || canRead || canOpenQueue) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (queueSize > 1) {
+                        PlayerIconAction(
+                            icon = Icons.AutoMirrored.Filled.List,
+                            contentDescription = "Chapters, ${playerState.currentIndex + 1} of $queueSize",
+                            badge = "${playerState.currentIndex + 1}/$queueSize",
+                            onClick = onOpenChapters,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (canRead) {
+                        PlayerIconAction(
+                            icon = ImageVector.vectorResource(R.drawable.ic_article),
+                            contentDescription = "Read along",
+                            onClick = onRead,
+                        )
+                    }
+                    if (canOpenQueue) {
+                        PlayerIconAction(
+                            icon = ImageVector.vectorResource(R.drawable.ic_queue_music),
+                            contentDescription = "Up next",
+                            onClick = onOpenQueue,
+                        )
+                    }
+                }
+            }
+            playerState.error?.let { message ->
+                PlaybackErrorBanner(
+                    message = message,
+                    details = playerState.errorDetails,
+                    actionLabel = if (playerState.offlineGapChapterId != null) "Open book" else "Retry",
+                    onRetry = onRetry,
                 )
             }
-            if (playerState.queue.size > 1) {
-                // The count rides along as a badge because it is the one thing on this screen that
-                // says how far through the book you are, and an icon on its own cannot say it.
-                PlayerIconAction(
-                    icon = Icons.AutoMirrored.Filled.List,
-                    contentDescription = "Chapters, " +
-                        "${playerState.currentIndex + 1} of ${playerState.queue.size}",
-                    badge = "${playerState.currentIndex + 1}/${playerState.queue.size}",
-                    onClick = onOpenChapters,
+            actionFeedback?.let { feedback ->
+                Text(
+                    text = feedback.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    color = if (feedback.danger) AarisColor.Danger else AarisColor.Accent,
+                    modifier = Modifier.padding(vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            // Not the same list as CHAPTERS, and the two have to stay distinguishable: CHAPTERS is
-            // this book, UP NEXT is what was lined up across books.
-            if (canOpenQueue) {
-                PlayerIconAction(
-                    icon = ImageVector.vectorResource(R.drawable.ic_queue_music),
-                    contentDescription = "Up next",
-                    onClick = onOpenQueue,
-                )
-            }
-        }
-        playerState.error?.let { message ->
-            Spacer(modifier = Modifier.height(12.dp))
-            PlaybackErrorBanner(
-                message = message,
-                details = playerState.errorDetails,
-                actionLabel = if (playerState.offlineGapChapterId != null) "Open book" else "Retry",
-                onRetry = onRetry,
-            )
-        }
-        actionFeedback?.let { feedback ->
-            MetaText(
-                text = "// ${feedback.message}",
-                color = if (feedback.danger) AarisColor.Danger else AarisColor.Accent,
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-            )
-        }
-        if (isShortHeight) {
-            // Landscape and split screen are short, not narrow, so the cover moves to where the
-            // room actually is: beside the title rather than above it, at a fixed thumbnail height.
-            // Artwork is the one thing on this screen that is not a control, so it is what gets
-            // rationed first.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CoverFill(
-                    imageUrl = playerState.coverImageUrl,
-                    fallback = playerState.fictionTitle ?: playerState.title,
-                    modifier = Modifier
-                        .height(CompactCoverHeight)
-                        .aspectRatio(0.7f)
-                        .then(
-                            onOpenCover?.let { open ->
-                                Modifier
-                                    .clickable(
-                                        onClickLabel = "view it larger",
-                                        role = Role.Button,
-                                        onClick = open,
-                                    )
-                                    .semantics {
-                                        contentDescription =
-                                            "Cover of ${playerState.fictionTitle ?: playerState.title}"
-                                    }
-                            } ?: Modifier,
-                        ),
-                )
-                Spacer(modifier = Modifier.width(16.dp))
+            if (compact) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    val book = playerState.fictionTitle ?: playerState.title
+                    CoverFill(
+                        imageUrl = playerState.coverImageUrl,
+                        fallback = book,
+                        modifier = Modifier
+                            .height(CompactCoverHeight)
+                            .aspectRatio(DefaultCoverAspect)
+                            .then(
+                                onOpenCover?.let { open ->
+                                    Modifier
+                                        .clickable(onClickLabel = "view it larger", role = Role.Button, onClick = open)
+                                        .semantics { contentDescription = "Cover of $book" }
+                                } ?: Modifier,
+                            ),
+                    )
+                    PlayerTitleBlock(
+                        title = playerState.title,
+                        fictionTitle = playerState.fictionTitle,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp, bottom = 20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PlayerArtwork(
+                        imageUrl = playerState.coverImageUrl,
+                        fallback = playerState.fictionTitle ?: playerState.title,
+                        maxWidth = maxWidth,
+                        maxHeight = maxHeight,
+                        onOpen = onOpenCover,
+                    )
+                }
                 PlayerTitleBlock(
                     title = playerState.title,
                     fictionTitle = playerState.fictionTitle,
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
                 )
             }
-        } else {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                // The full width and whatever height is left, with the cover cropped to it (#564).
-                // This used to be the largest *whole* cover that fitted, which on a phone is a
-                // function of the leftover height alone: 67 dp wide on a 360 dp screen.
-                PlayerArtwork(
-                    imageUrl = playerState.coverImageUrl,
-                    fallback = playerState.fictionTitle ?: playerState.title,
-                    maxWidth = maxWidth,
-                    maxHeight = maxHeight,
-                    onOpen = onOpenCover,
-                )
+
+            // Keep the moment-specific actions close to playback, away from book navigation.
+            if (hasMarks) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (canJumpBack) {
+                        PlayerIconAction(
+                            icon = ImageVector.vectorResource(R.drawable.ic_history),
+                            contentDescription = "Jump back to where you were",
+                            badge = if (!canBookmark && !canReportPronunciation) "Jump back" else null,
+                            onClick = onOpenJumpBack,
+                        )
+                    }
+                    if (canBookmark) {
+                        PlayerIconAction(
+                            icon = ImageVector.vectorResource(R.drawable.ic_bookmark_add),
+                            contentDescription = "Bookmark this moment",
+                            accent = true,
+                            onClick = onBookmark,
+                        )
+                    }
+                    if (canReportPronunciation) {
+                        PlayerIconAction(
+                            icon = ImageVector.vectorResource(R.drawable.ic_record_voice_over),
+                            contentDescription = "Report a mispronunciation",
+                            onClick = onReportPronunciation,
+                        )
+                    }
+                }
             }
-            PlayerTitleBlock(
-                title = playerState.title,
-                fictionTitle = playerState.fictionTitle,
-                textAlign = TextAlign.Center,
-            )
-        }
-        Spacer(modifier = Modifier.height(20.dp))
-        // Rank one: acts on the moment being heard, so it sits on the moment — against the
-        // scrubber and within reach of the thumb that is already on the transport row, which is
-        // where the web console puts the same two (`player-progress-actions`, above its seek bar).
-        //
-        // The split against the header group is "changes or marks what is playing right now"
-        // versus "takes me somewhere else", not importance. It is the one that survives the way
-        // the player is actually used — at the wheel, on headphones, phone locked — where this
-        // group is pressed without looking and the other is never pressed without.
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (canJumpBack) {
-                PlayerIconAction(
-                    icon = ImageVector.vectorResource(R.drawable.ic_history),
-                    contentDescription = "Jump back to where you were",
-                    onClick = onOpenJumpBack,
-                )
-            }
-            // Hidden outright on a server without bookmarks, rather than offered and then failing.
-            // Stays in rank one deliberately: #125's whole point is that marking a moment is a
-            // press made without looking, so demoting it would undo the feature.
-            if (canBookmark) {
-                PlayerIconAction(
-                    icon = ImageVector.vectorResource(R.drawable.ic_bookmark_add),
-                    contentDescription = "Bookmark this moment",
-                    accent = true,
-                    onClick = onBookmark,
-                )
-            }
-            // Beside the bookmark because it is the same gesture — mark this moment, keep
-            // listening — and hidden on the same terms, since the server gates the write route as
-            // well as the read one (#125).
-            if (canReportPronunciation) {
-                PlayerIconAction(
-                    icon = ImageVector.vectorResource(R.drawable.ic_record_voice_over),
-                    contentDescription = "Report a mispronunciation",
-                    accent = true,
-                    onClick = onReportPronunciation,
-                )
-            }
-        }
-        Slider(
-            value = dragMs ?: playerState.positionMs.coerceAtMost(playerState.durationMs).toFloat(),
-            onValueChange = { dragMs = it },
-            onValueChangeFinished = {
-                dragMs?.let { onSeek(it.toLong()) }
-                dragMs = null
-            },
-            valueRange = 0f..playerState.durationMs.coerceAtLeast(1L).toFloat(),
-            enabled = playerState.durationMs > 0L,
-            modifier = Modifier
-                .fillMaxWidth()
-                .seekSliderSemantics(
-                    positionMs = dragMs?.toLong() ?: playerState.positionMs,
-                    durationMs = playerState.durationMs,
+            SeekSlider(
+                positionMs = dragMs ?: playerState.positionMs.toFloat(),
+                durationMs = durationMs,
+                bufferedPercentage = playerState.bufferedPercentage,
+                onDrag = { dragMs = it },
+                onRelease = {
+                    dragMs?.let { onSeek(it.toLong()) }
+                    dragMs = null
+                },
+                modifier = Modifier.fillMaxWidth().seekSliderSemantics(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
                     skipIntervalMs = skipIntervalMs,
                     onSkipBack = onSkipBack,
                     onSkipForward = onSkipForward,
+                    bufferedPercentage = playerState.bufferedPercentage,
                 ),
-        )
-        // Its own strip rather than an overlay on the slider. Drawing on the track would mean
-        // competing with the slider's drag for the same pixels, and the thing that must keep
-        // working there is scrubbing.
-        BookmarkMarkerLane(markers = bookmarkMarkers, onSeek = onSeek)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            MetaText(
-                text = formatDuration(dragMs?.toLong() ?: playerState.positionMs),
-                modifier = Modifier.semantics {
-                    contentDescription = "${spokenDuration(dragMs?.toLong() ?: playerState.positionMs)} played"
-                },
             )
-            // Time left beats total duration here: the scrubber already shows how far in this is,
-            // and "how much longer" is the thing being asked. At anything but 1x the wall-clock
-            // answer differs from the audio one, so say both rather than the misleading one.
-            if (playerState.durationMs > 0L) {
-                val position = dragMs?.toLong() ?: playerState.positionMs
-                MetaText(
-                    text = buildString {
-                        append("-")
-                        append(formatDuration(remainingMs(position, playerState.durationMs)))
-                        if (playerState.speed != 1f) {
-                            append("  ·  ")
-                            append(
-                                formatDuration(
-                                    remainingMsAtSpeed(
-                                        position,
-                                        playerState.durationMs,
-                                        playerState.speed,
-                                    ),
-                                ),
-                            )
-                            append(" at ${formatSpeed(playerState.speed)}")
-                        }
-                    },
-                    modifier = Modifier.semantics {
-                        contentDescription = spokenTimeLeft(
-                            remainingMs(position, playerState.durationMs),
-                            playerState.speed,
-                            remainingMsAtSpeed(position, playerState.durationMs, playerState.speed),
-                        )
-                    },
+            BookmarkMarkerLane(markers = bookmarkMarkers, onSeek = onSeek)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = formatDuration(positionMs),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = AarisColor.Muted,
+                    modifier = Modifier.semantics { contentDescription = "${spokenDuration(positionMs)} played" },
                 )
-            } else {
-                MetaText(text = formatDuration(playerState.durationMs))
+                if (playerState.waitingForAudio) {
+                    Text("Buffering", style = MaterialTheme.typography.labelLarge, color = AarisColor.Accent)
+                } else if (durationMs > 0) {
+                    val remaining = remainingMs(positionMs, durationMs)
+                    val atSpeed = remainingMsAtSpeed(positionMs, durationMs, playerState.speed)
+                    Text(
+                        text = "${formatDuration(atSpeed)} left",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AarisColor.Muted,
+                        modifier = Modifier.semantics {
+                            contentDescription = spokenTimeLeft(remaining, playerState.speed, atSpeed)
+                        },
+                    )
+                }
             }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-        LinearProgressIndicator(
-            progress = { playerState.bufferedPercentage / 100f },
-            trackColor = AarisColor.Line,
-            color = AarisColor.Dim,
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Buffered" },
-        )
-        Spacer(modifier = Modifier.height(24.dp))
-        // Single transport row: chapter skips outside, fine seek inside, primary in the middle.
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TransportIconButton(
-                icon = ImageVector.vectorResource(R.drawable.ic_skip_previous),
-                contentDescription = "Previous chapter",
-                enabled = playerState.hasMedia,
-                size = 46.dp,
-            ) { onPreviousChapter() }
-            TransportIconButton(
-                icon = skipBackIcon(skipIntervalMs),
-                contentDescription = "Back ${formatSkipInterval(skipIntervalMs)}",
-                enabled = playerState.hasMedia,
-                size = 46.dp,
-            ) { onSkipBack() }
-            TransportIconButton(
-                icon = if (playerState.isPlaying) ImageVector.vectorResource(R.drawable.ic_pause) else Icons.Default.PlayArrow,
-                contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                enabled = playerState.hasMedia,
-                size = 68.dp,
-                filled = true,
-            ) { onTogglePlayPause() }
-            TransportIconButton(
-                icon = skipForwardIcon(skipIntervalMs),
-                contentDescription = "Forward ${formatSkipInterval(skipIntervalMs)}",
-                enabled = playerState.hasMedia,
-                size = 46.dp,
-            ) { onSkipForward() }
-            TransportIconButton(
-                icon = ImageVector.vectorResource(R.drawable.ic_skip_next),
-                contentDescription = "Next chapter",
-                enabled = playerState.hasNext,
-                size = 46.dp,
-            ) { onNextChapter() }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        // What is left at the foot of the player is three *settings* — how fast, for how long, and
-        // whether the pauses are cut — which is the same job the web console's `player-toolbar`
-        // does under its transport row. Everything that used to share this space either opens
-        // something (now the head) or marks the moment (now the scrubber), and eight equally loud
-        // labels down here made all three kinds cost the same glance.
-        //
-        // FlowRow, not Row: on a narrow phone at a large display size the three do not fit side by
-        // side, and a Row squeezed "SPEED 1.5×" down to a column one character wide. Wrapping
-        // happens between buttons; never inside a label.
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            // Tap to pick directly; getting from 2.0x back to 1.5x used to be five taps of a
-            // cycle-only button.
-            PlayerActionButton(
-                label = "SPEED ${formatSpeed(playerState.speed)}",
-                description = "Speed ${spokenSpeed(playerState.speed)}",
-                onClick = onOpenSpeed,
-            )
-            PlayerActionButton(
-                label = if (sleepTimerState.isArmed) {
-                    "SLEEP ${formatDuration(sleepTimerState.remainingMs)}"
-                } else {
-                    "SLEEP"
-                },
-                description = if (sleepTimerState.isArmed) {
-                    "Sleep timer, ${spokenDuration(sleepTimerState.remainingMs)} left"
-                } else {
-                    "Sleep timer"
-                },
-                onClick = onOpenSleepTimer,
-                enabled = playerState.hasMedia || sleepTimerState.isArmed,
-                color = if (sleepTimerState.isArmed) AarisColor.Accent else Color.Unspecified,
-            )
-            // Toggles in place rather than opening a sheet: it is a two-state setting, and the
-            // label carries the state so nothing has to be opened to read it either.
-            PlayerToggleButton(
-                label = if (skipSilence) labelCase("Skip silence on") else labelCase("Skip silence"),
-                name = "Skip silence",
-                checked = skipSilence,
-                onCheckedChange = { onToggleSkipSilence() },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChapterControl(
+                    icon = ImageVector.vectorResource(R.drawable.ic_skip_previous),
+                    description = "Previous chapter",
+                    enabled = playerState.hasMedia,
+                    onClick = onPreviousChapter,
+                )
+                SkipControl(skipIntervalMs, forward = false, enabled = playerState.hasMedia, onClick = onSkipBack)
+                PlayPauseControl(playerState, onTogglePlayPause)
+                SkipControl(skipIntervalMs, forward = true, enabled = playerState.hasMedia, onClick = onSkipForward)
+                ChapterControl(
+                    icon = ImageVector.vectorResource(R.drawable.ic_skip_next),
+                    description = "Next chapter",
+                    enabled = playerState.hasNext,
+                    onClick = onNextChapter,
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PlayerSetting(
+                    label = "Speed ${formatSpeed(playerState.speed)}",
+                    description = "Speed ${spokenSpeed(playerState.speed)}",
+                    onClick = onOpenSpeed,
+                )
+                PlayerSetting(
+                    label = if (sleepTimerState.isArmed) "Sleep ${formatDuration(sleepTimerState.remainingMs)}" else "Sleep",
+                    description = if (sleepTimerState.isArmed) {
+                        "Sleep timer, ${spokenDuration(sleepTimerState.remainingMs)} left"
+                    } else "Sleep timer",
+                    onClick = onOpenSleepTimer,
+                    enabled = playerState.hasMedia || sleepTimerState.isArmed,
+                    active = sleepTimerState.isArmed,
+                )
+                PlayerSetting(
+                    label = if (skipSilence) "Skip silence on" else "Skip silence",
+                    description = "Skip silence",
+                    onClick = onToggleSkipSilence,
+                    active = skipSilence,
+                    isSwitch = true,
+                )
+            }
         }
     }
 }
@@ -4035,48 +3433,13 @@ private fun PlayerScreen(
     )
 
     if (showSpeed) {
-        ModalBottomSheet(
-            onDismissRequest = { showSpeed = false },
-            containerColor = AarisColor.BgRaise,
-        ) {
-            MetaText(
-                text = "// Playback speed",
-                color = AarisColor.Accent,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-            )
-            // Null when nothing is playing, or when the item carries no fiction id — either way
-            // there is no book to pin a speed to, so the switch is not offered at all.
+        PlayerOptionsSheet(onDismissRequest = { showSpeed = false }) {
+            PlayerSheetHeading("Playback speed")
             val speedFictionId = playerState.fictionId
-            val isPinnedToBook = speedFictionId != null && fictionSpeeds.containsKey(speedFictionId)
-            if (speedFictionId != null) {
-                PerBookSpeedSwitch(
-                    isPinned = isPinnedToBook,
-                    speedLabel = formatSpeed(playerState.speed),
-                    onPinnedChange = { pin ->
-                        if (pin) {
-                            // Pinned at whatever is playing now, so turning the switch on is
-                            // never itself a change in pace.
-                            playbackController.setSpeedForFiction(
-                                speedFictionId,
-                                playerState.speed,
-                            )
-                        } else {
-                            playbackController.clearSpeedForFiction(speedFictionId)
-                        }
-                    },
-                )
-                MetaText(
-                    text = PreferenceScope.DevicePlayer,
-                    color = AarisColor.Dim,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                )
-                HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-            }
-            // One store-routing rule for presets and fine steps alike: pinned, the tap edits this
-            // book's override; otherwise the global speed.
+            val pinnedId = speedFictionId?.takeIf { fictionSpeeds.containsKey(it) }
             val applySpeed: (Float) -> Unit = { speed ->
-                if (isPinnedToBook && speedFictionId != null) {
-                    playbackController.setSpeedForFiction(speedFictionId, speed)
+                if (pinnedId != null) {
+                    playbackController.setSpeedForFiction(pinnedId, speed)
                 } else {
                     playbackController.setSpeed(speed)
                 }
@@ -4086,40 +3449,33 @@ private fun PlayerScreen(
                 speedLabel = formatSpeed(playerState.speed),
                 onSpeedChange = applySpeed,
             )
-            HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-            Column(modifier = Modifier.selectableGroup()) {
-                speedOptions(playerState.speed).forEach { preset ->
-                    SpeedOptionRow(
-                        label = formatSpeed(preset),
-                        selected = kotlin.math.abs(preset - playerState.speed) < 0.01f,
-                        onClick = {
-                            applySpeed(preset)
-                            showSpeed = false
-                        },
-                    )
-                }
+            PlayerSpeedOptions(playerState.speed) { preset ->
+                applySpeed(preset)
+                showSpeed = false
             }
-            // Skip silence used to be a switch here as well as in Settings, because it changes how
-            // fast a chapter gets through itself and this was the nearest place to speed. It is now
-            // a button on the player's own toolbar, which is nearer still and shows its state
-            // without being opened — so it is not repeated here. Two controls for one setting is
-            // the kind of clutter this pass exists to remove.
-            MetaText(
-                text = "// Kept across restarts and reboots",
-                color = AarisColor.Dim,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-            )
+            if (speedFictionId != null) {
+                PerBookSpeedSwitch(
+                    isPinned = pinnedId != null,
+                    speedLabel = formatSpeed(playerState.speed),
+                    onPinnedChange = { pin ->
+                        // Pin at the current speed so enabling the override never changes the pace.
+                        if (pin) playbackController.setSpeedForFiction(speedFictionId, playerState.speed)
+                        else playbackController.clearSpeedForFiction(speedFictionId)
+                    },
+                )
+            }
+            MetaText(PreferenceScope.DevicePlayer, color = AarisColor.Dim)
         }
     }
 
     if (showChapters) {
         ModalBottomSheet(
             onDismissRequest = { showChapters = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = AarisColor.BgRaise,
         ) {
-            MetaText(
-                text = "// Chapters",
-                color = AarisColor.Accent,
+            PlayerSheetHeading(
+                title = "Chapters",
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
             )
             // Same job as the fiction screen's field: a several-hundred-entry queue is unpleasant to
@@ -4127,13 +3483,13 @@ private fun PlayerScreen(
             OutlinedTextField(
                 value = queueQuery,
                 onValueChange = { queueQuery = it },
-                label = { Text(labelCase("Find a chapter")) },
+                label = { Text("Find a chapter") },
                 placeholder = { Text("Title or number") },
                 singleLine = true,
-                shape = RectangleShape,
+                shape = MaterialTheme.shapes.medium,
                 trailingIcon = {
                     if (queueQuery.isNotEmpty()) {
-                        IconButton(onClick = { queueQuery = "" }) {
+                        IconButton(onClick = { queueQuery = "" }, modifier = Modifier.size(MinTouchTargetSize)) {
                             Icon(Icons.Default.Close, contentDescription = "Clear the chapter filter")
                         }
                     }
@@ -4164,120 +3520,76 @@ private fun PlayerScreen(
             }
             if (queueRows.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
-                    MetaText(text = "// No chapter matches \"$queueQuery\"", color = AarisColor.Muted)
+                    MetaText(text = "No chapter matches “$queueQuery”", color = AarisColor.Muted)
                 }
             }
-            LazyColumn(state = chapterListState, modifier = Modifier.heightIn(max = 440.dp)) {
+            LazyColumn(
+                state = chapterListState,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 itemsIndexed(
                     queueRows,
                     key = { _, row -> "${row.item.mediaId}-${row.index}" },
                 ) { _, row ->
                     // The queue position, not the row's position in the filtered list: it is both
                     // what the row is labelled with and what skipToQueueIndex is given.
-                    val index = row.index
-                    val item = row.item
-                    val isCurrent = index == playerState.currentIndex
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                playbackController.skipToQueueIndex(index)
-                                showChapters = false
-                            }
-                            .background(if (isCurrent) AarisColor.BgHover else AarisColor.BgRaise)
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    PlayerChapterChoice(
+                        index = row.index,
+                        title = row.item.title,
+                        status = when {
+                            row.index != playerState.currentIndex -> null
+                            playerState.waitingForAudio -> "Buffering"
+                            playerState.isPlaying -> "Playing"
+                            playerState.error != null -> "Stopped"
+                            else -> "Paused"
+                        },
                     ) {
-                        MetaText(
-                            text = "%02d".format(index + 1),
-                            color = if (isCurrent) AarisColor.Accent else AarisColor.Dim,
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (isCurrent) AarisColor.Accent else AarisColor.Ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (isCurrent) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            MetaText(
-                                text = if (playerState.isPlaying) "Playing" else "Paused",
-                                color = AarisColor.Accent,
-                            )
-                        }
+                        playbackController.skipToQueueIndex(row.index)
+                        showChapters = false
                     }
-                    HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
                 }
             }
         }
     }
 
     if (showSleepTimer) {
-        ModalBottomSheet(
-            onDismissRequest = { showSleepTimer = false },
-            containerColor = AarisColor.BgRaise,
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MetaText(text = "// Sleep timer", color = AarisColor.Accent)
+        PlayerOptionsSheet(onDismissRequest = { showSleepTimer = false }) {
+            PlayerSheetHeading("Sleep timer") {
                 if (sleepTimerState.isArmed) {
                     TextButton(onClick = {
                         sleepTimer.cancel()
                         showSleepTimer = false
-                    }) {
-                        Text(labelCase("Cancel"))
-                    }
+                    }) { Text("Cancel timer") }
                 }
             }
             if (sleepTimerState.isArmed) {
-                MetaText(
-                    text = when {
-                        // The ceiling is what will fire, so saying "at the end of this chapter"
-                        // would be telling the user the opposite of what is about to happen.
-                        sleepTimerState.mode == SleepTimerMode.EndOfChapter &&
-                            sleepTimerState.willStopAtCap ->
-                            "// Stopping in ${formatDuration(sleepTimerState.remainingMs)}, " +
-                                "before this chapter ends"
-
-                        sleepTimerState.mode == SleepTimerMode.EndOfChapter ->
-                            "// Stopping at the end of this chapter · " +
-                                "${formatDuration(sleepTimerState.remainingMs)} left"
-
-                        else -> "// Stopping in ${formatDuration(sleepTimerState.remainingMs)}"
-                    },
-                    color = AarisColor.Muted,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-                )
+                val remaining = formatDuration(sleepTimerState.remainingMs)
+                val stopping = when {
+                    sleepTimerState.mode != SleepTimerMode.EndOfChapter -> "Stopping in $remaining"
+                    sleepTimerState.willStopAtCap -> "Stopping in $remaining, before this chapter ends"
+                    else -> "Stopping at the end of this chapter · $remaining left"
+                }
+                Text(stopping, style = MaterialTheme.typography.bodyMedium, color = AarisColor.Accent)
             }
-            // Only offered once the chapter's duration is known — without it there is no boundary
-            // to stop at, and the timer would fire the moment it was armed.
             if (playerState.durationMs > 0L) {
                 val chapterRemainingMs = remainingMsAtSpeed(
                     positionMs = playerState.positionMs,
                     durationMs = playerState.durationMs,
                     speed = playerState.speed,
                 )
-                SleepTimerOption(label = "End of current chapter") {
+                SleepTimerOption(
+                    label = "End of current chapter",
+                    supporting = "${formatDuration(chapterRemainingMs)} left",
+                ) {
                     sleepTimer.armEndOfChapter(chapterRemainingMs)
                     showSleepTimer = false
                 }
-                // Only when the chapter is actually longer than the ceiling. Below it the two rows
-                // would do exactly the same thing, and offering the same stop twice under different
-                // names is worse than not offering it: the row appearing is itself the signal that
-                // this chapter is long enough for the question to matter.
+                // The capped option has a different result only for chapters longer than the cap.
                 if (chapterRemainingMs > SleepTimerController.ChapterEndCapMs) {
                     SleepTimerOption(
                         label = "End of chapter, or 30 minutes",
-                        supporting = "This chapter has ${formatDuration(chapterRemainingMs)} left, " +
-                            "so it will stop after 30m.",
+                        supporting = "Stop sooner if the chapter ends.",
                     ) {
                         sleepTimer.armEndOfChapter(
                             chapterRemainingMs,
@@ -4297,9 +3609,8 @@ private fun PlayerScreen(
                 }
             }
             MetaText(
-                text = "// Fades out over the last 30s — shake to add 5 minutes",
-                color = AarisColor.Dim,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                "Shake your phone during the final ${SleepTimerController.FadeMs / 1_000}-second fade " +
+                    "to add ${SleepTimerController.ExtendMs / 60_000} minutes.",
             )
         }
     }
@@ -4310,7 +3621,7 @@ private fun PlayerScreen(
         AlertDialog(
             onDismissRequest = dismiss,
             containerColor = AarisColor.BgRaise,
-            title = { Text(labelCase("Mark as unplayed?"), style = MaterialTheme.typography.titleLarge) },
+            title = { Text("Mark as unplayed?", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Text(
                     text = "Playback carried on through $count " +
@@ -4330,13 +3641,12 @@ private fun PlayerScreen(
                             actionFeedback = unmarkPlayedAfterJump(marked, repository, context)
                         }
                     },
-                    shape = RectangleShape,
                 ) {
-                    Text(labelCase("Mark unplayed"))
+                    Text("Mark unplayed")
                 }
             },
             dismissButton = {
-                TextButton(onClick = dismiss) { Text(labelCase("Keep")) }
+                TextButton(onClick = dismiss) { Text("Keep") }
             },
         )
     }
@@ -4348,10 +3658,10 @@ private fun PlayerScreen(
         var confirmClearHistory by remember { mutableStateOf(false) }
         if (confirmClearHistory) {
             ConfirmDialog(
-                title = labelCase("Clear jump-back history?"),
+                title = "Clear jump-back history?",
                 body = "The listening trail this phone recorded — up to the last eight hours — is " +
                     "deleted, and cannot be brought back. Your progress on the server is not affected.",
-                confirmLabel = labelCase("Clear"),
+                confirmLabel = "Clear",
                 onDismiss = { confirmClearHistory = false },
                 onConfirm = {
                     confirmClearHistory = false
@@ -4392,84 +3702,79 @@ private fun PlayerScreen(
         }
         ModalBottomSheet(
             onDismissRequest = { showJumpBack = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = AarisColor.BgRaise,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MetaText(text = "// Jump back to where you were", color = AarisColor.Accent)
-                // Asks first (#339): it sits right by the title, and one stray tap wiped the night.
-                TextButton(
-                    onClick = { confirmClearHistory = true },
-                    colors = ButtonDefaults.textButtonColors(contentColor = AarisColor.Danger),
-                ) {
-                    Text(labelCase("Clear"))
-                }
-            }
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-                JumpBackSleepTimeField(
-                    value = sleepTimeInput,
-                    onValueChange = {
-                        sleepTimeInput = it
-                        sleepTimeError = null
-                        farSleepMatch = null
-                    },
-                    error = sleepTimeError,
-                    onJump = {
-                        val parsed = parseClockTime(sleepTimeInput)
-                        val target = parsed?.let { (h, m) -> resolveSleepTimestamp(h, m, now) }
-                        farSleepMatch = null
-                        when (val match = target?.let { matchSleepTime(sleepMatchTrail, it) }) {
-                            null -> sleepTimeError = "Use 24h time, e.g. 2349 or 23:49"
-                            SleepTimeMatch.NoHistory -> sleepTimeError = "No playback history to match"
-                            is SleepTimeMatch.Far -> farSleepMatch = match
-                            is SleepTimeMatch.Near -> jump(match.snapshot)
+            // Keep the field and the history in one scroll area for the keyboard and short screens.
+            LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                item(key = "jump-controls") {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                        PlayerSheetHeading("Jump back") {
+                            TextButton(
+                                onClick = { confirmClearHistory = true },
+                                colors = ButtonDefaults.textButtonColors(contentColor = AarisColor.Danger),
+                            ) { Text("Clear history") }
                         }
-                    },
-                )
-                farSleepMatch?.let { far ->
-                    val typed = parseClockTime(sleepTimeInput)
-                        ?.let { (h, m) -> "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}" } ?: sleepTimeInput.trim()
-                    val closest = formatClockTime(context, far.snapshot.timestamp)
-                    MetaText(
-                        text = "Nothing recorded near $typed — closest is $closest " +
-                            "(${relativeAgo(now - far.snapshot.timestamp)})",
-                        color = AarisColor.Warning,
-                        // Also the answer to pressing JUMP, so it is announced like the errors.
-                        modifier = Modifier
-                            .padding(top = 4.dp)
-                            .semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                    TextButton(onClick = { jump(far.snapshot) }, enabled = !jumping) {
-                        Text("JUMP TO $closest")
+                        MetaText("Enter the time you fell asleep or choose a recent moment.")
+                        JumpBackSleepTimeField(
+                            value = sleepTimeInput,
+                            onValueChange = {
+                                sleepTimeInput = it
+                                sleepTimeError = null
+                                farSleepMatch = null
+                            },
+                            error = sleepTimeError,
+                            onJump = {
+                                val parsed = parseClockTime(sleepTimeInput)
+                                val target = parsed?.let { (h, m) -> resolveSleepTimestamp(h, m, now) }
+                                farSleepMatch = null
+                                when (val match = target?.let { matchSleepTime(sleepMatchTrail, it) }) {
+                                    null -> sleepTimeError = "Use 24h time, e.g. 2349 or 23:49"
+                                    SleepTimeMatch.NoHistory -> sleepTimeError = "No playback history to match"
+                                    is SleepTimeMatch.Far -> farSleepMatch = match
+                                    is SleepTimeMatch.Near -> jump(match.snapshot)
+                                }
+                            },
+                        )
+                        farSleepMatch?.let { far ->
+                            val typed = parseClockTime(sleepTimeInput)
+                                ?.let { (h, m) -> "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}" } ?: sleepTimeInput.trim()
+                            val closest = formatClockTime(context, far.snapshot.timestamp)
+                            MetaText(
+                                text = "Nothing recorded near $typed. The closest time is $closest " +
+                                    "(${relativeAgo(now - far.snapshot.timestamp)})",
+                                color = AarisColor.Warning,
+                                // Also the answer to pressing JUMP, so it is announced like the errors.
+                                modifier = Modifier
+                                    .padding(top = 4.dp)
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                            TextButton(onClick = { jump(far.snapshot) }, enabled = !jumping) {
+                                Text("Jump to $closest")
+                            }
+                        }
+                        if (jumping) {
+                            LinearProgressIndicator(
+                                color = AarisColor.Accent,
+                                trackColor = AarisColor.Line,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            )
+                        }
+                        jumpError?.let { message ->
+                            AnnouncedError(text = message, modifier = Modifier.padding(top = 8.dp))
+                            failedJump?.let { snap ->
+                                TextButton(onClick = { jump(snap) }, enabled = !jumping) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                        MetaHeading(
+                            text = "Recent moments",
+                            color = AarisColor.Muted,
+                            modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+                        )
                     }
                 }
-                if (jumping) {
-                    LinearProgressIndicator(
-                        color = AarisColor.Accent,
-                        trackColor = AarisColor.Line,
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    )
-                }
-                jumpError?.let { message ->
-                    AnnouncedError(text = message, modifier = Modifier.padding(top = 8.dp))
-                    failedJump?.let { snap ->
-                        TextButton(onClick = { jump(snap) }, enabled = !jumping) {
-                            Text(labelCase("Retry"))
-                        }
-                    }
-                }
-                MetaText(
-                    text = "// Or pick a moment",
-                    color = AarisColor.Muted,
-                    modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
-                )
-            }
-            LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
                 itemsIndexed(
                     jumpBackOptions,
                     key = { _, snap -> "${snap.timestamp}-${snap.mediaId}" },
@@ -4514,211 +3819,6 @@ private fun PlayerScreen(
             }
         }
     }
-}
-
-/**
- * The speed sheet's "Only for this book" switch (#353). The whole row is the one toggleable node,
- * as in Settings, so TalkBack reads the label with the state instead of a bare "Switch, off" whose
- * label was a separate stop.
- */
-@Composable
-internal fun PerBookSpeedSwitch(
-    isPinned: Boolean,
-    speedLabel: String,
-    onPinnedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(value = isPinned, role = Role.Switch, onValueChange = onPinnedChange)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            MetaText(text = "Only for this book")
-            Spacer(modifier = Modifier.height(2.dp))
-            MetaText(
-                text = if (isPinned) {
-                    "This book plays at $speedLabel whatever the " +
-                        "speed is elsewhere. Turning this off hands it back."
-                } else {
-                    "Different narrators want different paces. On, the speed you pick " +
-                        "applies here and nowhere else."
-                },
-                color = AarisColor.Dim,
-            )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Switch(checked = isPinned, onCheckedChange = null)
-    }
-}
-
-/**
- * The speed sheet's fine adjustment (#487): -/+ in [dk.perspektiva.ttsroad.data.FineSpeedStep]
- * steps, for the speeds between presets. Unlike a preset it leaves the sheet open, since reaching
- * 2.2x from 2.0x is four taps. Each button is a 48 dp target with a spoken name, and the readout is
- * a polite live region so TalkBack says the new speed after each tap.
- */
-@Composable
-internal fun FineSpeedStepper(
-    speed: Float,
-    speedLabel: String,
-    onSpeedChange: (Float) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OutlinedButton(
-            onClick = { onSpeedChange(stepSpeed(speed, -1)) },
-            enabled = canStepSpeed(speed, -1),
-            shape = RectangleShape,
-            modifier = Modifier
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .testTag("speed_step_down")
-                .semantics { contentDescription = "Slower" },
-        ) {
-            Text(text = "−", style = MaterialTheme.typography.titleMedium)
-        }
-        Text(
-            text = speedLabel,
-            style = MaterialTheme.typography.titleMedium,
-            color = AarisColor.Accent,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .weight(1f)
-                .semantics { liveRegion = LiveRegionMode.Polite },
-        )
-        OutlinedButton(
-            onClick = { onSpeedChange(stepSpeed(speed, 1)) },
-            enabled = canStepSpeed(speed, 1),
-            shape = RectangleShape,
-            modifier = Modifier
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .testTag("speed_step_up")
-                .semantics { contentDescription = "Faster" },
-        ) {
-            Text(text = "+", style = MaterialTheme.typography.titleMedium)
-        }
-    }
-}
-
-/**
- * One preset in the speed sheet. A one-of-N choice, so `selectable` with the radio-button role
- * (#358): TalkBack says which speed is the current one rather than leaving it to the colour.
- */
-@Composable
-internal fun SpeedOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
-    Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                color = if (selected) AarisColor.Accent else AarisColor.Ink,
-                modifier = Modifier.weight(1f),
-            )
-            if (selected) {
-                MetaText(text = "Current", color = AarisColor.Accent)
-            }
-        }
-        HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-    }
-}
-
-/**
- * The jump-back sheet's "fell asleep at" field and its JUMP button (#353). The field used to carry
- * only a "2349" placeholder, which TalkBack stops reading the moment anything is typed, with the
- * caption as a separate text above it — so the field itself had no name. The label now lives on the
- * field; the caption keeps only the hint about where to find the time.
- */
-@Composable
-internal fun JumpBackSleepTimeField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    error: String?,
-    onJump: () -> Unit,
-) {
-    MetaText(text = "// Check your health app", color = AarisColor.Muted)
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            label = { Text(labelCase("Fell asleep at")) },
-            placeholder = { Text("2349") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.weight(1f),
-        )
-        Button(onClick = onJump, shape = RectangleShape) {
-            Text(labelCase("Jump"))
-        }
-    }
-    error?.let { AnnouncedError(text = it, modifier = Modifier.padding(top = 4.dp)) }
-}
-
-/**
- * An error that answers something the user just did. Plain text appears silently, so a TalkBack
- * user pressed the button and heard nothing — the app seemed to hang (#352, WCAG 4.1.3). A polite
- * live region is read out when it appears, like the player's action feedback.
- */
-@Composable
-internal fun AnnouncedError(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    MetaText(
-        text = text,
-        color = AarisColor.Danger,
-        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
-    )
-}
-
-/** One row of the sleep-timer sheet, styled like the chapter rows above it. */
-@Composable
-internal fun SleepTimerOption(
-    label: String,
-    isDefault: Boolean = false,
-    /** A second line under the label, for a row whose behaviour the label cannot fully carry. */
-    supporting: String? = null,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            // An action, not a one-of-N choice: a tap arms the timer and closes the sheet, and no row
-            // stays "selected" afterwards — so the button role, with what the tap does (#358).
-            .clickable(onClickLabel = "Start sleep timer", role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                color = if (isDefault) AarisColor.Accent else AarisColor.Ink,
-            )
-            supporting?.let {
-                Spacer(modifier = Modifier.height(2.dp))
-                MetaText(text = it, color = AarisColor.Dim)
-            }
-        }
-        if (isDefault) {
-            MetaText(text = "Default", color = AarisColor.Accent)
-        }
-    }
-    HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
 }
 
 /**
@@ -4774,40 +3874,21 @@ private suspend fun unmarkPlayedAfterJump(
         )
 }
 
-/**
- * The bands Settings is read in, in the order they appear, and the kicker each one wears (#162).
- *
- * Named here rather than spelled out at eleven call sites for one reason: the [SectionHeader] rule
- * about which kicker a section may carry is a property of the *screen*, not of any one header, and
- * this is the only place where the whole sequence is visible at once. An ordinal belongs to a band
- * that is always drawn; a band a capability or an admin flag can take away carries a mnemonic, so
- * that the numbers a reader learns -- 03 is playback -- mean the same thing on a server that
- * publishes podcast feeds and on one that does not. `SettingsSectionsTest` holds this to it.
- *
- * @property kicker the ordinal or mnemonic drawn after the section rule's `§`.
- * @property title the band's name.
- * @property alwaysPresent whether the band is drawn on every visit. It is a claim about the
- *   condition at the call site rather than something enforced from here, so a section that grows a
- *   gate has to give up its ordinal in this list at the same time.
- */
-internal enum class SettingsSection(
-    val kicker: String,
-    val title: String,
-    val alwaysPresent: Boolean,
-) {
-    Session("01", "Session", alwaysPresent = true),
-    AccountSecurity("SEC", "Account security", alwaysPresent = false),
-    Server("02", "Server", alwaysPresent = true),
-    Notifications("NTF", "Notifications", alwaysPresent = false),
-    Playback("03", "Playback", alwaysPresent = true),
-    Offline("04", "Offline", alwaysPresent = true),
-    ServerStorage("DISK", "Server storage", alwaysPresent = false),
-    PodcastFeeds("RSS", "Podcast feeds", alwaysPresent = false),
-    ListeningState("BAK", "Listening state", alwaysPresent = false),
-    FictionHunt("HNT", "Fiction Hunt", alwaysPresent = false),
-    Shelf("LIB", "Your shelf", alwaysPresent = false),
-    AudiobookExports("M4B", "Audiobook exports", alwaysPresent = false),
-    App("05", "App", alwaysPresent = true),
+/** Headings for groups of preferences within each category. */
+internal enum class SettingsSection(val title: String) {
+    Session("Session"),
+    AccountSecurity("Account security"),
+    Server("Server"),
+    Notifications("Notifications"),
+    Playback("Playback"),
+    Offline("Offline"),
+    ServerStorage("Server storage"),
+    PodcastFeeds("Podcast feeds"),
+    ListeningState("Listening state"),
+    FictionHunt("Fiction Hunt"),
+    Shelf("Your shelf"),
+    AudiobookExports("Audiobook exports"),
+    App("App"),
 }
 
 /**
@@ -4819,7 +3900,12 @@ internal enum class SettingsSection(
  */
 @Composable
 internal fun SettingsSectionHeader(section: SettingsSection) {
-    SectionHeader(kicker = section.kicker, title = section.title)
+    Text(
+        text = section.title,
+        style = MaterialTheme.typography.titleLarge,
+        color = AarisColor.Ink,
+        modifier = Modifier.semantics { heading() },
+    )
 }
 
 /**
@@ -4844,6 +3930,7 @@ private fun ListeningScreen(
     onOpenNewChapters: () -> Unit,
     unreadNewChapters: Int,
     readyNewChapters: Int,
+    updateBooks: List<ChapterNotificationFiction>,
 ) {
     val context = LocalContext.current
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
@@ -4864,6 +3951,7 @@ private fun ListeningScreen(
         canOpenNewChapters = canUseChapterNotifications(capabilities, session, capabilitiesResolved),
         unreadNewChapters = unreadNewChapters,
         readyNewChapters = readyNewChapters,
+        updateBooks = updateBooks,
         onOpenPlayer = onOpenPlayer,
         onOpenBookmarks = onOpenBookmarks,
         onOpenPronunciationReports = onOpenPronunciationReports,
@@ -4889,6 +3977,7 @@ internal fun ListeningScreenBody(
     unreadNewChapters: Int = 0,
     /** Of those, how many can be played now — the part of the count worth going to the list for. */
     readyNewChapters: Int = 0,
+    updateBooks: List<ChapterNotificationFiction> = emptyList(),
     onOpenPlayer: () -> Unit = {},
     onOpenBookmarks: () -> Unit = {},
     onOpenPronunciationReports: () -> Unit = {},
@@ -4902,84 +3991,73 @@ internal fun ListeningScreenBody(
             .fillMaxSize()
             .padding(padding)
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SectionHeader(kicker = "NOW", title = "Listening")
-        AarisCard {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                val canOpenPlayer = hasMedia || hasHistory
-                AarisActionRow(
-                    title = when {
-                        hasMedia -> "Now playing"
-                        hasHistory -> "Player and jump back"
-                        else -> "Player"
-                    },
-                    subtitle = when {
-                        hasMedia -> "The chapter loaded on this device"
-                        hasHistory -> "Return to a recent listening position"
-                        else -> "Start a chapter from Home or Browse first"
-                    },
-                    enabled = canOpenPlayer,
-                    onClick = onOpenPlayer,
-                )
-                if (canOpenQueue) {
-                    AarisActionRow(
-                        title = "Up next",
-                        subtitle = "Chapters lined up across books, shared with the web and car",
-                        enabled = true,
-                        onClick = onOpenQueue,
-                    )
-                }
-                if (canOpenBookmarks) {
-                    AarisActionRow(
-                        title = "Bookmarks",
-                        subtitle = "Saved moments from every book",
-                        enabled = true,
-                        onClick = onOpenBookmarks,
-                    )
-                }
-                AarisActionRow(
-                    title = "Listening stats",
-                    subtitle = "Today on this device and all time on the account",
-                    enabled = true,
-                    onClick = onOpenStats,
-                )
-                if (canOpenPronunciationReports) {
-                    AarisActionRow(
-                        title = "Pronunciation reports",
-                        subtitle = "Words flagged as said wrong, and where they were heard",
-                        enabled = true,
-                        onClick = onOpenPronunciationReports,
-                    )
-                }
-                if (canOpenNewChapters) {
-                    AarisActionRow(
-                        // The count is in the title rather than a badge: this is a list of rows,
-                        // and one of them wearing a badge the others cannot is a shape the screen
-                        // does not otherwise have.
-                        title = newChaptersRowTitle(unread = unreadNewChapters, ready = readyNewChapters),
-                        subtitle = "Chapters pulled on books you follow, until they can be played",
-                        enabled = true,
-                        onClick = onOpenNewChapters,
-                    )
-                }
+        if (canOpenNewChapters) {
+            ChapterUpdatesCard(
+                books = updateBooks,
+                summary = chapterCountSummary(unreadNewChapters, readyNewChapters),
+                onOpen = onOpenNewChapters,
+            )
+        }
+        AarisCard(Modifier.fillMaxWidth()) {
+            DestinationRow(
+                title = when {
+                    hasMedia -> "Now playing"
+                    hasHistory -> "Player and jump back"
+                    else -> "Player"
+                },
+                description = when {
+                    hasMedia -> "Return to the current chapter"
+                    hasHistory -> "Pick up from a recent listening position"
+                    else -> "Start a chapter from Home or Browse"
+                },
+                icon = R.drawable.ic_headphones,
+                enabled = hasMedia || hasHistory,
+                onClick = onOpenPlayer,
+            )
+            if (canOpenQueue) {
+                DestinationDivider()
+                DestinationRow("Up next", "Your queue across devices", R.drawable.ic_queue_music, onClick = onOpenQueue)
+            }
+            if (canOpenBookmarks) {
+                DestinationDivider()
+                DestinationRow("Bookmarks", "Saved moments from all your books", R.drawable.ic_saved, onClick = onOpenBookmarks)
             }
         }
-
-        if (canOpenLogs) {
-            SectionHeader(kicker = "LOG", title = "Server activity")
-            AarisCard {
-                AarisActionRow(
-                    title = "Server log",
-                    subtitle = "Pipeline failures, polls and imports, filtered by level or book",
-                    enabled = true,
-                    onClick = onOpenLogs,
+        AarisCard(Modifier.fillMaxWidth()) {
+            DestinationRow(
+                "Listening stats", "Time listened and books finished", R.drawable.ic_stats,
+                tint = AarisColor.Warning, onClick = onOpenStats,
+            )
+            if (canOpenPronunciationReports) {
+                DestinationDivider()
+                DestinationRow(
+                    "Pronunciation reports", "Words you flagged while listening", R.drawable.ic_audio,
+                    tint = AarisColor.Warning, onClick = onOpenPronunciationReports,
                 )
+            }
+        }
+        if (canOpenLogs) {
+            AarisCard(Modifier.fillMaxWidth()) {
+                DestinationRow("Server log", "Imports, conversions and errors", R.drawable.ic_article, onClick = onOpenLogs)
             }
         }
     }
 }
+
+@Composable
+private fun DestinationDivider() {
+    HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = AarisColor.Line)
+}
+
+/** Account, listening preferences and app controls have separate surfaces. */
+private val settingsGroups = listOf(
+    listOf(SettingsCategory.Profile),
+    listOf(SettingsCategory.Playback, SettingsCategory.Storage, SettingsCategory.Library),
+    listOf(SettingsCategory.Notifications, SettingsCategory.About),
+)
 
 @Composable
 internal fun SettingsRootScreen(
@@ -4988,20 +4066,96 @@ internal fun SettingsRootScreen(
 ) {
     Column(
         modifier = Modifier.fillMaxSize().padding(padding)
-            .verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        AarisCard {
-            Column {
-                SettingsCategory.entries.forEach { category ->
-                    AarisActionRow(
-                        title = "${category.title} ›",
-                        subtitle = category.description,
-                        enabled = true,
-                        onClick = { onOpenCategory(category) },
-                    )
+        settingsGroups.forEach { group ->
+            AarisCard(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    group.forEachIndexed { index, category ->
+                        if (index > 0) {
+                            DestinationDivider()
+                        }
+                        SettingsDestination(category) { onOpenCategory(category) }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDestination(category: SettingsCategory, onClick: () -> Unit) {
+    val icon = when (category) {
+        SettingsCategory.Profile -> R.drawable.ic_profile
+        SettingsCategory.Playback -> R.drawable.ic_headphones
+        SettingsCategory.Storage -> R.drawable.ic_download
+        SettingsCategory.Library -> R.drawable.ic_books
+        SettingsCategory.Notifications -> R.drawable.ic_notifications_none_outlined
+        SettingsCategory.About -> R.drawable.ic_app_info
+    }
+    val tint = when (category) {
+        SettingsCategory.Profile -> AarisColor.Accent
+        SettingsCategory.Playback, SettingsCategory.Storage, SettingsCategory.Library -> MaterialTheme.colorScheme.secondary
+        SettingsCategory.Notifications, SettingsCategory.About -> AarisColor.Muted
+    }
+    DestinationRow(category.title, category.description, icon, tint, onClick = onClick)
+}
+
+@Composable
+private fun DestinationRow(
+    title: String,
+    description: String,
+    icon: Int,
+    tint: Color = MaterialTheme.colorScheme.secondary,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val largeText = LocalDensity.current.fontScale > 1.4f
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .heightIn(min = MinTouchTargetSize)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(if (largeText) 32.dp else 38.dp)
+                .background(tint.copy(alpha = 0.12f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = ImageVector.vectorResource(icon),
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = title,
+                color = if (enabled) AarisColor.Ink else AarisColor.Dim,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = description,
+                color = AarisColor.Muted,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        // At large sizes give the summary and long category names the full remaining width.
+        if (enabled && !largeText) {
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = ImageVector.vectorResource(R.drawable.ic_chevron),
+                contentDescription = null,
+                tint = AarisColor.Muted,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
@@ -5094,7 +4248,7 @@ internal fun SettingsScreen(
             .fillMaxSize()
             .padding(padding)
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (category == SettingsCategory.Profile) {
@@ -5116,8 +4270,8 @@ internal fun SettingsScreen(
                     text = "Every phone, tablet or car head unit signed in to this account.",
                     color = AarisColor.Dim,
                 )
-                OutlinedButton(onClick = onOpenDevices, shape = RectangleShape) {
-                    Text(labelCase("Device sessions"))
+                OutlinedButton(onClick = onOpenDevices) {
+                    Text("Device sessions")
                 }
             }
         }
@@ -5162,28 +4316,30 @@ internal fun SettingsScreen(
                     )
                 } else {
                     rows.forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            MetaText(
-                                text = row.label,
-                                color = if (row.supported) AarisColor.Ink else AarisColor.Dim,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            MetaText(
-                                text = when {
-                                    row.note != null -> row.note
-                                    row.supported -> "Yes"
-                                    else -> "No"
-                                },
-                                color = when {
-                                    row.note != null -> AarisColor.Muted
-                                    row.supported -> AarisColor.Ok
-                                    else -> AarisColor.Dim
-                                },
-                            )
+                        if (row.note != null) {
+                            // A long note would leave a weighted feature label with no width.
+                            Column(
+                                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                MetaText(text = row.label, color = AarisColor.Ink)
+                                MetaText(text = row.note, color = AarisColor.Muted)
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                MetaText(
+                                    text = row.label,
+                                    color = if (row.supported) AarisColor.Ink else AarisColor.Dim,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                MetaText(
+                                    text = if (row.supported) "Yes" else "No",
+                                    color = if (row.supported) AarisColor.Ok else AarisColor.Dim,
+                                )
+                            }
                         }
                     }
                 }
@@ -5193,7 +4349,6 @@ internal fun SettingsScreen(
         }
 
         if (category == SettingsCategory.Notifications) {
-            SettingsSectionHeader(SettingsSection.Notifications)
             AarisCard {
                 Column(
                     modifier = Modifier
@@ -5214,9 +4369,8 @@ internal fun SettingsScreen(
                         onClick = {
                             context.startActivity(appNotificationSettingsIntent(context.packageName))
                         },
-                        shape = RectangleShape,
                     ) {
-                        Text(labelCase("Open notification settings"))
+                        Text("Open notification settings")
                     }
                 }
             }
@@ -5227,7 +4381,6 @@ internal fun SettingsScreen(
         // once it is playing -- and splitting them meant the reader had to know which of two
         // look-alike cards a preference had been filed under (#162).
         if (category == SettingsCategory.Playback) {
-        SettingsSectionHeader(SettingsSection.Playback)
         AarisCard {
             Column(
                 modifier = Modifier
@@ -5235,7 +4388,9 @@ internal fun SettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                MetaText(text = "Skip interval")
+                val titleStyle = MaterialTheme.typography.titleMedium
+                val choiceHeading = Modifier.semantics { heading() }
+                Text("Skip interval", modifier = choiceHeading, style = titleStyle)
                 AarisChoiceRow(
                     options = SkipIntervalOptionsMs,
                     selected = prefs.skipIntervalMs,
@@ -5250,7 +4405,7 @@ internal fun SettingsScreen(
                     },
                 )
                 MetaText(
-                    text = "Used by the player, the mini player, the lockscreen, the car and the widget. " +
+                    text = "Applies to the player, mini player, car, widget and lock screen. " +
                         PreferenceScope.DevicePlayer,
                     color = AarisColor.Dim,
                 )
@@ -5269,12 +4424,11 @@ internal fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        MetaText(text = "Headset next/previous skips")
+                        Text("Skip with headset and car buttons", style = titleStyle)
                         Spacer(modifier = Modifier.height(2.dp))
                         MetaText(
-                            text = "A headset's or car's next and previous buttons — a double " +
-                                "or triple tap on most earbuds — skip by the interval above " +
-                                "instead of changing chapter. " + PreferenceScope.DevicePlayer,
+                            text = "Next and previous use your skip interval. Most earbuds use two or three taps. " +
+                                "Turn off to change chapters. " + PreferenceScope.DevicePlayer,
                             color = AarisColor.Dim,
                         )
                     }
@@ -5285,14 +4439,20 @@ internal fun SettingsScreen(
                     )
                 }
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-                SettingsItem(label = "Playback speed", value = formatSpeed(prefs.speed))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Playback speed", modifier = Modifier.weight(1f), style = titleStyle)
+                    Text(formatSpeed(prefs.speed), style = titleStyle, color = AarisColor.Muted)
+                }
                 MetaText(
-                    text = "Change it from the player; it is kept across restarts and reboots. " +
-                        PreferenceScope.DevicePlayer,
+                    text = "Change speed in the player. " + PreferenceScope.DevicePlayer,
                     color = AarisColor.Dim,
                 )
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-                MetaText(text = "Sleep timer default")
+                Text("Sleep timer default", modifier = choiceHeading, style = titleStyle)
                 AarisChoiceRow(
                     options = SleepTimerDefaultOptions,
                     selected = prefs.sleepTimerDefaultMinutes,
@@ -5301,23 +4461,28 @@ internal fun SettingsScreen(
                         scope.launch { accountPreferenceSync.setSleepTimerDefaultMinutes(it) }
                     },
                 )
+                val timerNote = if (prefs.sleepTimerDefaultMinutes > 0) {
+                    "The player highlights this duration. Automatic timers and media controls use it. "
+                } else {
+                    "Choose a duration in the player. Automatic timers and media controls start at " +
+                        "${SleepTimerController.ButtonFallbackMinutes} minutes. "
+                }
                 MetaText(
-                    text = "Marked in the player's sleep sheet. " +
-                        PreferenceScope.account(capabilities.playerPreferences),
+                    text = timerNote + PreferenceScope.account(capabilities.playerPreferences),
                     color = AarisColor.Dim,
                 )
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-                MetaText(text = "Arm the sleep timer automatically after")
+                Text("Automatic sleep timer", modifier = choiceHeading, style = titleStyle)
                 AarisChoiceRow(
                     options = SleepAutoArmOptions,
                     selected = prefs.sleepAutoArmFromHour,
                     label = { if (it < 0) "Off" else "%02d:00".format(it) },
                     onSelect = { scope.launch { preferences.setSleepAutoArmFromHour(it) } },
                 )
+                val cutoff = "%02d:00".format(SleepAutoArmEndHour)
                 MetaText(
-                    text = "Starting playback from then until 05:00 arms the default timer, once " +
-                        "a night. Cancel it and it stays off until the next night. " +
-                        PreferenceScope.DevicePlayer,
+                    text = "Your first listen between the selected hour and $cutoff starts the default timer. " +
+                        "Cancel it to keep it off for the night. " + PreferenceScope.DevicePlayer,
                     color = AarisColor.Dim,
                 )
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
@@ -5337,12 +4502,10 @@ internal fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        MetaText(text = "Mark chapters played automatically")
+                        Text("Mark chapters played automatically", style = titleStyle)
                         Spacer(modifier = Modifier.height(2.dp))
                         MetaText(
-                            text = "Finishing a chapter marks it played without being asked. " +
-                                "Turn it off to keep that deliberate; marking a chapter yourself " +
-                                "still works either way. " +
+                            text = "Chapters count as played near the end. You can always mark them yourself. " +
                                 PreferenceScope.account(capabilities.playerPreferences),
                             color = AarisColor.Dim,
                         )
@@ -5380,13 +4543,11 @@ internal fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        MetaText(text = "Skip silence")
+                        Text("Skip silence", style = titleStyle)
                         Spacer(modifier = Modifier.height(2.dp))
                         MetaText(
-                            text = "Shortens the long pauses synthesised speech leaves around " +
-                                "headings and scene breaks. Off by default, because the web " +
-                                "player has no equivalent and leaving it on makes the same " +
-                                "chapter finish sooner here. " + PreferenceScope.DevicePlayer,
+                            text = "Shorten long pauses around headings and scene breaks. Off by default. " +
+                                PreferenceScope.DevicePlayer,
                             color = AarisColor.Dim,
                         )
                     }
@@ -5413,11 +4574,10 @@ internal fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        MetaText(text = "Night mode")
+                        Text("Night mode", style = titleStyle)
                         Spacer(modifier = Modifier.height(2.dp))
                         MetaText(
-                            text = "Pure black background and dimmer text, for the player and " +
-                                "reader in a dark room. " + PreferenceScope.DevicePlayer,
+                            text = "Use dimmer text on a black background. " + PreferenceScope.DevicePlayer,
                             color = AarisColor.Dim,
                         )
                     }
@@ -5437,10 +4597,9 @@ internal fun SettingsScreen(
 
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
 
-                MetaText(text = "Volume boost")
+                Text("Volume boost", modifier = choiceHeading, style = titleStyle)
                 MetaText(
-                    text = "Lifts chapters converted at a lower level, so a quiet one does not " +
-                        "mean reaching for the volume. " + PreferenceScope.DevicePlayer,
+                    text = "Make quiet chapters easier to hear. " + PreferenceScope.DevicePlayer,
                     color = AarisColor.Dim,
                 )
                 AarisChoiceRow(
@@ -5499,7 +4658,7 @@ internal fun SettingsScreen(
                 AarisChoiceRow(
                     options = KeepAheadChoices,
                     selected = downloadPrefs.keepAheadChapters,
-                    label = { if (it == 0) "OFF" else it.toString() },
+                    label = { if (it == 0) "Off" else it.toString() },
                     onSelect = { scope.launch { downloadPreferences.setKeepAheadChapters(it) } },
                 )
                 MetaText(
@@ -5598,16 +4757,14 @@ internal fun SettingsScreen(
                         }
                     },
                     enabled = streamedBytes > 0,
-                    shape = RectangleShape,
                 ) {
-                    Text(labelCase("Clear streamed audio"))
+                    Text("Clear streamed audio")
                 }
                 OutlinedButton(
                     onClick = { confirmDeleteDownloads = true },
                     enabled = cacheBytes > 0,
-                    shape = RectangleShape,
                 ) {
-                    Text(labelCase("Delete all downloads"))
+                    Text("Delete all downloads")
                 }
                 DownloadsOverview(
                     downloads = downloads,
@@ -5669,10 +4826,9 @@ internal fun SettingsScreen(
                     OutlinedButton(
                         onClick = { confirmRotateFeed = true },
                         enabled = library?.feedUrl != null && !isBusy,
-                        shape = RectangleShape,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = AarisColor.Warning),
                     ) {
-                        Text(labelCase("Regenerate links"))
+                        Text("Regenerate links")
                     }
                 }
             }
@@ -5734,9 +4890,8 @@ internal fun SettingsScreen(
                             }
                         },
                         enabled = !isBusy,
-                        shape = RectangleShape,
                     ) {
-                        Text(labelCase("Empty my shelf"))
+                        Text("Empty my shelf")
                     }
                 }
             }
@@ -5839,8 +4994,7 @@ internal fun SettingsScreen(
                         )
                         copyToClipboard(context, "TTSRoad diagnostics", report)
                     },
-                    shape = RectangleShape,
-                ) { Text(labelCase("Copy diagnostics")) }
+                ) { Text("Copy diagnostics") }
                 AutoUpdateCheckSetting()
                 updateStatusText(updateState)?.let { (text, isError) ->
                     MetaText(text = text, color = if (isError) AarisColor.Danger else AarisColor.Muted)
@@ -5848,9 +5002,8 @@ internal fun SettingsScreen(
                 OutlinedButton(
                     onClick = { scope.launch { updateManager.check(BuildConfig.VERSION_NAME, manual = true) } },
                     enabled = updateState !is UpdateState.Checking && updateState !is UpdateState.Downloading,
-                    shape = RectangleShape,
                 ) {
-                    Text(if (updateState is UpdateState.Checking) labelCase("Checking…") else labelCase("Check for updates"))
+                    Text(if (updateState is UpdateState.Checking) "Checking…" else "Check for updates")
                 }
             }
         }
@@ -5863,11 +5016,10 @@ internal fun SettingsScreen(
         OutlinedButton(
             onClick = { confirmSignOut = true },
             enabled = !isBusy,
-            shape = RectangleShape,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = AarisColor.Danger),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (isBusy) labelCase("Signing out") else labelCase("Sign out"))
+            Text(if (isBusy) "Signing out" else "Sign out")
         }
         }
     }
@@ -5892,12 +5044,12 @@ internal fun SettingsScreen(
 
     if (confirmSignOut) {
         ConfirmDialog(
-            title = labelCase("Sign out?"),
+            title = "Sign out?",
             body = "This phone stops playing and syncing until you sign in again, which needs the " +
                 "server address and your password. We will try to sync this phone's pending " +
                 "listening progress first and warn you if any remains unsent. Progress already on " +
                 "the server stays there.",
-            confirmLabel = labelCase("Sign out"),
+            confirmLabel = "Sign out",
             onDismiss = { confirmSignOut = false },
             onConfirm = {
                 confirmSignOut = false
@@ -5908,9 +5060,9 @@ internal fun SettingsScreen(
 
     unsyncedAtSignOut?.let { positions ->
         ConfirmDialog(
-            title = labelCase("Progress not synced"),
+            title = "Progress not synced",
             body = unsyncedSignOutMessage(positions),
-            confirmLabel = labelCase("Sign out anyway"),
+            confirmLabel = "Sign out anyway",
             onDismiss = { unsyncedAtSignOut = null },
             onConfirm = {
                 unsyncedAtSignOut = null
@@ -5922,7 +5074,7 @@ internal fun SettingsScreen(
     if (confirmEmptyShelf) {
         val count = shelfCount
         ConfirmDialog(
-            title = labelCase("Empty your shelf?"),
+            title = "Empty your shelf?",
             // The count is the promise, so it leads. When it could not be loaded the sentence is
             // written without it rather than around a zero: "Remove 0 books" reads as "this will do
             // nothing", which is the one thing it must not say before a destructive confirmation.
@@ -5941,7 +5093,7 @@ internal fun SettingsScreen(
                         "follows.",
                 )
             },
-            confirmLabel = labelCase("Empty shelf"),
+            confirmLabel = "Empty shelf",
             onDismiss = { confirmEmptyShelf = false },
             onConfirm = {
                 confirmEmptyShelf = false
@@ -5974,11 +5126,11 @@ internal fun SettingsScreen(
 
     if (confirmRotateFeed) {
         ConfirmDialog(
-            title = labelCase("Regenerate feed links?"),
+            title = "Regenerate feed links?",
             body = "Your combined feed and OPML links are replaced with new ones. Every podcast " +
                 "app you have already given the old links to stops receiving new chapters until " +
                 "you hand it the new URL. Nothing is deleted and no progress is lost.",
-            confirmLabel = labelCase("Regenerate"),
+            confirmLabel = "Regenerate",
             onDismiss = { confirmRotateFeed = false },
             onConfirm = {
                 confirmRotateFeed = false
@@ -6008,11 +5160,11 @@ internal fun SettingsScreen(
 
     if (confirmClearStreamed) {
         ConfirmDialog(
-            title = labelCase("Clear streamed audio?"),
+            title = "Clear streamed audio?",
             body = "${formatStorageSize(streamedBytes)} of audio cached while streaming will be " +
                 "removed. Downloaded chapters and playback progress stay. Cleared chapters must " +
                 "stream from the server again the next time you play them.",
-            confirmLabel = labelCase("Clear"),
+            confirmLabel = "Clear",
             onConfirm = {
                 confirmClearStreamed = false
                 downloads.clearStreamingCache()
@@ -6025,7 +5177,7 @@ internal fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { confirmDeleteDownloads = false },
             containerColor = AarisColor.BgRaise,
-            title = { Text(labelCase("Delete all downloads"), style = MaterialTheme.typography.titleLarge) },
+            title = { Text("Delete all downloads", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetaText(text = formatStorageSize(cacheBytes), color = AarisColor.Accent)
@@ -6049,13 +5201,12 @@ internal fun SettingsScreen(
                             "Could not delete downloads: storage is not writable. Nothing was removed."
                         }
                     },
-                    shape = RectangleShape,
                 ) {
-                    Text(labelCase("Delete"))
+                    Text("Delete")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDeleteDownloads = false }) { Text(labelCase("Cancel")) }
+                TextButton(onClick = { confirmDeleteDownloads = false }) { Text("Cancel") }
             },
         )
     }
@@ -6122,19 +5273,17 @@ private fun BookmarksScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (isLoading) {
-                ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
             error?.let { ErrorLine(it) }
 
             if (loaded.isEmpty()) {
-                SectionHeader(kicker = "BM", title = "No bookmarks")
+                SectionHeader(title = "No bookmarks")
                 EmptyCard(
-                    "Tap BOOKMARK in the player to mark where you are. Marks made here show up " +
-                        "in the browser too.",
+                    "Tap the bookmark icon in the player to save your place. Your bookmarks also appear in the browser.",
                 )
             } else {
                 SectionHeader(
-                    kicker = "BM",
                     title = if (loaded.size == 1) "1 bookmark" else "${loaded.size} bookmarks",
                 )
                 loaded.forEach { bookmark ->
@@ -6162,18 +5311,17 @@ private fun BookmarksScreen(
             OutlinedButton(
                 onClick = ::load,
                 enabled = !isLoading && !isBusy,
-                shape = RectangleShape,
             ) {
-                Text(labelCase("Refresh"))
+                Text("Refresh")
             }
         }
     }
 
     confirmDelete?.let { bookmark ->
         ConfirmDialog(
-            title = labelCase("Delete bookmark"),
+            title = "Delete bookmark",
             body = "\"${bookmark.resolvedLabel}\" will be removed here and in the browser.",
-            confirmLabel = labelCase("Delete it"),
+            confirmLabel = "Delete it",
             onConfirm = {
                 confirmDelete = null
                 scope.launch {
@@ -6216,12 +5364,12 @@ private fun BookmarkCard(
             bookmark.fictionTitle?.let { MetaText(text = it, color = AarisColor.Muted) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 bookmark.positionLabel?.let { AarisTag(text = it) }
-                bookmark.chapterNumber?.let { AarisTag(text = "CH ${chapterNumberLabel(it)}") }
+                bookmark.chapterNumber?.let { AarisTag(text = "Ch. ${chapterNumberLabel(it)}") }
             }
             bookmark.note?.let { MetaText(text = it, color = AarisColor.Dim) }
             if (onDelete != null) {
                 TextButton(onClick = onDelete) {
-                    Text(labelCase("Delete"), color = AarisColor.Danger)
+                    Text("Delete", color = AarisColor.Danger)
                 }
             }
         }
@@ -6311,10 +5459,10 @@ private fun PronunciationReportsScreen(
 
     confirmDelete?.let { report ->
         ConfirmDialog(
-            title = labelCase("Delete report"),
+            title = "Delete report",
             body = "This report will be removed. It is the undo for a mistaken tap, so it only " +
                 "ever removes your own.",
-            confirmLabel = labelCase("Delete it"),
+            confirmLabel = "Delete it",
             onConfirm = {
                 confirmDelete = null
                 scope.launch {
@@ -6362,30 +5510,28 @@ internal fun PronunciationReportsBody(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (isLoading) {
-            ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
         }
         error?.let { ErrorLine(it) }
 
         AarisChoiceRow(
             options = listOf(false, true),
             selected = includeResolved,
-            label = { showAll -> if (showAll) "ALL" else "OPEN" },
+            label = { showAll -> if (showAll) "All" else "Open" },
             onSelect = onSetIncludeResolved,
         )
 
         if (reports.isEmpty()) {
-            SectionHeader(kicker = "PR", title = "Nothing reported")
+            SectionHeader(title = "Nothing reported")
             EmptyCard(
                 if (includeResolved) {
-                    "Nothing has been reported from this account yet. Tap SAID WRONG in the " +
-                        "player, or the flag in the car, the moment you hear a name mangled."
+                    "When you hear a mispronunciation, tap the speech icon in the player or the flag in the car."
                 } else {
                     "No open reports. Anything you filed has been dealt with in the browser."
                 },
             )
         } else {
             SectionHeader(
-                kicker = "PR",
                 title = if (reports.size == 1) "1 report" else "${reports.size} reports",
             )
             reports.forEach { report ->
@@ -6402,9 +5548,8 @@ internal fun PronunciationReportsBody(
         OutlinedButton(
             onClick = onRefresh,
             enabled = !isLoading && !isBusy,
-            shape = RectangleShape,
         ) {
-            Text(labelCase("Refresh"))
+            Text("Refresh")
         }
     }
 }
@@ -6441,17 +5586,17 @@ private fun PronunciationReportCard(
             report.chapterTitle?.let { MetaText(text = it, color = AarisColor.Dim) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AarisTag(text = formatDuration((report.positionSeconds * 1000).toLong()))
-                report.chapterNumber?.let { AarisTag(text = "CH ${chapterNumberLabel(it)}") }
+                report.chapterNumber?.let { AarisTag(text = "Ch. ${chapterNumberLabel(it)}") }
                 // Only ever an admin's doing, from the web. Worth saying, because "it stopped
                 // being wrong" and "nobody has looked at this" are different answers.
                 if (report.resolved) {
-                    AarisTag(text = labelCase("Resolved"), color = AarisColor.Accent)
+                    AarisTag(text = "Resolved", color = AarisColor.Accent)
                 }
             }
             report.note?.let { MetaText(text = it, color = AarisColor.Dim) }
             if (onDelete != null) {
                 TextButton(onClick = onDelete) {
-                    Text(labelCase("Delete"), color = AarisColor.Danger)
+                    Text("Delete", color = AarisColor.Danger)
                 }
             }
         }
@@ -6576,7 +5721,7 @@ private fun QueueScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (unsupported) {
-                SectionHeader(kicker = "Q", title = "Not available")
+                SectionHeader(title = "Not available")
                 EmptyCard(
                     "This server has no cross-library queue. Ask whoever set up your server to update it to line chapters " +
                         "up across books.",
@@ -6585,20 +5730,19 @@ private fun QueueScreen(
             }
 
             if (isLoading || isBusy) {
-                ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
             error?.let { ErrorLine(it) }
 
             val items = loaded?.items.orEmpty()
             if (items.isEmpty()) {
-                SectionHeader(kicker = "Q", title = "Nothing queued")
+                SectionHeader(title = "Nothing queued")
                 EmptyCard(
-                    "Long-press a chapter and choose PLAY NEXT or ADD TO QUEUE. The queue is " +
-                        "shared with the browser and with Android Auto's Up Next.",
+                    "Open the three-dot menu beside a chapter and choose Play next or Add to queue. " +
+                        "Your queue also appears in the browser and Android Auto.",
                 )
             } else {
                 SectionHeader(
-                    kicker = "Q",
                     title = if (items.size == 1) "1 queued" else "${items.size} queued",
                 )
                 val rowHeights = remember { mutableStateMapOf<Int, Int>() }
@@ -6677,20 +5821,18 @@ private fun QueueScreen(
                 OutlinedButton(
                     onClick = ::load,
                     enabled = !isLoading && !isBusy,
-                    shape = RectangleShape,
                 ) {
-                    Text(labelCase("Refresh"))
+                    Text("Refresh")
                 }
                 if (items.isNotEmpty()) {
                     OutlinedButton(
                         onClick = { confirmClear = true },
                         enabled = !isBusy,
-                        shape = RectangleShape,
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = AarisColor.Danger,
                         ),
                     ) {
-                        Text(labelCase("Clear queue"))
+                        Text("Clear queue")
                     }
                 }
             }
@@ -6699,10 +5841,10 @@ private fun QueueScreen(
 
     if (confirmClear) {
         ConfirmDialog(
-            title = labelCase("Clear queue"),
+            title = "Clear queue",
             body = "Every queued chapter is removed, here and in the browser. Nothing is deleted " +
                 "and no progress is lost — only the order you lined them up in.",
-            confirmLabel = labelCase("Clear it"),
+            confirmLabel = "Clear it",
             onConfirm = {
                 confirmClear = false
                 mutate { repository.clearQueue() }
@@ -6862,7 +6004,7 @@ internal fun QueueWhenEmptyCard(
             AarisChoiceRow(
                 options = listOf(QueueWhenEmptyStop, QueueWhenEmptyContinue),
                 selected = value,
-                label = { if (it == QueueWhenEmptyContinue) "KEEP GOING" else "STOP" },
+                label = { if (it == QueueWhenEmptyContinue) "Keep going" else "Stop" },
                 onSelect = onSelect,
                 enabled = enabled,
             )
@@ -6944,18 +6086,18 @@ private fun DevicesScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 if (unsupported) {
-                    SectionHeader(kicker = "DEV", title = "Not available")
+                    SectionHeader(title = "Not available")
                     EmptyCard(
                         "This server is older than the device-session API. Ask whoever set up your server to update it to " +
                             "manage sign-ins from here.",
                     )
                 } else {
                     if (isLoading) {
-                        ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                     }
                     error?.let { ErrorLine(it) }
 
-                    SectionHeader(kicker = "01", title = "This device")
+                    SectionHeader(title = "This device")
                     val current = loaded.orEmpty().firstOrNull { it.isCurrent(session) }
                     if (current == null) {
                         EmptyCard("This session is not in the list yet")
@@ -6963,7 +6105,7 @@ private fun DevicesScreen(
                         DeviceCard(device = current, isCurrent = true, onRevoke = null)
                     }
 
-                    SectionHeader(kicker = "02", title = "Other sessions")
+                    SectionHeader(title = "Other sessions")
                     if (others.isEmpty()) {
                         EmptyCard("Nothing else is signed in")
                     } else {
@@ -6977,19 +6119,17 @@ private fun DevicesScreen(
                         Button(
                             onClick = { confirmRevokeOthers = true },
                             enabled = !isBusy,
-                            shape = RectangleShape,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (isBusy) labelCase("Working") else labelCase("Sign out all other devices"))
+                            Text(if (isBusy) "Working" else "Sign out all other devices")
                         }
                     }
 
                     OutlinedButton(
                         onClick = ::load,
                         enabled = !isLoading && !isBusy,
-                        shape = RectangleShape,
                     ) {
-                        Text(labelCase("Refresh"))
+                        Text("Refresh")
                     }
                 }
             }
@@ -6998,9 +6138,9 @@ private fun DevicesScreen(
 
     confirmRevoke?.let { device ->
         ConfirmDialog(
-            title = labelCase("Sign out device"),
+            title = "Sign out device",
             body = "${device.resolvedName} will need to sign in again. Anything playing on it stops.",
-            confirmLabel = labelCase("Sign it out"),
+            confirmLabel = "Sign it out",
             onConfirm = {
                 confirmRevoke = null
                 revoke { repository.revokeDevice(device.id) }
@@ -7011,10 +6151,10 @@ private fun DevicesScreen(
 
     if (confirmRevokeOthers) {
         ConfirmDialog(
-            title = labelCase("Sign out others"),
+            title = "Sign out others",
             body = "Every other signed-in device will need to sign in again. This device stays " +
                 "signed in.",
-            confirmLabel = labelCase("Sign them out"),
+            confirmLabel = "Sign them out",
             onConfirm = {
                 confirmRevokeOthers = false
                 revoke { repository.revokeOtherDevices() }
@@ -7081,10 +6221,9 @@ private fun DeviceCard(
             onRevoke?.let {
                 OutlinedButton(
                     onClick = it,
-                    shape = RectangleShape,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = AarisColor.Danger),
                 ) {
-                    Text(labelCase("Sign out"))
+                    Text("Sign out")
                 }
             }
         }
@@ -7103,7 +6242,7 @@ private fun DeviceDetail(label: String, value: String) {
     }
 }
 
-/** Square, orange-accented confirmation for the two irreversible actions on the devices screen. */
+/** Confirmation for the two irreversible actions on the devices screen. */
 @Composable
 internal fun ConfirmDialog(
     title: String,
@@ -7118,10 +6257,10 @@ internal fun ConfirmDialog(
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = { MetaText(text = body, color = AarisColor.Muted) },
         confirmButton = {
-            Button(onClick = onConfirm, shape = RectangleShape) { Text(confirmLabel) }
+            Button(onClick = onConfirm) { Text(confirmLabel) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(labelCase("Cancel")) }
+            TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
 }
@@ -7136,48 +6275,7 @@ private fun updateStatusText(state: UpdateState): Pair<String, Boolean>? = when 
 }
 
 /**
- * The mini player's cover and titles, which open the full player. It carries a click label (#358)
- * because nothing on it looks like a control: without one TalkBack read the chapter title and a
- * bare "double tap to activate", with no hint that it leads anywhere.
- */
-@Composable
-internal fun MiniPlayerTitle(
-    state: PlayerUiState,
-    onExpand: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier.clickable(
-            onClickLabel = "Open player",
-            role = Role.Button,
-            onClick = onExpand,
-        ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CoverThumb(
-            imageUrl = state.coverImageUrl,
-            fallback = state.fictionTitle ?: state.title,
-            size = 46,
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column {
-            Text(
-                text = state.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = AarisColor.Ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            state.fictionTitle?.let {
-                MetaText(text = it, color = AarisColor.Dim)
-            }
-        }
-    }
-}
-
-/**
- * Persistent bottom bar (Audible-style): playback keeps its place in the UI while the user
- * browses. Tapping the track info expands to the full player.
+ * Playback keeps its place above navigation while the listener browses.
  */
 @Composable
 private fun MiniPlayerBar(
@@ -7187,58 +6285,15 @@ private fun MiniPlayerBar(
     onExpand: () -> Unit,
     onOpenGapBook: (() -> Unit)?,
 ) {
-    val fraction = if (state.durationMs > 0) state.positionMs.toFloat() / state.durationMs else 0f
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(AarisColor.BgRaise),
-    ) {
-        HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-        ThinProgress(fraction = fraction, modifier = Modifier.fillMaxWidth(), height = 2.dp)
-        // The mini bar is the only player surface visible on the library and fiction screens, so a
-        // stream that died has to be visible from here too — otherwise playback just looks stopped.
-        state.error?.takeUnless { state.offlineGapChapterId != null && onOpenGapBook == null }?.let { message ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AarisColor.BgHover)
-                    .padding(start = 12.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MetaText(
-                    text = message,
-                    color = AarisColor.Danger,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onOpenGapBook ?: playbackController::retry) {
-                    Text(labelCase(if (onOpenGapBook != null) "Open book" else "Retry"))
-                }
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MiniPlayerTitle(state = state, onExpand = onExpand, modifier = Modifier.weight(1f))
-            Spacer(modifier = Modifier.width(12.dp))
-            TransportIconButton(
-                icon = skipBackIcon(skipIntervalMs),
-                contentDescription = "Back ${formatSkipInterval(skipIntervalMs)}",
-                enabled = state.hasMedia,
-                size = 42.dp,
-            ) { playbackController.skipBy(-skipIntervalMs) }
-            Spacer(modifier = Modifier.width(8.dp))
-            TransportIconButton(
-                icon = if (state.isPlaying) ImageVector.vectorResource(R.drawable.ic_pause) else Icons.Default.PlayArrow,
-                contentDescription = if (state.isPlaying) "Pause" else "Play",
-                enabled = state.hasMedia,
-                size = 42.dp,
-                filled = true,
-            ) { playbackController.togglePlayPause() }
-        }
-    }
+    MiniPlayerContent(
+        state = state,
+        skipIntervalMs = skipIntervalMs,
+        onExpand = onExpand,
+        onSkipBack = { playbackController.skipBy(-skipIntervalMs) },
+        onTogglePlayPause = playbackController::togglePlayPause,
+        onRetry = playbackController::retry,
+        onOpenGapBook = onOpenGapBook,
+    )
 }
 
 /**
@@ -7253,27 +6308,25 @@ internal fun PlaybackErrorBanner(
     actionLabel: String = "Retry",
     onRetry: () -> Unit,
 ) {
-    AarisCard {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MetaText(
-                    text = message,
-                    color = AarisColor.Danger,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onRetry) { Text(labelCase(actionLabel)) }
-            }
-            ErrorDetails(details = details, modifier = Modifier.padding(horizontal = 16.dp))
+    AarisCard(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            AnnouncedError(text = message)
+            // The action stays above diagnostics, even when a long server response is expanded.
+            TextButton(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = MinTouchTargetSize),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = AarisColor.Accent,
+                    containerColor = AarisColor.BgHover,
+                ),
+            ) { Text(actionLabel) }
+            ErrorDetails(details = details)
         }
     }
 }
 
-/** Square AARIS transport control: outlined by default, accent-filled for the primary action. */
+/** Transport control, outlined by default, accent-filled for the primary action. */
 @Composable
 internal fun TransportIconButton(
     icon: ImageVector,
@@ -7285,12 +6338,13 @@ internal fun TransportIconButton(
     onClick: () -> Unit,
 ) {
     // Two boxes, and the split is the whole point (#104). The outer one takes the tap and never
-    // measures under 48 dp; the inner one is the square that gets drawn. Previously they were the
+    // measures under 48 dp; the inner one draws the icon. Previously they were the
     // same box, so a 36 dp chapter-row action had a 36 dp target — and its neighbours are Play and
     // Mark played, where a near miss does something rather than nothing.
     Box(
         modifier = Modifier
             .sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize)
+            .clip(CircleShape)
             .clickable(enabled = enabled, onClick = onClick, role = Role.Button)
             // On the node that takes the tap, not on the glyph inside it: TalkBack should land on
             // the thing that is actually pressable and announce it as a button.
@@ -7300,6 +6354,7 @@ internal fun TransportIconButton(
         Box(
             modifier = Modifier
                 .size(size)
+                .clip(CircleShape)
                 .background(
                     when {
                         filled && enabled -> AarisColor.Accent
@@ -7307,7 +6362,7 @@ internal fun TransportIconButton(
                         else -> AarisColor.BgRaise
                     },
                 )
-                .let { if (filled) it else it.border(1.dp, transportOutline(enabled)) },
+                .let { if (filled) it else it.border(1.dp, transportOutline(enabled), CircleShape) },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -7340,419 +6395,10 @@ internal fun transportTint(enabled: Boolean, filled: Boolean): Color = when {
     else -> AarisColor.Disabled
 }
 
-/** Fraction of the chapter already listened to, for progress-on-artwork. */
-private fun listenedFraction(chapter: ChapterSummary): Float {
-    val duration = chapter.audioDuration ?: return 0f
-    if (duration <= 0.0) return 0f
-    return (chapter.resolvedPositionSeconds / duration).toFloat().coerceIn(0f, 1f)
-}
-
-/**
- * Netflix-style billboard for the most recent in-progress chapter: large cover, gradient panel,
- * one prominent resume action.
- *
- * 196 dp is a floor, not a size (#354). At 200 % font the title, fiction line and RESUME button
- * need about 250 dp, and a fixed height cut the button off. The details column decides the height;
- * the cover is drawn behind it with [Modifier.matchParentSize], so it stretches to whatever that
- * turns out to be and crops rather than leaving a gap.
- */
-@Composable
-internal fun ContinueHero(
-    chapter: ChapterSummary,
-    fiction: FictionSummary?,
-    onOpenFiction: () -> Unit,
-    onResume: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, AarisColor.Line)
-            .background(Brush.horizontalGradient(listOf(AarisColor.BgHover, AarisColor.Bg)))
-            .clickable(enabled = fiction != null, onClick = onOpenFiction),
-    ) {
-        Box(modifier = Modifier.matchParentSize()) {
-            CoverFill(
-                imageUrl = fiction?.coverImageUrl ?: chapter.resolvedCoverUrl,
-                fallback = fiction?.title ?: chapter.resolvedFictionTitle ?: chapter.resolvedTitle,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(ContinueHeroCoverWidth),
-                bordered = false,
-            )
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = ContinueHeroMinHeight)
-                .padding(start = ContinueHeroCoverWidth)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Text(
-                    text = chapter.resolvedTitle,
-                    style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                (fiction?.title ?: chapter.resolvedFictionTitle)?.let {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MetaText(text = it)
-                }
-            }
-            Column {
-                Spacer(modifier = Modifier.height(12.dp))
-                ThinProgress(fraction = listenedFraction(chapter), modifier = Modifier.fillMaxWidth())
-                Spacer(modifier = Modifier.height(12.dp))
-                // Wraps rather than squeezes: at a large font the time left goes under the button
-                // instead of pushing it narrower than its label.
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        onClick = onResume,
-                        enabled = chapter.audio != null,
-                        shape = RectangleShape,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (chapter.startPositionSeconds > 0.0) labelCase("Resume") else labelCase("Play"))
-                    }
-                    // A replay starts at the beginning, even if the last save was at the very end.
-                    val remaining = chapter.playback?.remainingLabel
-                        ?.takeIf { chapter.startPositionSeconds > 0.0 || chapter.resolvedPositionSeconds == 0.0 }
-                    (remaining?.let { "$it left" } ?: chapter.audioDurationLabel)
-                        ?.let { MetaText(text = it, color = AarisColor.Dim) }
-                }
-            }
-        }
-    }
-}
-
-private val ContinueHeroMinHeight = 196.dp
-
-/** The 2:3 cover the hero always had at its old fixed 196 dp height. */
-private val ContinueHeroCoverWidth = ContinueHeroMinHeight * 2f / 3f
-
-@Composable
-private fun HorizontalChapterRail(
-    chapters: List<ChapterSummary>,
-    fictionForChapter: (ChapterSummary) -> FictionSummary?,
-    keyPrefix: String,
-    onOpenFiction: (FictionSummary) -> Unit,
-) {
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        itemsIndexed(
-            chapters,
-            key = { index, chapter -> "$keyPrefix-${chapter.resolvedChapterId}-${chapter.resolvedFictionId}-$index" },
-        ) { _, chapter ->
-            val fiction = fictionForChapter(chapter)
-            ChapterTile(
-                chapter = chapter,
-                fiction = fiction,
-                onOpenFiction = { fiction?.let(onOpenFiction) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun HorizontalFictionRail(
-    fictions: List<FictionSummary>,
-    onOpenFiction: (FictionSummary) -> Unit,
-    state: LazyListState = rememberLazyListState(),
-) {
-    LazyRow(
-        state = state,
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        itemsIndexed(fictions, key = { index, fiction -> "fiction-${fiction.id}-$index" }) { _, fiction ->
-            FictionTile(fiction = fiction, onClick = { onOpenFiction(fiction) })
-        }
-    }
-}
-
-/**
- * Cover-forward rail tile (Netflix-style): the art carries the tile, listening progress is drawn
- * directly on it, and the whole tile is the tap target — no inline PLAY button.
- */
-@Composable
-internal fun ChapterTile(
-    chapter: ChapterSummary,
-    fiction: FictionSummary?,
-    onOpenFiction: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .width(148.dp)
-            .clickable(enabled = fiction != null, role = Role.Button, onClick = onOpenFiction),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(2f / 3f)
-                .border(1.dp, AarisColor.Line),
-        ) {
-            CoverFill(
-                imageUrl = fiction?.coverImageUrl ?: chapter.resolvedCoverUrl,
-                fallback = fiction?.title ?: chapter.resolvedFictionTitle ?: chapter.resolvedTitle,
-                modifier = Modifier.fillMaxSize(),
-                bordered = false,
-            )
-            ThinProgress(
-                fraction = listenedFraction(chapter),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter),
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = chapter.resolvedTitle,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            // Two lines, so a large font still shows more than the first word or two (#354).
-            // Always two, so the meta lines of neighbouring tiles in a rail stay level.
-            minLines = 2,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        MetaText(
-            text = listOfNotNull(
-                fiction?.title ?: chapter.resolvedFictionTitle,
-                chapter.playback?.remainingLabel?.let { "$it left" },
-            ).joinToString("  ·  ").ifBlank { chapter.audioDurationLabel.orEmpty() },
-            color = AarisColor.Dim,
-        )
-    }
-}
-
-@Composable
-private fun FictionTile(fiction: FictionSummary, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .width(140.dp)
-            .clickable(role = Role.Button, onClick = onClick),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(2f / 3f)
-                .border(1.dp, AarisColor.Line),
-        ) {
-            CoverFill(
-                imageUrl = fiction.coverImageUrl,
-                fallback = fiction.title,
-                modifier = Modifier.fillMaxSize(),
-                bordered = false,
-            )
-            ThinProgress(
-                fraction = fiction.readyFraction,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter),
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = fiction.title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            // Two lines, so a large font still shows more than the first word or two (#354).
-            // Always two, so the meta lines of neighbouring tiles in a rail stay level.
-            minLines = 2,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        MetaText(
-            text = listOfNotNull(
-                fiction.author?.takeIf { it.isNotBlank() },
-                "${fiction.doneChapters}/${fiction.totalChapters}",
-            ).joinToString("  ·  "),
-            color = AarisColor.Dim,
-            modifier = Modifier.semantics {
-                contentDescription = spokenTileMeta(fiction.author, fiction.doneChapters, fiction.totalChapters)
-            },
-        )
-    }
-}
-
 /** "Ada, 3 of 40 chapters ready" — the tile's meta line without "3/40", which is read literally. */
 internal fun spokenTileMeta(author: String?, done: Int, total: Int): String =
     listOfNotNull(author?.takeIf { it.isNotBlank() }, "$done of $total chapters ready").joinToString(", ")
 
-/**
- * Flat chapter list row (Audible-style): the row itself is the play target, the trailing check
- * toggles played state, and unplayable chapters surface their pipeline status as a tag. A long
- * press opens the bulk mark-played actions where [onLongPress] is supplied.
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun ChapterRow(
-    chapter: ChapterSummary,
-    fiction: FictionSummary?,
-    onPlay: () -> Unit,
-    onMarkPlayed: ((Boolean) -> Unit)? = null,
-    onLongPress: (() -> Unit)? = null,
-    onOpenReader: (() -> Unit)? = null,
-    isCurrent: Boolean = false,
-    download: ChapterDownload? = null,
-    onToggleDownload: (() -> Unit)? = null,
-    /**
-     * The audio on disk is not the audio the server has any more (#109) — the chapter was
-     * re-converted, retagged or re-narrated after it was downloaded.
-     */
-    isStale: Boolean = false,
-) {
-    val playable = chapter.audio != null
-    val isPlayed = chapter.resolvedIsPlayed
-    Column {
-        ChapterRowLayout(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(if (isCurrent) AarisColor.BgHover else Color.Transparent)
-                .combinedClickable(
-                    enabled = playable || onLongPress != null,
-                    onClick = { if (playable) onPlay() },
-                    // Named, so TalkBack says what holding the row opens instead of a generic
-                    // "double tap and hold to long press" (#356).
-                    onLongClickLabel = onLongPress?.let { ChapterActionsLabel },
-                    onLongClick = onLongPress,
-                )
-                .padding(horizontal = 4.dp, vertical = 10.dp),
-            details = {
-                MetaText(
-                    text = chapterNumberLabel(chapter),
-                    color = if (isCurrent) AarisColor.Accent else AarisColor.Dim,
-                    modifier = Modifier.width(44.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = chapter.resolvedTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (playable) AarisColor.Ink else AarisColor.Dim,
-                        // Two lines: at 200 % font one line held barely a word of the title (#354).
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val meta = listOfNotNull(
-                        chapter.audioDurationLabel,
-                        chapter.playback?.remainingLabel?.let { "$it left" }
-                            ?: chapter.resumeTimeLabel?.let { "$it in" },
-                        downloadMetaLabel(download, isStale),
-                    ).joinToString("  ·  ")
-                    if (meta.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        MetaText(
-                            text = meta,
-                            // "Offline" earns the green; "Outdated copy" must not wear it. A stale
-                            // download is still available offline, so the same branch would otherwise
-                            // colour a warning as a success (#109).
-                            color = when {
-                                download?.state?.isAvailableOffline != true -> AarisColor.Dim
-                                isStale -> AarisColor.Warning
-                                else -> AarisColor.Ok
-                            },
-                        )
-                    }
-                    // Why it cannot be played, in a listener's words, with the pipeline's own words and
-                    // the server's message one tap away (#488). A list of rows reading "FAILED" and
-                    // nothing else is what #106 was filed about; the server's message is still how an
-                    // admin tells a locked chapter from a broken one, it just no longer greets everyone.
-                    chapter.statusSentence?.let { sentence ->
-                        Spacer(modifier = Modifier.height(2.dp))
-                        MetaText(
-                            text = sentence,
-                            color = if (chapter.hasError) AarisColor.Danger else AarisColor.Dim,
-                            maxLines = 2,
-                        )
-                        ErrorDetails(details = chapter.statusDetail)
-                    }
-                }
-            },
-        ) {
-            // Offered even for a chapter with no audio yet: the text is worth reading on its own.
-            onOpenReader?.let { open ->
-                TransportIconButton(
-                    icon = ImageVector.vectorResource(R.drawable.ic_article),
-                    contentDescription = "Read along",
-                    enabled = true,
-                    size = 36.dp,
-                ) { open() }
-            }
-            if (!playable) {
-                AarisTag(
-                    text = chapter.statusLabel,
-                    color = if (chapter.hasError) AarisColor.Danger else AarisColor.Muted,
-                )
-            } else {
-                onToggleDownload?.let { toggle ->
-                    val state = download?.state ?: ChapterDownloadState.None
-                    TransportIconButton(
-                        icon = downloadIcon(state),
-                        contentDescription = downloadAction(state),
-                        enabled = state != ChapterDownloadState.Removing,
-                        size = 36.dp,
-                        filled = state.isAvailableOffline,
-                        onClick = toggle,
-                    )
-                }
-                onMarkPlayed?.let { mark ->
-                    TransportIconButton(
-                        icon = Icons.Default.Check,
-                        contentDescription = if (isPlayed) "Mark unplayed" else "Mark played",
-                        enabled = true,
-                        size = 36.dp,
-                        filled = isPlayed,
-                    ) { mark(!isPlayed) }
-                }
-                TransportIconButton(
-                    icon = Icons.Default.PlayArrow,
-                    contentDescription = "Play",
-                    enabled = true,
-                    size = 36.dp,
-                ) { onPlay() }
-            }
-            // The same sheet the long press opens, as something that can be seen and tapped (#356):
-            // "Play next", "Add to queue", "Mark all previous" and "Convert again" were reachable
-            // only by a gesture nothing on the row advertised. Unbordered, because it is secondary
-            // to Play. The named long press also reaches the sheet on the smallest phones.
-            val roomForOverflow = LocalConfiguration.current.screenWidthDp >= ChapterOverflowMinScreenWidthDp
-            onLongPress?.takeIf { roomForOverflow }?.let { openActions ->
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize)
-                        .clickable(role = Role.Button, onClick = openActions)
-                        .semantics { contentDescription = ChapterActionsLabel },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = null,
-                        tint = AarisColor.Muted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
-        HorizontalDivider(thickness = 1.dp, color = AarisColor.LineSoft)
-    }
-}
-
-/** What the chapter row's long press and its ⋮ button both open. */
 /**
  * How often a fiction screen pulls its chapters while any of them is still being converted (#562).
  * A conversion takes a minute or more, so half a minute shows each one finishing without asking
@@ -7763,14 +6409,6 @@ private const val ConvertingChaptersRefreshMs = 30_000L
 /** How often the book screen asks how far a read-before-narrating download has got. */
 private const val ImportScanPollMs = 5_000L
 
-private const val ChapterActionsLabel = "Chapter actions"
-
-/** Use the named long press alone on compact screens. */
-private const val ChapterOverflowMinScreenWidthDp = 360
-
-private fun chapterNumberLabel(chapter: ChapterSummary): String =
-    chapter.displayNumber?.let(::chapterNumberLabel) ?: "—"
-
 /**
  * "12" rather than "12.0", but "12.5" kept — chapter numbers are not always whole.
  *
@@ -7778,24 +6416,6 @@ private fun chapterNumberLabel(chapter: ChapterSummary): String =
  * typing what a row shows has to find that row.
  */
 private fun chapterNumberLabel(number: Double): String = chapterNumberText(number).orEmpty()
-
-/** The row's download button. Its icon is the *action*, not the state — except when there is none. */
-@Composable
-private fun downloadIcon(state: ChapterDownloadState): ImageVector = when (state) {
-    ChapterDownloadState.None -> ImageVector.vectorResource(R.drawable.ic_download)
-    ChapterDownloadState.Downloaded -> ImageVector.vectorResource(R.drawable.ic_download_done)
-    ChapterDownloadState.Failed -> Icons.Default.Refresh
-    // Queued, Downloading and Removing all resolve to "stop what is happening".
-    else -> Icons.Default.Close
-}
-
-private fun downloadAction(state: ChapterDownloadState): String = when (state) {
-    ChapterDownloadState.None -> "Download for offline"
-    ChapterDownloadState.Downloaded -> "Delete download"
-    ChapterDownloadState.Failed -> "Retry download"
-    ChapterDownloadState.Removing -> "Deleting download"
-    else -> "Cancel download"
-}
 
 /**
  * The marks made in this book, on the screen for this book (#121).
@@ -7817,7 +6437,6 @@ private fun FictionBookmarksSection(
     val shown = if (expanded) bookmarks else bookmarks.take(FictionBookmarkPreviewCount)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionHeader(
-            kicker = "BM",
             title = if (bookmarks.size == 1) "1 bookmark" else "${bookmarks.size} bookmarks",
         )
         shown.forEach { bookmark ->
@@ -7858,7 +6477,7 @@ private fun FictionBookmarksSection(
         }
         if (bookmarks.size > FictionBookmarkPreviewCount) {
             TextButton(onClick = { expanded = !expanded }) {
-                Text(if (expanded) labelCase("Show fewer") else "SHOW ALL ${bookmarks.size}")
+                Text(if (expanded) "Show fewer" else "Show all ${bookmarks.size}")
             }
         }
     }
@@ -7884,40 +6503,23 @@ private fun StaleDownloadsNotice(count: Int, onUpdateAll: () -> Unit) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            MetaText(
+            MetaHeading(
                 text = if (count == 1) {
-                    "// 1 downloaded chapter is out of date"
+                    "1 downloaded chapter is out of date"
                 } else {
-                    "// $count downloaded chapters are out of date"
+                    "$count downloaded chapters are out of date"
                 },
                 color = AarisColor.Warning,
             )
             MetaText(
-                text = "The audio was re-made on the server after you downloaded it — a new voice, " +
-                    "new tags, or a text rule that changed how it reads. What is on the phone still " +
-                    "plays; it is just no longer what the server would play.",
+                text = "Your downloads still play. Download them again to get the latest audio and tags.",
                 color = AarisColor.Dim,
             )
-            OutlinedButton(onClick = onUpdateAll, shape = RectangleShape) {
-                Text(if (count == 1) labelCase("Download it again") else labelCase("Download them again"))
+            OutlinedButton(onClick = onUpdateAll) {
+                Text(if (count == 1) "Download it again" else "Download them again")
             }
         }
     }
-}
-
-/** Download status folded into the row's meta line, so it costs no extra vertical space. */
-private fun downloadMetaLabel(
-    download: ChapterDownload?,
-    isStale: Boolean = false,
-): String? = when (download?.state) {
-    null, ChapterDownloadState.None -> null
-    // "Offline" is a promise that this plays without the server. That stays true for a stale
-    // download, and stops being the useful thing to say — what plays is the old narration (#109).
-    ChapterDownloadState.Downloaded -> if (isStale) "Outdated copy" else "Offline"
-    ChapterDownloadState.Queued -> "Queued"
-    ChapterDownloadState.Downloading -> "Downloading ${download.percent}%"
-    ChapterDownloadState.Failed -> "Download failed"
-    ChapterDownloadState.Removing -> "Deleting"
 }
 
 @Composable
@@ -8012,7 +6614,10 @@ internal fun FictionsScreen(
             // A stored tag that nothing on the shelf carries any more would narrow the grid to
             // nothing with no box on screen to un-tick; see `retainingKnownTags`.
             val activeTags = remember(settings.tags, tagChoices) {
-                settings.tags.retainingKnownTags(tagChoices)
+                settings.tags.retainingKnownTags(tagChoices.keys)
+            }
+            val activeTagLabels = remember(activeTags, tagChoices) {
+                activeTags.mapTo(mutableSetOf(), tagChoices::getValue)
             }
             // Scope only means something where the server has per-user libraries. Without them the
             // list *is* the shelf, both tabs would hold it, and the tabs are not drawn — so pinning
@@ -8066,21 +6671,23 @@ internal fun FictionsScreen(
                 // three groups pushed its own later hits — and the entire catalogue — past the
                 // bottom of the window with no way to reach them.
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 158.dp),
+                    columns = browseBookColumns(),
                     state = gridState,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    // Adding lives on the browse screen rather than the shelf because this is the
-                    // screen that already answers "what is on this server", and a fiction has to
-                    // exist here before it can be followed onto a shelf.
-                    // Two separate server capabilities, deliberately: a deployment may take JSON
-                    // fiction CRUD without accepting file uploads, or the reverse. Either one is
-                    // enough to draw the section — it just holds fewer controls (#114).
-                    if (isAdmin && (capabilities.fictionManagement || capabilities.epubUpload)) {
-                        fullWidthItem(key = "add-fiction") {
+                    // The launcher stays in the first item, where a shared link can always reach it.
+                    // URL imports and EPUB uploads have separate server permissions.
+                    fullWidthItem(key = "find-books") {
+                        val search: @Composable () -> Unit = {
+                            BrowseSearchField(query) {
+                                query = it
+                                clearSearch()
+                            }
+                        }
+                        if (isAdmin && (capabilities.fictionManagement || capabilities.epubUpload)) {
                             AddFictionSection(
                                 canAddByUrl = capabilities.fictionManagement,
                                 canUploadEpub = capabilities.epubUpload,
@@ -8100,7 +6707,10 @@ internal fun FictionsScreen(
                                 checkKnown = { url -> repository.knownBook(url) },
                                 onUploadEpub = { book, strip -> repository.uploadEpub(book, strip) },
                                 onAdded = refresh,
+                                searchField = search,
                             )
+                        } else {
+                            search()
                         }
                     }
                     // Following is a shelf, not a permission: on a server with per-user libraries
@@ -8129,19 +6739,7 @@ internal fun FictionsScreen(
                             )
                         }
                     }
-                    fullWidthItem(key = "filter") {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = {
-                                query = it
-                                clearSearch()
-                            },
-                            label = { Text(labelCase("Search title, author or tag")) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (capabilities.search) {
+                    if (capabilities.search && query.isNotBlank()) {
                         serverSearchSection(
                             query = query,
                             results = serverResults,
@@ -8188,68 +6786,36 @@ internal fun FictionsScreen(
                             },
                         )
                     }
-                    // The one landmark on a screen that is otherwise a wall of covers, and the
-                    // only place the filter reports what it did: "12 OF 240" is the difference
-                    // between a search that found little and a shelf that holds little.
                     fullWidthItem(key = "results") {
-                        SectionHeader(
-                            kicker = "ALL",
-                            title = when {
-                                filtered.size == fictions.size && fictions.size == 1 -> "1 book"
-                                filtered.size == fictions.size -> "${fictions.size} books"
-                                else -> "${filtered.size} of ${fictions.size}"
-                            },
-                            // The order lives in the header's own action rather than in another
-                            // full-width button (#159): the header already states what the list
-                            // holds, and how it is arranged is the same sentence. The label is the
-                            // current order, so the grid never has to be read to find out.
-                            actionLabel = settings.sort.label,
-                            onAction = { sortSheetOpen = true },
-                        )
-                    }
-                    // Tags are the one filter the phone did not have and the web always did, and
-                    // they are a row of their own rather than a third control crammed into the
-                    // header: the header states what the list holds and how it is ordered, and
-                    // "which of these am I looking at" is a different sentence.
-                    if (tagChoices.isNotEmpty()) {
-                        fullWidthItem(key = "tags") {
-                            TagFilterBar(
-                                active = activeTags,
-                                onOpen = { tagSheetOpen = true },
-                                onClear = { scope.launch { browsePrefs.setTags(emptySet()) } },
-                            )
-                        }
-                    }
-                    // Only worth drawing when there is a choice to make. A shelf entirely from one
-                    // site would get a control that cannot narrow anything, which is how the web
-                    // console treats it too (`all_sources | length > 1`).
-                    if (sourceChoices.size > 1) {
-                        fullWidthItem(key = "sources") {
-                            SourceFilterBar(
-                                active = activeSourceLabels,
-                                onOpen = { sourceSheetOpen = true },
-                                onClear = { scope.launch { browsePrefs.setSources(emptySet()) } },
-                            )
-                        }
-                    }
-                    if (query.isNotEmpty() || activeTags.isNotEmpty() || activeSources.isNotEmpty()) {
-                        fullWidthItem(key = "reset-filters") {
-                            TextButton(
-                                onClick = {
+                        // One tap clears a single group. Offer the combined reset only when
+                        // multiple controls are narrowing the shelf at the same time.
+                        val activeFilters = listOf(query.isNotEmpty(), activeTags.isNotEmpty(), activeSources.isNotEmpty())
+                        BrowseShelfTools(
+                            shown = filtered.size,
+                            total = fictions.size,
+                            sort = settings.sort,
+                            onSort = { sortSheetOpen = true },
+                            tags = activeTagLabels.takeIf { tagChoices.isNotEmpty() },
+                            onTags = { tagSheetOpen = true },
+                            onClearTags = { scope.launch { browsePrefs.setTags(emptySet()) } },
+                            sources = activeSourceLabels.takeIf { sourceChoices.size > 1 || activeSources.isNotEmpty() },
+                            onSources = { sourceSheetOpen = true },
+                            onClearSources = { scope.launch { browsePrefs.setSources(emptySet()) } },
+                            onReset = if (activeFilters.count { it } > 1) {
+                                {
                                     query = ""
                                     clearSearch()
                                     scope.launch {
                                         browsePrefs.clearFilters()
                                         gridState.scrollToItem(0)
                                     }
-                                },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTargetSize),
-                            ) { Text(labelCase("Reset filters")) }
-                        }
+                                }
+                            } else null,
+                        )
                     }
                     if (filtered.isEmpty()) {
                         fullWidthItem(key = "empty") {
-                            EmptyCard(browseEmptyMessage(query, activeTags, browseScope, activeSourceLabels))
+                            EmptyCard(browseEmptyMessage(query, activeTagLabels, browseScope, activeSourceLabels))
                         }
                     } else {
                         items(filtered, key = { it.id }) { fiction ->
@@ -8333,10 +6899,11 @@ internal fun FictionSortSheet(
         sheetState = sheetState,
         containerColor = AarisColor.BgRaise,
     ) {
-        MetaText(
-            text = "// Sort by",
-            color = AarisColor.Accent,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
+        Text(
+            text = "Sort books",
+            style = MaterialTheme.typography.headlineSmall,
+            color = AarisColor.Ink,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp).semantics { heading() },
         )
         // Ten sentence-sized choices no longer fit a 320×640 viewport. A bounded list keeps the
         // sheet itself on screen and makes the bottom orders reachable rather than clipping them
@@ -8351,8 +6918,8 @@ internal fun FictionSortSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelect(option) }
-                        .semantics { this.selected = isSelected }
+                        .heightIn(min = MinTouchTargetSize)
+                        .selectable(selected = isSelected, role = Role.RadioButton, onClick = { onSelect(option) })
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -8370,134 +6937,13 @@ internal fun FictionSortSheet(
                         }
                     }
                     if (isSelected) {
-                        MetaText(text = "In use", color = AarisColor.Accent)
+                        Icon(Icons.Default.Check, contentDescription = null, tint = AarisColor.Accent)
                     }
                 }
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
-    }
-}
-
-/**
- * FOLLOWING / ALL, the shelf-versus-server split the web console has had as `?scope=` all along.
- *
- * Tabs rather than a switch or a filter chip because the two lists are peers — neither is a
- * narrowed version of the other in the user's head, even though one is a subset — and because a
- * tab bar is the one control that can carry both counts without a legend. The counts are over the
- * unfiltered list, so they say what the tab *switches to* rather than what is currently drawn; see
- * [browseScopeCount].
- *
- * Drawn like [PrimaryNavigationBar]: accent rule above the active label, mono uppercase, 48 dp of
- * height. Selection is reported to TalkBack through `Role.Tab` and `selected`, because the accent
- * is colour alone.
- */
-@Composable
-internal fun BrowseScopeTabs(
-    selected: BrowseScope,
-    counts: Map<BrowseScope, Int>,
-    onSelect: (BrowseScope) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectableGroup(),
-    ) {
-        BrowseScope.entries.forEach { option ->
-            val isSelected = option == selected
-            // No weighted spacers here either, and for a worse reason than the navigation bar's:
-            // these tabs are an item of a LazyVerticalGrid, where the height constraint is
-            // unbounded. See PrimaryNavigationBar for what that pattern does.
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = MinTouchTargetSize)
-                    .selectable(
-                        selected = isSelected,
-                        role = Role.Tab,
-                        onClick = { onSelect(option) },
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(if (isSelected) AarisColor.Accent else AarisColor.Line),
-                )
-                MetaText(
-                    text = counts[option]?.let { "${option.label}  $it" } ?: option.label,
-                    color = if (isSelected) AarisColor.Accent else AarisColor.Muted,
-                    maxLines = 1,
-                    modifier = Modifier.padding(vertical = 16.dp),
-                )
-            }
-        }
-    }
-}
-
-/**
- * The row that opens a filter (tags, sources) and says whether one is on.
- *
- * The count on the button is the whole reason this is not just an entry in the sort sheet. A
- * filter that is hiding rows has to be visible *while* it hides them — the web puts the same
- * number in a badge on its `<details>` summary — or the next person to open browse sees a short
- * grid and concludes the server lost their books.
- *
- * CLEAR appears only when something is selected, and is a separate control rather than a
- * "deselect all" buried in the sheet: undoing a filter should not cost the two taps of opening the
- * thing that caused it.
- *
- * Tags and sources each get their own bar rather than one merged "filters" control: the two answer
- * different questions — what a book is *about* against where it came *from* — and a reader narrowing
- * by one is rarely narrowing by the other. Sharing the shape means the second one needs no learning.
- */
-@Composable
-private fun FilterBar(label: String, active: Set<String>, onOpen: () -> Unit, onClear: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        TextButton(
-            onClick = onOpen,
-            modifier = Modifier
-                .heightIn(min = MinTouchTargetSize)
-                .testTag("${label.lowercase()}-filter-open"),
-            shape = RectangleShape,
-        ) {
-            Text(
-                text = if (active.isEmpty()) label else "$label ${active.size}",
-                color = if (active.isEmpty()) AarisColor.Muted else AarisColor.Accent,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-        if (active.isNotEmpty()) {
-            // The selection itself, not just its size: with two on, which two is the question the
-            // number cannot answer, and scrolling is cheaper than reopening the sheet to look.
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                active.sorted().forEach { value ->
-                    AarisTag(text = value, color = AarisColor.Accent)
-                }
-            }
-            TextButton(
-                onClick = onClear,
-                modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                shape = RectangleShape,
-            ) {
-                Text(text = labelCase("Clear"), color = AarisColor.Muted, maxLines = 1, softWrap = false)
-            }
-        } else {
-            Spacer(modifier = Modifier.weight(1f))
-        }
     }
 }
 
@@ -8526,45 +6972,52 @@ private fun <T> FilterSheet(
     onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MetaText(
-                text = title,
-                color = AarisColor.Accent,
-                modifier = Modifier.weight(1f),
-            )
-            if (selected.isNotEmpty()) {
-                TextButton(
-                    onClick = onClear,
-                    modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                    shape = RectangleShape,
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = AarisColor.BgRaise,
+    ) {
+        var filter by rememberSaveable { mutableStateOf("") }
+        val matches = if (filter.isBlank()) options else options.filter { label(it).contains(filter.trim(), ignoreCase = true) }
+        // Keep the search field and the options in one scroll area for the keyboard and large fonts.
+        LazyColumn(modifier = Modifier.heightIn(max = 540.dp)) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = labelCase("Clear"), color = AarisColor.Muted)
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = AarisColor.Ink,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    // Reserve the action even with an empty selection. Otherwise the title
+                    // can wrap on the first tap and shift every option under the listener's finger.
+                    TextButton(
+                        onClick = onClear,
+                        enabled = selected.isNotEmpty(),
+                        modifier = Modifier.heightIn(min = MinTouchTargetSize),
+                    ) {
+                        Text(text = "Clear")
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AarisColor.Muted,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
+                )
+                if (searchable) {
+                    OutlinedTextField(
+                        value = filter,
+                        onValueChange = { filter = it },
+                        label = { Text("Find a tag") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
                 }
             }
-        }
-        MetaText(
-            text = subtitle,
-            color = AarisColor.Muted,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-        )
-        var filter by rememberSaveable { mutableStateOf("") }
-        if (searchable) {
-            OutlinedTextField(
-                value = filter,
-                onValueChange = { filter = it },
-                label = { Text(labelCase("Find a tag")) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-            )
-        }
-        val matches = if (filter.isBlank()) options else options.filter { label(it).contains(filter.trim(), ignoreCase = true) }
-        LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
             if (matches.isEmpty()) item {
                 MetaText("No matching tags", color = AarisColor.Muted, modifier = Modifier.padding(20.dp))
             }
@@ -8587,11 +7040,10 @@ private fun <T> FilterSheet(
                     Checkbox(checked = isChecked, onCheckedChange = null)
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = labelCase(label(option)),
+                        text = label(option),
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (isChecked) AarisColor.Accent else AarisColor.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
@@ -8601,35 +7053,26 @@ private fun <T> FilterSheet(
     }
 }
 
-@Composable
-internal fun TagFilterBar(active: Set<String>, onOpen: () -> Unit, onClear: () -> Unit) =
-    FilterBar(label = labelCase("Tags"), active = active, onOpen = onOpen, onClear = onClear)
-
 /** Tags are ANDed: a book carries many, and ticking two means "both". */
 @Composable
 internal fun TagFilterSheet(
-    tags: List<String>,
+    tags: Map<String, String>,
     selected: Set<String>,
     onToggle: (String) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) = FilterSheet(
-    title = "// Filter by tag",
-    subtitle = "// A book has to carry every tag you tick",
-    options = tags,
+    title = "Filter by tag",
+    subtitle = "Books must match all selected tags.",
+    options = tags.keys.toList(),
     searchable = true,
     key = { it },
-    label = { it },
+    label = tags::getValue,
     selected = selected,
     onToggle = onToggle,
     onClear = onClear,
     onDismiss = onDismiss,
 )
-
-/** Drawn only when the shelf has more than one source, so the all-Royal-Road library never sees it. */
-@Composable
-internal fun SourceFilterBar(active: Set<String>, onOpen: () -> Unit, onClear: () -> Unit) =
-    FilterBar(label = labelCase("Source"), active = active, onOpen = onOpen, onClear = onClear)
 
 /** Sources are ORed: a book has exactly one, so ANDing two would always answer with nothing. */
 @Composable
@@ -8640,8 +7083,8 @@ internal fun SourceFilterSheet(
     onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) = FilterSheet(
-    title = "// Filter by source",
-    subtitle = "// A book comes from one place, so ticking two shows either",
+    title = "Filter by source",
+    subtitle = "Show books from any selected source.",
     options = sources,
     key = { it.key },
     label = { it.label },
@@ -8653,15 +7096,15 @@ internal fun SourceFilterSheet(
 
 /** The half of an order that its two-word label cannot carry. Null where the label is the whole. */
 private fun fictionSortNote(sort: FictionSort): String? = when (sort) {
-    FictionSort.NewChapters -> "When a chapter last arrived; books with none yet last"
-    FictionSort.RecentlyListened -> "Your listening, newest first; never heard last"
+    FictionSort.NewChapters -> "Books with the newest chapters appear first."
+    FictionSort.RecentlyListened -> "Books you’ve listened to appear first."
     FictionSort.RecentlyAdded -> "When the server started tracking it"
     FictionSort.Author -> "Books with no author last"
-    FictionSort.MostLeft -> "Absolute listening time remaining; unavailable totals last"
+    FictionSort.MostLeft -> "Longest listening time remaining. Unknown totals appear last."
     FictionSort.LeastFinished -> "Smallest share heard, regardless of the book's length"
     FictionSort.Rating -> "Unrated last"
     FictionSort.MostChapters -> "Every chapter counted, converted or not"
-    FictionSort.PercentConverted -> "How far the server has got narrating it, not how far you have"
+    FictionSort.PercentConverted -> "Share of chapters with audio ready"
     FictionSort.Title -> null
 }
 
@@ -8721,6 +7164,7 @@ internal fun AddFictionSection(
     onUploadEpub: suspend (PickedEpub.Ready, Boolean) -> FictionAddResult =
         { _, _ -> FictionAddResult.Unsupported },
     onAdded: () -> Unit = {},
+    searchField: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -8730,6 +7174,8 @@ internal fun AddFictionSection(
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var preferFile by rememberSaveable { mutableStateOf(false) }
+    val addingFile = canUploadEpub && (preferFile || !canAddByUrl)
     // The book the URL in the field was found to be, and the URL that was asked about. A second
     // press of Add on that same URL is "add anyway"; any edit to the field asks again.
     var known by remember { mutableStateOf<KnownBook?>(null) }
@@ -8748,21 +7194,24 @@ internal fun AddFictionSection(
 
     // A fiction page shared in from the browser opens this sheet with its link filled in (#347).
     val sharedLink by SharedFictionInbox.pending.collectAsStateWithLifecycle()
-    LaunchedEffect(sharedLink, canAddByUrl) {
-        if (!canAddByUrl || sharedLink == null) return@LaunchedEffect
+    // A successful import closes the sheet and may clear its URL. Keep an incoming link
+    // in the inbox until that write finishes, then open it for review.
+    LaunchedEffect(sharedLink, canAddByUrl, isAdding, isUploading) {
+        if (!canAddByUrl || sharedLink == null || isAdding || isUploading) return@LaunchedEffect
         SharedFictionInbox.take()?.let { shared ->
             url = shared
             message = null
             known = null
             knownFor = null
+            preferFile = false
             showAddSheet = true
         }
     }
 
     // Only once the sheet is open, and only on a server that has the catalogue: this is a few
     // hundred rows fetched to fill a control most adds never touch.
-    LaunchedEffect(showAddSheet, canPickVoice) {
-        if (!showAddSheet || !canPickVoice) return@LaunchedEffect
+    LaunchedEffect(showAddSheet, canPickVoice, addingFile) {
+        if (!showAddSheet || !canPickVoice || addingFile) return@LaunchedEffect
         if (catalogue == null) catalogue = runCatching { loadVoices() }.getOrNull()
         // Every time the sheet opens, not once: the list may have been changed in a browser since.
         favourites.refresh()
@@ -8773,6 +7222,7 @@ internal fun AddFictionSection(
         when (result) {
             is FictionAddResult.Added -> {
                 isError = false
+                showAddSheet = false
                 message = result.fiction?.title?.let { "Tracking \"$it\"." } ?: "Book added."
                 // Cleared only on success, so a rejected URL stays in the field to be corrected
                 // rather than having to be pasted again.
@@ -8804,7 +7254,7 @@ internal fun AddFictionSection(
      */
     val pickEpub = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         // A cancelled picker is not an event: no message, no state change.
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || !canUploadEpub) return@rememberLauncherForActivityResult
         scope.launch {
             isUploading = true
             message = null
@@ -8830,69 +7280,47 @@ internal fun AddFictionSection(
         }
     }
 
+    val busy = isAdding || isUploading || isChecking
     Column(
-        // No horizontal gutter of its own: this is a full-width row of the browse grid now, and
-        // the grid's contentPadding already holds it off the screen edge (#100).
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 16.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val isBusy = isAdding || isUploading
-        // Two buttons rather than the form itself. The form now carries the sync window, the
-        // narrator, the rate and the poll switch, which is more than belongs permanently expanded
-        // above the search field of a screen whose job is browsing — and adding a fiction is a rare,
-        // deliberate act, unlike the search box it used to sit on top of.
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (canAddByUrl) {
-                Button(
-                    onClick = { showAddSheet = true },
-                    enabled = !isBusy,
-                    shape = RectangleShape,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (isAdding) labelCase("Adding") else labelCase("Add book"))
-                }
-            }
-            if (canUploadEpub) {
-                OutlinedButton(
-                    onClick = { pickEpub.launch(EpubPickerMimeTypes) },
-                    enabled = !isBusy,
-                    shape = RectangleShape,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (isUploading) labelCase("Uploading") else labelCase("Upload an epub"))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (searchField != null) Box(modifier = Modifier.weight(1f)) { searchField() }
+            if (canAddByUrl || canUploadEpub) {
+                BrowseAddButton(canAddByUrl, busy) {
+                    message = null
+                    showAddSheet = true
                 }
             }
         }
-        if (canUploadEpub) {
+        if (!showAddSheet) message?.let {
             MetaText(
-                text = "A book already on this phone. Chapters are detected automatically, and " +
-                    "narration starts on the server. Up to ${megabyteLabel(maxEpubBytes)}.",
-                color = AarisColor.Dim,
+                text = it,
+                color = if (isError) AarisColor.Danger else AarisColor.Accent,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
-            // An upload has no sheet of its own — picking the file sends it — so the one option
-            // it has is here, beside the button. The same remembered answer as the sheet's row.
-            if (canStripRepeated) {
-                AddFictionSwitchRow(
-                    title = "Remove repeated sections first",
-                    subtitle = "For the upload: the book is read for Patreon plugs and " +
-                        "disclaimers every chapter repeats, and they are taken out before narration.",
-                    checked = stripNow,
-                    enabled = !isBusy,
-                    onCheckedChange = onStripRepeated,
-                    modifier = Modifier.testTag("epub-strip-repeated"),
-                )
-            }
-        }
-        message?.let {
-            MetaText(text = it, color = if (isError) AarisColor.Danger else AarisColor.Muted)
             if (isError) ErrorDetails(details = lastErrorDetailsFor(it))
         }
     }
 
-    if (showAddSheet) {
+    if (showAddSheet && (canAddByUrl || canUploadEpub)) {
         AddFictionSheet(
+            offerBoth = canUploadEpub && canAddByUrl,
+            addingFile = addingFile,
+            onChooseMethod = { file ->
+                if (!busy && file != addingFile) {
+                    preferFile = file
+                    message = null
+                }
+            },
+            maxEpubBytes = maxEpubBytes,
+            onPickEpub = { pickEpub.launch(EpubPickerMimeTypes) },
+            isUploading = isUploading,
             url = url,
             onUrl = {
                 url = it
@@ -8957,13 +7385,12 @@ internal fun AddFictionSection(
                     // Stays open on a refusal so the URL can be corrected against the server's own
                     // explanation, which is the whole reason that message is shown verbatim.
                     if (result is FictionAddResult.Added) {
-                        showAddSheet = false
                         known = null
                         knownFor = null
                     }
                 }
             },
-            onDismiss = { showAddSheet = false },
+            onDismiss = { if (!busy) showAddSheet = false },
         )
     }
 }
@@ -8988,6 +7415,12 @@ internal fun AddFictionSection(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddFictionSheet(
+    offerBoth: Boolean,
+    addingFile: Boolean,
+    onChooseMethod: (Boolean) -> Unit,
+    maxEpubBytes: Long,
+    onPickEpub: () -> Unit,
+    isUploading: Boolean,
     url: String,
     onUrl: (String) -> Unit,
     options: AddFictionOptions,
@@ -9015,8 +7448,18 @@ private fun AddFictionSheet(
     val voices = catalogue?.voices
     val defaultVoice = catalogue?.defaultVoice
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
-        if (showVoices && voices != null) {
+    // A swipe hides the sheet before onDismissRequest runs. Veto that transition while
+    // busy so a refusal or a known-book warning still has a visible form to return to.
+    val busy by rememberUpdatedState(isAdding || isChecking || isUploading)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden || !busy },
+        ),
+        containerColor = AarisColor.BgRaise,
+    ) {
+        if (!addingFile && showVoices && voices != null) {
             VoicePickerContent(
                 voices = voices,
                 current = options.voice,
@@ -9039,11 +7482,51 @@ private fun AddFictionSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            MetaText(text = "// Add a book", color = AarisColor.Accent)
+            Text(
+                text = if (addingFile && !offerBoth) "Import an EPUB" else "Add a book",
+                style = MaterialTheme.typography.headlineSmall,
+                color = AarisColor.Ink,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (offerBoth) {
+                BookChoiceTabs(
+                    options = listOf(false, true),
+                    selected = addingFile,
+                    label = { file -> if (file) "EPUB file" else "From a link" },
+                    onSelect = onChooseMethod,
+                    enabled = !isAdding && !isChecking && !isUploading,
+                )
+            }
+            if (addingFile) {
+                Text(
+                    text = "Choose an EPUB up to ${megabyteLabel(maxEpubBytes)}. Your server will find the chapters and start narration.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = AarisColor.Muted,
+                )
+                if (canStripRepeated) {
+                    AddFictionSwitchRow(
+                        title = "Remove repeated sections first",
+                        subtitle = "Check the whole book for repeated notices before narration.",
+                        checked = options.stripRepeatedSections,
+                        enabled = !isUploading,
+                        onCheckedChange = { onOptions(options.copy(stripRepeatedSections = it)) },
+                        modifier = Modifier.testTag("epub-strip-repeated"),
+                    )
+                }
+                message?.let { ErrorLine(it) }
+                Button(
+                    onClick = onPickEpub,
+                    enabled = !isUploading,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTargetSize),
+                ) {
+                    Text(if (isUploading) "Uploading…" else "Choose EPUB")
+                }
+                return@Column
+            }
             OutlinedTextField(
                 value = url,
                 onValueChange = onUrl,
-                label = { Text(labelCase("Book URL or ID")) },
+                label = { Text("Book URL or ID") },
                 placeholder = { Text("https://www.royalroad.com/fiction/12345/…") },
                 singleLine = true,
                 // Locked while the known-book lookup runs too: its answer is about this address,
@@ -9054,12 +7537,16 @@ private fun AddFictionSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             MetaText(
-                text = "A bare Royal Road id works too. The server decides which sites it can read.",
+                text = "Paste a book link or enter a Royal Road ID.",
                 color = AarisColor.Dim,
             )
 
             HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-            MetaText(text = "// Where should listening start?", color = AarisColor.Accent)
+            Text(
+                text = "Where should listening start?",
+                style = MaterialTheme.typography.titleLarge,
+                color = AarisColor.Ink,
+            )
             // Three answers, each a whole sentence, because "all" is not a quantity and "recent" is
             // not a number the listener should have to know. The same three, in the same order, as
             // the web form's radios.
@@ -9099,7 +7586,7 @@ private fun AddFictionSheet(
                             ),
                         )
                     },
-                    label = { Text(labelCase("How many chapters")) },
+                    label = { Text("How many chapters") },
                     singleLine = true,
                     enabled = !isAdding,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -9117,26 +7604,25 @@ private fun AddFictionSheet(
                                 onOptions(options.copy(sync = options.sync.copy(direction = direction)))
                             },
                             enabled = !isAdding,
-                            label = { Text(direction.label) },
-                            shape = RectangleShape,
+                            label = { Text(direction.label.lowercase().replaceFirstChar { it.uppercase() }) },
+                            modifier = Modifier.heightIn(min = MinTouchTargetSize),
                         )
                     }
                 }
             }
             MetaText(text = options.sync.summary, color = AarisColor.Muted)
             MetaText(
-                text = "More can be fetched later: MORE on the book's screen, then Fetch chapters.",
+                text = "You can fetch more chapters later from the book’s menu.",
                 color = AarisColor.Dim,
             )
 
             HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-            MetaText(text = "// Conversion", color = AarisColor.Accent)
+            Text(text = "Narration", style = MaterialTheme.typography.titleLarge, color = AarisColor.Ink)
             if (canPickVoice) {
                 OutlinedButton(
                     onClick = { showVoices = true },
                     enabled = !isAdding && voices != null,
-                    shape = RectangleShape,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTargetSize),
                 ) {
                     Text(
                         text = addFictionVoiceLabel(
@@ -9144,15 +7630,13 @@ private fun AddFictionSheet(
                             chosen = options.voice,
                             defaultVoice = defaultVoice,
                         ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
             OutlinedTextField(
                 value = options.rate.orEmpty(),
                 onValueChange = { onOptions(options.copy(rate = it)) },
-                label = { Text(labelCase("Speech rate")) },
+                label = { Text("Speech rate") },
                 placeholder = { Text(catalogue?.defaultRate ?: "+0%") },
                 singleLine = true,
                 enabled = !isAdding,
@@ -9206,20 +7690,18 @@ private fun AddFictionSheet(
                 // A rate the server cannot read is caught here rather than at conversion time,
                 // which is where it used to surface — hours later, as a chapter that never narrates.
                 enabled = !isAdding && !isChecking && url.isNotBlank() && options.rateProblem == null,
-                shape = RectangleShape,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = MinTouchTargetSize)
                     .testTag("add-book-submit"),
             ) {
                 Text(
-                    labelCase(
-                        when {
+                    when {
                             isAdding -> "Adding"
                             isChecking -> "Checking"
                             known != null -> "Add anyway"
                             else -> "Add book"
                         },
-                    ),
                 )
             }
         }
@@ -9248,22 +7730,8 @@ private fun SyncModeRow(
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // The mark is a picture of the row's state, not a control: the row is the target. Square,
-        // because nothing in this theme is round.
-        Box(
-            modifier = Modifier
-                .size(18.dp)
-                .border(1.dp, if (selected) AarisColor.Accent else AarisColor.ControlOutline),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .background(AarisColor.Accent),
-                )
-            }
-        }
+        // A single radio target for the entire row, including its description.
+        androidx.compose.material3.RadioButton(selected = selected, enabled = enabled, onClick = null)
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -9343,13 +7811,12 @@ internal fun LazyGridScope.serverSearchSection(
     onOpenChapter: ((SearchHit) -> Unit)?,
 ) {
     fullWidthItem(key = "server-search-action") {
-        OutlinedButton(
+        TextButton(
             onClick = onSearch,
             enabled = query.isNotBlank() && !isSearching,
-            shape = RectangleShape,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTargetSize),
         ) {
-            Text(if (isSearching) labelCase("Searching") else labelCase("Search chapters and text on the server"))
+            Text(if (isSearching) "Searching…" else "Search chapter titles and text")
         }
     }
     error?.let { message ->
@@ -9362,7 +7829,7 @@ internal fun LazyGridScope.serverSearchSection(
     if (found.total == 0) {
         fullWidthItem(key = "server-search-empty") {
             MetaText(
-                text = "// Nothing on the server for \"${found.query}\"",
+                text = "No server matches for \"${found.query}\"",
                 color = AarisColor.Muted,
             )
         }
@@ -9392,7 +7859,7 @@ internal fun LazyGridScope.serverSearchSection(
         // Worth saying rather than quietly returning less than the server could.
         fullWidthItem(key = "server-search-unindexed") {
             MetaText(
-                text = "// The full-text index is unavailable, so text matches may be incomplete",
+                text = "The search index is unavailable. Some text matches may be missing.",
                 color = AarisColor.Dim,
             )
         }
@@ -9411,10 +7878,12 @@ internal fun LazyGridScope.searchHitGroup(
 ) {
     if (group.items.isEmpty()) return
     fullWidthItem(key = "search-heading-$id") {
-        MetaText(
+        Text(
             // `total` stops at the server's cap, so say "20+" rather than an exact-looking 20.
-            text = "// $title (${group.total}${if (group.capped) "+" else ""})",
-            color = AarisColor.Accent,
+            text = "$title (${group.total}${if (group.capped) "+" else ""})",
+            style = MaterialTheme.typography.titleLarge,
+            color = AarisColor.Ink,
+            modifier = Modifier.semantics { heading() },
         )
     }
     itemsIndexed(
@@ -9427,14 +7896,15 @@ internal fun LazyGridScope.searchHitGroup(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
-                        if (onOpen != null) Modifier.clickable { onOpen(hit) } else Modifier,
+                        if (onOpen != null) Modifier.clickable(role = Role.Button) { onOpen(hit) } else Modifier,
                     )
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .heightIn(min = MinTouchTargetSize)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
                     text = hit.resolvedTitle,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     color = AarisColor.Ink,
                 )
                 hit.fictionTitle
@@ -9443,7 +7913,7 @@ internal fun LazyGridScope.searchHitGroup(
                 // The matching passage is the answer for a text hit, so it is the row's substance
                 // rather than a decoration.
                 hit.snippet?.takeIf { it.isNotBlank() }?.let {
-                    MetaText(text = it, color = AarisColor.Dim)
+                    Text(text = it, style = MaterialTheme.typography.bodyMedium, color = AarisColor.Muted)
                 }
             }
         }
@@ -9451,430 +7921,9 @@ internal fun LazyGridScope.searchHitGroup(
     if (group.hasMore) {
         fullWidthItem(key = "search-more-$id") {
             MetaText(
-                text = "// More matches on the server — narrow the search",
+                text = "Narrow your search to see more matches.",
                 color = AarisColor.Dim,
             )
-        }
-    }
-}
-
-/** Cover-forward grid card: art bleeds to the card edge, TTS-ready progress sits on the art. */
-@Composable
-internal fun FictionGridCard(
-    fiction: FictionSummary,
-    onClick: () -> Unit,
-    // Choose the optional rows once per shelf so missing data never shortens a single card.
-    showProgress: Boolean,
-    onTagClick: ((String) -> Unit)?,
-) {
-    AarisCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f),
-            ) {
-                CoverFill(
-                    imageUrl = fiction.coverImageUrl,
-                    fallback = fiction.title,
-                    modifier = Modifier.fillMaxSize(),
-                    bordered = false,
-                )
-                ThinProgress(
-                    fraction = fiction.readyFraction,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter),
-                )
-            }
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = fiction.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    minLines = 2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                // Give ready counts their own line so even a long author cannot push them out.
-                MetaText(text = fiction.author.orEmpty(), color = AarisColor.Dim, maxLines = 1)
-                MetaText(
-                    text = "${fiction.doneChapters}/${fiction.totalChapters} ready",
-                    color = AarisColor.Dim,
-                    maxLines = 1,
-                )
-                if (showProgress) {
-                    MetaText(
-                        text = fiction.progress?.let(::libraryProgressMeta).orEmpty(),
-                        minLines = 2,
-                        maxLines = 2,
-                    )
-                }
-                if (onTagClick != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = MinTouchTargetSize)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        fiction.tags.forEach { tag ->
-                            val normalised = tag.trim().lowercase()
-                            Box(
-                                modifier = Modifier
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClickLabel = "Show everything tagged $tag",
-                                    ) { onTagClick(normalised) }
-                                    .minimumInteractiveComponentSize(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AarisTag(text = tag)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** The server's shelf answer, compact enough for a 158 dp grid card. */
-internal fun libraryProgressMeta(progress: LibraryProgress): String {
-    val remaining = progress.remainingLabel
-        ?.takeIf(String::isNotBlank)
-        ?: formatListeningSpan(progress.remainingSeconds)
-    return "$remaining remaining  ·  ${progress.chaptersUnplayed} left"
-}
-
-/**
- * Everything above the chapter list on a fiction screen.
- *
- * Internal rather than private for the same reason `PlayerScreenBody` is: the whole subject of
- * #160 is what this lays out and in what rank, and that is invisible from the outside when it is
- * wrong. Its parameters are deliberately data and lambdas rather than the objects they came from,
- * so it renders on the JVM without a repository or a live controller.
- */
-@Composable
-internal fun FictionDetailHeader(
-    fiction: FictionSummary,
-    chapters: List<ChapterSummary>,
-    onPlay: (ChapterSummary) -> Unit,
-    downloadSummary: FictionDownloadSummary = FictionDownloadSummary(),
-    offline: OfflineListening? = null,
-    livePositionMs: Long? = null,
-    onDownloadNext: (() -> Unit)? = null,
-    /** Null on a server without per-user libraries, where there is no shelf to be on. */
-    onSetFollowing: ((Boolean) -> Unit)? = null,
-    isFollowing: Boolean = true,
-    isFollowBusy: Boolean = false,
-    notificationSettings: FictionNotificationSettings? = null,
-    notificationStatusStale: Boolean = false,
-    notificationStatusLoading: Boolean = false,
-    onNotificationSettings: (() -> Unit)? = null,
-    listeningSummary: FictionListeningSummary = FictionListeningSummary(),
-    playbackSpeed: Float = 1f,
-    /**
-     * Requeue this fiction's failed chapters (#107). Null when there is nothing to requeue.
-     *
-     * The one action that stayed on the face of the header rather than moving into the sheet with
-     * the rest of #160, and it stays for a reason that is not importance: it is **conditional on a
-     * fault**. It appears when `errorChapters > 0` and vanishes when the fault clears, so it is not
-     * a permanent control competing with RESUME — it is the fix offered next to the count that
-     * reports the problem, which was the whole complaint in #107.
-     */
-    onRetryFailed: (() -> Unit)? = null,
-    /**
-     * Open the sheet holding everything else this fiction can be told to do.
-     *
-     * Null only when the sheet would be empty. Deliberately **not** admin-gated: checking the
-     * source for new chapters and sharing the podcast feed are things any reader does, and the
-     * sheet gates its own rows individually. Gating the door on admin would have hidden two
-     * non-admin actions behind an admin flag.
-     */
-    onMore: (() -> Unit)? = null,
-    /** A request is in flight; the controls that would race it wait for it. */
-    isMaintaining: Boolean = false,
-    /**
-     * Open the cover on its own, full size (#564). Null when there is nothing to open.
-     *
-     * The cover is the one picture of the book on this screen and it is drawn at 120 dp, which is
-     * enough to recognise it by and not enough to see who is on it.
-     */
-    onOpenCover: (() -> Unit)? = null,
-    /**
-     * What to say while the server is reading the whole book before narrating any of it
-     * (`import_scan` pending). Null the rest of the time, which is nearly always.
-     */
-    importScanNote: String? = null,
-    /**
-     * Shown under the title when this listener has stopped the book (#573) — where they would
-     * otherwise reach for play, with the way back. Null the rest of the time.
-     */
-    stoppedBanner: (@Composable () -> Unit)? = null,
-) {
-    var descExpanded by remember(fiction.id) { mutableStateOf(false) }
-    var descCanExpand by remember(fiction.id) { mutableStateOf(false) }
-    // The rule behind the car's "Resume" row (#328), applied to this screen's own chapter list,
-    // which is fresher than the library's continue-listening memo. This used to be the chapter with
-    // the largest saved position: on a well-read fiction, the longest chapter ever heard — played,
-    // and so replayed from the top (#558).
-    val resume = remember(chapters) { resumeChapterIn(chapters.filter { it.audio != null }) }
-    val target = offline?.start ?: resume ?: chapters.firstOrNull { it.audio != null }
-
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(verticalAlignment = Alignment.Top) {
-            CoverThumb(
-                imageUrl = fiction.coverImageUrl,
-                fallback = fiction.title,
-                size = 120,
-                // Spoken as what it is only when it does something. Left alone it stays the
-                // decoration it was (#355): the title beside it is the label.
-                modifier = onOpenCover?.let { open ->
-                    Modifier
-                        .clickable(onClickLabel = "view it larger", role = Role.Button, onClick = open)
-                        .semantics { contentDescription = "Cover of ${fiction.title}" }
-                } ?: Modifier,
-            )
-            Spacer(modifier = Modifier.width(16.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = fiction.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                fiction.author?.takeIf { it.isNotBlank() }?.let { MetaText(text = it) }
-                fiction.rating?.let { rating ->
-                    MetaText(
-                        text = buildString {
-                            append("★ ")
-                            append("%.2f".format(rating))
-                            fiction.ratingCount?.takeIf { it > 0 }?.let { append("  ·  $it ratings") }
-                        },
-                        color = AarisColor.Warning,
-                    )
-                }
-            }
-        }
-
-        stoppedBanner?.invoke()
-
-        // Rank one, and the only one on this screen (#160). Everything below it used to be a
-        // full-width band of the same weight, ten of them for an admin, so the control the screen
-        // exists for was one rectangle among ten rather than the obvious thing to press.
-        target?.takeIf { stoppedBanner == null }?.let { chapter ->
-            Button(
-                onClick = { onPlay(chapter) },
-                shape = RectangleShape,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                // RESUME for a fiction already started, even when that means the top of the next
-                // chapter; PLAY only for one never begun.
-                Text(if (resume != null) labelCase("Resume") else labelCase("Play"))
-            }
-        }
-
-        // Rank two, in a row rather than a stack. FlowRow and not Row: three short labels fit
-        // side by side on a normal phone and wrap rather than truncate on a narrow one, which is
-        // the failure #99 already paid for elsewhere. The sentences that used to trail each of
-        // these as its own paragraph are still below — they explain the state, not the button.
-        val followAction = onSetFollowing.takeIf { stoppedBanner == null }
-        if (followAction != null || onDownloadNext != null || onMore != null ||
-            (isFollowing && onNotificationSettings != null)
-        ) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                followAction?.let { setFollowing ->
-                    OutlinedButton(
-                        onClick = { setFollowing(!isFollowing) },
-                        enabled = !isFollowBusy,
-                        shape = RectangleShape,
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (isFollowing) AarisColor.Accent else AarisColor.Muted,
-                        ),
-                    ) {
-                        Text(
-                            when {
-                                isFollowBusy -> "WORKING"
-                                isFollowing -> "FOLLOWING"
-                                else -> "FOLLOW"
-                            },
-                        )
-                    }
-                }
-                if (isFollowing && onNotificationSettings != null) {
-                    FictionNotificationStatusButton(
-                        settings = notificationSettings,
-                        stale = notificationStatusStale,
-                        loading = notificationStatusLoading,
-                        onClick = onNotificationSettings,
-                    )
-                }
-                onDownloadNext?.let { download ->
-                    OutlinedButton(
-                        onClick = download,
-                        enabled = offline?.batch?.isNotEmpty() ?: (downloadSummary.remaining > 0),
-                        shape = RectangleShape,
-                    ) {
-                        Text(labelCase(offline?.downloadLabel ?: if (downloadSummary.remaining > 0) "Download" else "Downloaded"))
-                    }
-                }
-                onMore?.let { more ->
-                    OutlinedButton(
-                        onClick = more,
-                        enabled = !isMaintaining,
-                        shape = RectangleShape,
-                    ) {
-                        Text(if (isMaintaining) labelCase("Working") else labelCase("More"))
-                    }
-                }
-            }
-        }
-
-        followAction?.let {
-            MetaText(
-                text = if (isFollowing) {
-                    "On your library. Unfollowing leaves it on the server."
-                } else {
-                    "Not on your library. Follow it to see it on the home screen."
-                },
-                color = AarisColor.Dim,
-            )
-        }
-
-        if (listeningSummary.playable > 0) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (listeningSummary.hasRemaining) {
-                    Text(
-                        text = "${listeningSummary.remainingLabel
-                            ?: formatListeningSpan(listeningSummary.remainingSeconds)} remaining",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
-                MetaText(
-                    text = buildString {
-                        append("${listeningSummary.played}/${listeningSummary.playable} played")
-                        if (listeningSummary.unplayed > 0) {
-                            append("  ·  ${listeningSummary.unplayed} left")
-                        }
-                        // Only worth saying when it changes the answer; at 1x it is the same number
-                        // twice, which reads as a bug rather than as extra information.
-                        if (listeningSummary.hasRemaining && playbackSpeed != 1f) {
-                            val atSpeed = listeningSpanAtSpeed(
-                                listeningSummary.remainingSeconds,
-                                playbackSpeed,
-                            )
-                            append("  ·  ${formatListeningSpan(atSpeed)} at ${formatSpeed(playbackSpeed)}")
-                        }
-                    },
-                    color = AarisColor.Dim,
-                )
-            }
-        }
-
-        onDownloadNext?.let {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (offline != null) {
-                    MetaText(offline.description(playbackSpeed, livePositionMs), color = AarisColor.Muted)
-                }
-                MetaText(
-                    text = buildString {
-                        append("${downloadSummary.downloaded} offline")
-                        if (downloadSummary.inFlight > 0) append("  ·  ${downloadSummary.inFlight} in progress")
-                        append("  ·  ${downloadSummary.remaining} not downloaded")
-                        if (downloadSummary.bytes > 0) append("  ·  ${formatStorageSize(downloadSummary.bytes)}")
-                    },
-                    color = AarisColor.Dim,
-                )
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            LinearProgressIndicator(
-                progress = { fiction.readyFraction },
-                color = AarisColor.Accent,
-                trackColor = AarisColor.Line,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            MetaText(
-                text = buildString {
-                    append("${fiction.doneChapters} / ${fiction.totalChapters} chapters ready")
-                    if (fiction.processingChapters > 0) append("  ·  ${fiction.processingChapters} processing")
-                    if (fiction.errorChapters > 0) append("  ·  ${fiction.errorChapters} failed")
-                },
-            )
-            // Nothing above moves while the server is still reading the book, and a row of queued
-            // chapters with no explanation is what a stuck book looks like.
-            importScanNote?.let { note ->
-                MetaText(
-                    text = note,
-                    color = AarisColor.Accent,
-                    modifier = Modifier
-                        .testTag("import-scan-note")
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
-            // #107: the count used to be the entire treatment of a failed chapter on the phone.
-            // A number you cannot act on and cannot explain is worse than no number — it says
-            // something is wrong and then refuses to offer a fix.
-            if (fiction.errorChapters > 0 && onRetryFailed != null) {
-                OutlinedButton(
-                    onClick = onRetryFailed,
-                    enabled = !isMaintaining,
-                    shape = RectangleShape,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AarisColor.Warning),
-                ) {
-                    Text("RETRY ${fiction.errorChapters} FAILED")
-                }
-            }
-        }
-
-        // How this book is produced, as opposed to what it is about. All of it has been in the
-        // library payload since before the app existed; the client simply never decoded it, so
-        // "which voice is this" and "why has nothing new arrived" had no answer on a phone (#111).
-        ProductionMeta(fiction)
-
-        if (fiction.tags.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                fiction.tags.forEach { tag -> AarisTag(text = tag) }
-            }
-        }
-
-        fiction.description?.takeIf { it.isNotBlank() }?.let { description ->
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                MetaText(text = "Synopsis", color = AarisColor.Accent)
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = AarisColor.Muted,
-                    maxLines = if (descExpanded) Int.MAX_VALUE else 5,
-                    overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { if (!descExpanded) descCanExpand = it.hasVisualOverflow },
-                    modifier = Modifier.clickable(enabled = descCanExpand) { descExpanded = !descExpanded },
-                )
-                if (descCanExpand) {
-                    Text(
-                        text = if (descExpanded) labelCase("Show less") else labelCase("Show more"),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = AarisColor.Accent,
-                        modifier = Modifier.clickable { descExpanded = !descExpanded },
-                    )
-                }
-            }
         }
     }
 }
@@ -9913,8 +7962,8 @@ private fun ShareUrlRow(label: String, url: String?, onShare: (String) -> Unit) 
             return@Column
         }
         MetaText(text = url, color = AarisColor.Dim, maxLines = 2)
-        OutlinedButton(onClick = { onShare(url) }, shape = RectangleShape) {
-            Text(labelCase("Share"))
+        OutlinedButton(onClick = { onShare(url) }) {
+            Text("Share")
         }
     }
 }
@@ -9949,8 +7998,8 @@ private fun AudiobookExportListItem(row: AudiobookExportRow, onShare: (String) -
             MetaText(text = "This server did not give a download link.", color = AarisColor.Dim)
         } else {
             MetaText(text = url, color = AarisColor.Dim, maxLines = 2)
-            OutlinedButton(onClick = { onShare(url) }, shape = RectangleShape) {
-                Text(labelCase("Share link"))
+            OutlinedButton(onClick = { onShare(url) }) {
+                Text("Share link")
             }
         }
     }
@@ -9968,25 +8017,6 @@ internal fun shareText(context: Context, text: String, title: String) {
     context.startActivity(Intent.createChooser(intent, title))
 }
 
-/**
- * Everything a fiction can be told to do, apart from play (#112, widened by #160).
- *
- * It began as the overflow for four admin maintenance actions. #160 moved the rest of the header's
- * stack in here, because ten full-width buttons above a chapter list is not a menu — it is a wall,
- * and ordering it by rarity only moved the wall further down. What is left on the header is RESUME,
- * FOLLOW, DOWNLOAD, MORE, and a retry that exists only while something is broken.
- *
- * Two bands, and the split is who the action belongs to rather than how dangerous it is. **This
- * book** is what any reader does: ask the source for new chapters, hand the feed to a podcast app.
- * **Admin** is everything the server restricts, ending in the two that cost real time and the one
- * that cannot be undone.
- *
- * `//` captions rather than the section rule, deliberately — inside a sheet a full rule is too
- * much furniture, which is the split written down on [SectionHeader].
- *
- * Every row states what it will do and what it costs. None of these can be undone, and two are
- * indistinguishable from the outside until they finish.
- */
 internal fun ebookExportFileName(fiction: FictionSummary): String {
     val base = fiction.slug?.takeIf { it.isNotBlank() } ?: fiction.title
     val safe = base.trim()
@@ -9997,7 +8027,7 @@ internal fun ebookExportFileName(fiction: FictionSummary): String {
     return "${safe.removeSuffix(".epub")}.epub"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Reader and administrator actions are offered independently, as allowed by the server. */
 @Composable
 internal fun FictionMaintenanceSheet(
     fiction: FictionSummary,
@@ -10031,16 +8061,12 @@ internal fun FictionMaintenanceSheet(
     onDelete: (() -> Unit)? = null,
     isDeleting: Boolean = false,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
+    BookActionsSheet(onDismiss) {
         val hasReaderActions = onPoll != null || onChoosePollScope != null || onExportEbook != null ||
             onNotificationSettings != null || (!feedUrl.isNullOrBlank() && onShareFeed != null) ||
             onStopListening != null
         if (hasReaderActions) {
-            MetaText(
-                text = "// This book",
-                color = AarisColor.Accent,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-            )
+            BookActionHeading("This book")
             onPoll?.let { poll ->
                 AarisActionRow(
                     // "The author posted an hour ago, where is it" is the single most likely
@@ -10049,7 +8075,7 @@ internal fun FictionMaintenanceSheet(
                     // decision rather than a looser one taken here: the route is rate-limited
                     // server-side and a fresh chapter benefits every reader.
                     title = "Check for new chapters",
-                    subtitle = "Asks the source now, instead of waiting for the next poll",
+                    subtitle = "Checks the source now, before the next scheduled check",
                     enabled = !isBusy,
                     onClick = poll,
                 )
@@ -10057,7 +8083,7 @@ internal fun FictionMaintenanceSheet(
             onChoosePollScope?.let { chooseScope ->
                 AarisActionRow(
                     title = "Fetch chapters",
-                    subtitle = "Choose all chapters, or the first or last chapters",
+                    subtitle = "Choose all chapters or a number from the start or end",
                     enabled = !isBusy,
                     onClick = chooseScope,
                 )
@@ -10092,8 +8118,7 @@ internal fun FictionMaintenanceSheet(
             onStopListening?.let { stop ->
                 AarisActionRow(
                     title = "Stop listening",
-                    subtitle = "DNF it, or never again. It leaves your library; your rating, " +
-                        "review and listening history are kept.",
+                    subtitle = "Remove this book from your library and keep your rating, review and listening history.",
                     enabled = !isBusy,
                     onClick = stop,
                 )
@@ -10110,16 +8135,8 @@ internal fun FictionMaintenanceSheet(
             onDelete,
         ).any { it != null }
         if (hasAdminActions) {
-            MetaText(
-                text = "// Admin",
-                color = AarisColor.Accent,
-                modifier = Modifier.padding(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = if (hasReaderActions) 16.dp else 0.dp,
-                    bottom = 8.dp,
-                ),
-            )
+            if (hasReaderActions) Spacer(modifier = Modifier.height(16.dp))
+            BookActionHeading("Admin")
             onEdit?.let { edit ->
                 AarisActionRow(
                     title = "Edit details",
@@ -10140,8 +8157,7 @@ internal fun FictionMaintenanceSheet(
         onApplyFilter?.let { applyFilter ->
             AarisActionRow(
                 title = "Re-apply chapter filter",
-                subtitle = "Excludes chapters the filter matches. Never un-excludes: one taken out " +
-                    "by hand had a reason.",
+                subtitle = "Exclude matching chapters. Chapters you already excluded stay excluded.",
                 enabled = !isBusy,
                 onClick = applyFilter,
             )
@@ -10149,7 +8165,7 @@ internal fun FictionMaintenanceSheet(
         onRetag?.let { retag ->
             AarisActionRow(
                 title = "Refresh MP3 tags",
-                subtitle = "Rewrites the tags on files that already exist. No audio is re-made.",
+                subtitle = "Update tags on existing files and keep the original audio.",
                 enabled = !isBusy,
                 onClick = retag,
             )
@@ -10165,8 +8181,7 @@ internal fun FictionMaintenanceSheet(
         onRotateFeed?.let { rotate ->
             AarisActionRow(
                 title = "Regenerate feed link",
-                subtitle = "This link is shared by everyone subscribed to this book, so " +
-                    "regenerating it makes all of them re-subscribe.",
+                subtitle = "Everyone subscribed to this book will need to subscribe again.",
                 enabled = !isBusy,
                 onClick = rotate,
                 color = AarisColor.Warning,
@@ -10185,7 +8200,6 @@ internal fun FictionMaintenanceSheet(
                 color = AarisColor.Danger,
             )
         }
-        Spacer(modifier = Modifier.height(16.dp))
     }
 }
 
@@ -10198,14 +8212,24 @@ internal fun FictionPollScopeSheet(
     var direction by rememberSaveable { mutableStateOf("Last") }
     var countText by rememberSaveable { mutableStateOf("25") }
     val count = countText.toIntOrNull()?.takeIf { it > 0 }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = AarisColor.BgRaise,
+    ) {
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            MetaText(text = "// Fetch chapters", color = AarisColor.Accent)
+            Text(
+                text = "Fetch chapters",
+                style = MaterialTheme.typography.titleLarge,
+                color = AarisColor.Ink,
+                modifier = Modifier.semantics { heading() },
+            )
             AarisActionRow(
                 title = "All chapters",
                 subtitle = "Re-read the whole chapter list",
@@ -10246,45 +8270,11 @@ internal fun FictionPollScopeSheet(
                     )
                 },
                 enabled = count != null,
-                shape = RectangleShape,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTargetSize),
             ) {
-                Text("FETCH ${direction.uppercase()}")
+                Text("Fetch ${direction.lowercase()}")
             }
             Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-}
-
-/**
- * Voice, rate, source and poll state for one fiction.
- *
- * Renders nothing at all when the server said none of it — an older server, or a payload that
- * predates these keys. An empty panel captioned "Production" would be worse than no panel: it
- * reads as a feature that is broken rather than one the server cannot answer.
- */
-@Composable
-private fun ProductionMeta(fiction: FictionSummary) {
-    val facts = listOfNotNull(
-        fiction.voice?.takeIf { it.isNotBlank() },
-        fiction.rate?.takeIf { it.isNotBlank() },
-        fiction.sourceTypeLabel,
-        fiction.lastPolledLabel(),
-    )
-    if (facts.isEmpty() && !fiction.isPaused) return
-
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (fiction.isPaused) {
-            // The one line here that is a problem rather than a fact, so it gets the warning
-            // colour and its own row: a paused book looks identical to an up-to-date one until
-            // you notice nothing has arrived for a fortnight.
-            MetaText(
-                text = "Paused — the server is not polling this or converting anything new",
-                color = AarisColor.Warning,
-            )
-        }
-        if (facts.isNotEmpty()) {
-            MetaText(text = facts.joinToString("  ·  "), color = AarisColor.Dim)
         }
     }
 }
@@ -10298,9 +8288,7 @@ internal fun FictionEditScreen(
     /** Called with the server's copy after every accepted write — an edit or a cover alike. */
     onFictionChanged: (FictionSummary) -> Unit,
     onDone: () -> Unit,
-    externalBackRequest: Int = 0,
-    onDirtyChange: (Boolean) -> Unit = {},
-    onBusyChange: (Boolean) -> Unit = {},
+    exit: EditorExit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -10330,7 +8318,6 @@ internal fun FictionEditScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     var confirmRevert by remember { mutableStateOf(false) }
-    var confirmDiscard by remember { mutableStateOf(false) }
 
     val draft = FictionMetadataDraft(
         title = title,
@@ -10360,13 +8347,16 @@ internal fun FictionEditScreen(
     val overridden = fiction.overriddenFields
     val isBusy = isSaving || isUploading
     val editsEverything = fiction.supportsMetadataEditing
-    val hasUnsavedChanges = patch != null
-    LaunchedEffect(isBusy) { onBusyChange(isBusy) }
-    LaunchedEffect(hasUnsavedChanges) { onDirtyChange(hasUnsavedChanges) }
-    LaunchedEffect(externalBackRequest) {
-        if (externalBackRequest > 0 && hasUnsavedChanges && !isBusy) confirmDiscard = true
+    // Clearing the title or typing part of a rate changes the draft before it can be saved.
+    val changedLabels = changedFieldLabels(
+        patch,
+        clearedTitle = !draft.hasUsableTitle && fiction.title.isNotBlank(),
+        invalidRate = changedRateProblem != null,
+    )
+    androidx.compose.runtime.SideEffect {
+        exit.dirty = changedLabels.isNotEmpty()
+        exit.busy = isBusy
     }
-    BackHandler(enabled = hasUnsavedChanges && !isBusy) { confirmDiscard = true }
 
     // The catalogue is only asked for when both halves of the UI gate are true. Listing is open to
     // any signed-in user, but saving a voice is admin-only; fetching it for a control that cannot
@@ -10485,10 +8475,10 @@ internal fun FictionEditScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (isBusy) {
-            ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
         }
 
-        MetaText(text = "// Cover", color = AarisColor.Accent)
+        MetaHeading(text = "Cover", color = AarisColor.Accent)
         AarisCard {
             Row(
                 modifier = Modifier
@@ -10517,15 +8507,14 @@ internal fun FictionEditScreen(
                             )
                         },
                         enabled = !isBusy && editsEverything,
-                        shape = RectangleShape,
                     ) {
-                        Text(if (isUploading) labelCase("Uploading") else labelCase("Choose image"))
+                        Text(if (isUploading) "Uploading" else "Choose image")
                     }
                 }
             }
         }
 
-        MetaText(text = "// Details", color = AarisColor.Accent)
+        MetaHeading(text = "Details", color = AarisColor.Accent)
         AarisCard {
             Column(
                 modifier = Modifier
@@ -10590,7 +8579,7 @@ internal fun FictionEditScreen(
         }
 
         if (canEditNarration) {
-            MetaText(text = "// Narration", color = AarisColor.Accent)
+            MetaHeading(text = "Narration", color = AarisColor.Accent)
             AarisCard {
                 Column(
                     modifier = Modifier
@@ -10602,17 +8591,14 @@ internal fun FictionEditScreen(
                     OutlinedButton(
                         onClick = { showVoicePicker = true },
                         enabled = !isBusy && !isLoadingVoices && !voices.isNullOrEmpty(),
-                        shape = RectangleShape,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTargetSize),
                     ) {
                         Text(
                             when {
-                                isLoadingVoices -> "LOADING VOICES"
-                                voice.isBlank() -> "CHOOSE A VOICE"
+                                isLoadingVoices -> "Loading voices…"
+                                voice.isBlank() -> "Choose a voice"
                                 else -> voice
                             },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     when {
@@ -10622,7 +8608,7 @@ internal fun FictionEditScreen(
                                 onClick = { voiceLoadRequest += 1 },
                                 enabled = !isBusy && !isLoadingVoices,
                             ) {
-                                Text(labelCase("Try again"))
+                                Text("Try again")
                             }
                         }
 
@@ -10654,10 +8640,9 @@ internal fun FictionEditScreen(
             // Nothing changed means nothing to send: a PATCH carrying an untouched field would
             // freeze it against the source for no reason at all.
             enabled = !isBusy && patch != null && draft.hasUsableTitle && changedRateProblem == null,
-            shape = RectangleShape,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (isSaving) labelCase("Saving") else labelCase("Save changes"))
+            Text(if (isSaving) "Saving" else "Save changes")
         }
 
         message?.let {
@@ -10666,7 +8651,7 @@ internal fun FictionEditScreen(
         }
 
         if (editsEverything) {
-            MetaText(text = "// Hand-edited", color = AarisColor.Accent)
+            MetaHeading(text = "Hand-edited", color = AarisColor.Accent)
             AarisCard {
                 Column(
                     modifier = Modifier
@@ -10695,10 +8680,9 @@ internal fun FictionEditScreen(
                         OutlinedButton(
                             onClick = { confirmRevert = true },
                             enabled = !isBusy,
-                            shape = RectangleShape,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(labelCase("Use source values"))
+                            Text("Use source values")
                         }
                     }
                 }
@@ -10706,31 +8690,26 @@ internal fun FictionEditScreen(
         }
     }
 
-    if (confirmDiscard) {
-        val changedLabels = changedFieldLabels(patch)
+    if (exit.confirming) {
         ConfirmDialog(
-            title = labelCase("Discard unsaved changes?"),
+            title = "Discard unsaved changes?",
             body = formatDiscardBody(changedLabels),
-            confirmLabel = labelCase("Discard"),
-            onConfirm = {
-                confirmDiscard = false
-                onDirtyChange(false)
-                onDone()
-            },
-            onDismiss = { confirmDiscard = false },
+            confirmLabel = "Discard",
+            onConfirm = exit::discard,
+            onDismiss = exit::cancel,
         )
     }
 
     if (confirmRevert) {
         ConfirmDialog(
-            title = labelCase("Use source values?"),
+            title = "Use source values?",
             // Specific about what it does *not* do. "Revert" reads as an undo, and this is not one:
             // the text on screen stays until the fiction is polled and the source replaces it.
             body = "The source is allowed to overwrite " +
                 overridden.joinToString(", ") { metadataFieldLabel(it).lowercase() } +
                 " again from the next poll. It does not bring the old values back — what is here " +
                 "now stays until the source replaces it.",
-            confirmLabel = labelCase("Hand them back"),
+            confirmLabel = "Hand them back",
             onConfirm = {
                 confirmRevert = false
                 revert()
@@ -10811,71 +8790,7 @@ private fun MetadataField(
     }
 }
 
-@Composable
-internal fun CoverFill(imageUrl: String?, fallback: String, modifier: Modifier, bordered: Boolean = true) {
-    Box(
-        modifier = modifier
-            .background(AarisColor.BgInput)
-            .let { if (bordered) it.border(1.dp, AarisColor.Line) else it },
-        contentAlignment = Alignment.Center,
-    ) {
-        val model = ServerUrls.resolveCoverOrNull(imageUrl, LocalServerUrl.current)
-        Text(
-            text = fallback.trim().take(1).uppercase().ifBlank { "T" },
-            style = MaterialTheme.typography.displaySmall,
-            color = AarisColor.Accent,
-            // Decoration behind the artwork (#355): the title beside it is the real label, and a
-            // stray capital read before every title is noise.
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        if (model != null) {
-            AsyncImage(
-                model = model,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-    }
-}
-
-@Composable
-internal fun CoverThumb(
-    imageUrl: String?,
-    fallback: String,
-    /** Applied inside the square, so a click on it is bounded by the cover and not by its parent. */
-    modifier: Modifier = Modifier,
-    size: Int = 64,
-) {
-    Box(
-        modifier = Modifier
-            .size(size.dp)
-            .then(modifier)
-            .background(AarisColor.BgInput)
-            .border(1.dp, AarisColor.Line),
-        contentAlignment = Alignment.Center,
-    ) {
-        val model = ServerUrls.resolveCoverOrNull(imageUrl, LocalServerUrl.current)
-        Text(
-            text = fallback.trim().take(1).uppercase().ifBlank { "T" },
-            style = MaterialTheme.typography.headlineSmall,
-            color = AarisColor.Accent,
-            // Decoration behind the artwork (#355): the title beside it is the real label, and a
-            // stray capital read before every title is noise.
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        if (model != null) {
-            AsyncImage(
-                model = model,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-    }
-}
-
-internal const val FindSomethingLabel = "Find something to listen to"
+internal const val FindSomethingLabel = "Browse books"
 
 @Composable
 internal fun EmptyCard(
@@ -10890,7 +8805,6 @@ internal fun EmptyCard(
             if (actionLabel != null && onAction != null) {
                 Button(
                     onClick = onAction,
-                    shape = RectangleShape,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(actionLabel)
@@ -11108,7 +9022,7 @@ private fun ReaderScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                MetaText(text = "// No text for this chapter", color = palette.muted)
+                MetaHeading(text = "No text for this chapter", color = palette.muted)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "This chapter was converted before read-along text was recorded.",
@@ -11145,7 +9059,7 @@ private fun ReaderScreen(
                     .background(palette.background)
                     .border(1.dp, palette.accent),
             ) {
-                Text(labelCase("Back to current"), color = palette.accent)
+                Text("Back to current", color = palette.accent)
             }
         }
     }
@@ -11200,13 +9114,13 @@ private fun ReaderPage(
         item(key = "reader-header") {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    MetaText(
-                        text = if (document.hasTimings) "// Read along" else "// Text only",
+                    MetaHeading(
+                        text = if (document.hasTimings) "Read along" else "Text only",
                         color = palette.accent,
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = onOpenSettings) {
-                        Text(labelCase("Text"), color = palette.muted)
+                        Text("Text", color = palette.muted)
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -11347,7 +9261,7 @@ private fun ReaderSettingsSheet(
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-            MetaText(text = "// Text size", color = AarisColor.Accent)
+            MetaHeading(text = "Text size", color = AarisColor.Accent)
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -11363,7 +9277,7 @@ private fun ReaderSettingsSheet(
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
-            MetaText(text = "// Line spacing", color = AarisColor.Accent)
+            MetaHeading(text = "Line spacing", color = AarisColor.Accent)
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -11378,7 +9292,7 @@ private fun ReaderSettingsSheet(
                 }
             }
             Spacer(modifier = Modifier.height(20.dp))
-            MetaText(text = "// Page", color = AarisColor.Accent)
+            MetaHeading(text = "Page", color = AarisColor.Accent)
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -11393,7 +9307,7 @@ private fun ReaderSettingsSheet(
                 }
             }
             Spacer(modifier = Modifier.height(20.dp))
-            MetaText(text = "// Follow along", color = AarisColor.Accent)
+            MetaHeading(text = "Follow along", color = AarisColor.Accent)
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -11436,11 +9350,12 @@ internal fun ReaderOptionChip(label: String, selected: Boolean, onClick: () -> U
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = label.uppercase(),
+            text = label,
             color = if (selected) AarisColor.Accent else AarisColor.Muted,
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier
-                .border(1.dp, if (selected) AarisColor.Accent else AarisColor.Line)
+                .background(if (selected) AarisColor.Accent.copy(alpha = 0.1f) else AarisColor.BgRaise, MaterialTheme.shapes.medium)
+                .border(1.dp, if (selected) AarisColor.Accent else AarisColor.ControlOutline, MaterialTheme.shapes.medium)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
@@ -11469,21 +9384,23 @@ private fun ErrorPane(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding)
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = message,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
         )
-        ErrorDetails(details = details ?: lastErrorDetailsFor(message), horizontalAlignment = Alignment.CenterHorizontally)
         Spacer(modifier = Modifier.height(16.dp))
-        Button(onClick = onRetry, shape = RectangleShape) {
-            Text(labelCase("Retry"))
+        Button(onClick = onRetry, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
+            Text("Retry")
         }
+        ErrorDetails(details = details ?: lastErrorDetailsFor(message), horizontalAlignment = Alignment.CenterHorizontally)
     }
 }
 
@@ -11492,8 +9409,7 @@ internal fun PlaybackSkipsSetting(
     enabled: Boolean,
     onEnabledChange: (Boolean) -> Unit,
 ) {
-    // Spoken as it is shown, capitals or not under readable text (#359).
-    val skipAdsLabel = labelCase("Skip adverts and disclaimers")
+    val skipAdsLabel = "Skip adverts and disclaimers"
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -11508,11 +9424,11 @@ internal fun PlaybackSkipsSetting(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            MetaText(text = "Skip adverts and disclaimers")
+            Text(skipAdsLabel, style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(2.dp))
             MetaText(
-                text = "Jumps over timed non-story sections while playing. If scrubbing while paused, " +
-                    "the jump occurs when playback resumes. Follows your account.",
+                text = "Skip marked sections. If you move into one while paused, " +
+                    "it skips when you press play. " + PreferenceScope.account(true),
                 color = AarisColor.Dim,
             )
         }
@@ -11550,11 +9466,13 @@ internal fun Modifier.seekSliderSemantics(
     skipIntervalMs: Long,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
+    bufferedPercentage: Int = 0,
 ): Modifier = semantics {
     contentDescription = "Position"
     if (durationMs <= 0L) return@semantics
     val position = positionMs.coerceIn(0L, durationMs)
-    stateDescription = "${spokenDuration(position)} of ${spokenDuration(durationMs)}"
+    stateDescription = "${spokenDuration(position)} of ${spokenDuration(durationMs)}" +
+        if (bufferedPercentage > 0) ", ${bufferedPercentage.coerceAtMost(100)} percent buffered" else ""
     val steps = if (skipIntervalMs > 0L) (durationMs / skipIntervalMs - 1L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt() else 0
     progressBarRangeInfo = ProgressBarRangeInfo(
         current = position.toFloat(),
@@ -11592,25 +9510,6 @@ private fun formatDuration(ms: Long): String {
     } else {
         "%d:%02d".format(minutes, seconds)
     }
-}
-
-/**
- * Material ships replay/forward glyphs for 5, 10 and 30 seconds only, so 15 / 45 / 60s have no exact
- * icon. Use the nearest one and let the content description carry the real value — a screen reader
- * gets the truth even where the glyph rounds.
- */
-@Composable
-private fun skipBackIcon(skipIntervalMs: Long): ImageVector = when {
-    skipIntervalMs <= 7_500L -> ImageVector.vectorResource(R.drawable.ic_replay_5)
-    skipIntervalMs <= 20_000L -> ImageVector.vectorResource(R.drawable.ic_replay_10)
-    else -> ImageVector.vectorResource(R.drawable.ic_replay_30)
-}
-
-@Composable
-private fun skipForwardIcon(skipIntervalMs: Long): ImageVector = when {
-    skipIntervalMs <= 7_500L -> ImageVector.vectorResource(R.drawable.ic_forward_5)
-    skipIntervalMs <= 20_000L -> ImageVector.vectorResource(R.drawable.ic_forward_10)
-    else -> ImageVector.vectorResource(R.drawable.ic_forward_30)
 }
 
 /** "30m", or "Ask" for the server's 0, which means "no default — pick one each time". */

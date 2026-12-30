@@ -101,7 +101,7 @@ class StreamingCachePolicyTest {
         assertEquals("256 MB", streamingCacheChoiceLabel(256L * 1024L * 1024L))
         assertEquals("1 GB", streamingCacheChoiceLabel(1024L * 1024L * 1024L))
         assertEquals("5 GB", streamingCacheChoiceLabel(5120L * 1024L * 1024L))
-        assertEquals("NO LIMIT", streamingCacheChoiceLabel(StreamingCacheUnlimited))
+        assertEquals("No limit", streamingCacheChoiceLabel(StreamingCacheUnlimited))
     }
 
     @Test

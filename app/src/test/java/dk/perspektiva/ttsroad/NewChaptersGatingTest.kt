@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import dk.perspektiva.ttsroad.data.FakeSessionStore
@@ -164,7 +166,7 @@ class NewChaptersGatingTest {
             compose.waitUntil(5_000) { state.loadedOnce && !state.isLoading }
             assertNotSame(initial, state)
             assertEquals(1, polls.get())
-            compose.onNodeWithText("New chapters (1 waiting)").assertExists()
+            compose.onNodeWithText("New chapters").assert(hasText("1 waiting"))
             assertEquals(0, manager.allNotifications.size)
             ready = true
             compose.runOnIdle { state.refreshRequest++ }

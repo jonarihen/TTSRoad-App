@@ -139,9 +139,9 @@ class AccountStatsSectionTest {
         render(supported = false, stats = null)
 
         compose.onNodeWithText(
-            "THIS SERVER DOES NOT PUBLISH LISTENING STATISTICS. EVERYTHING ABOVE IS WORKED OUT " +
-                "ON THE PHONE; THE TOTALS, STREAKS AND ACTIVITY GRID ARE THE SERVER'S TO COUNT, " +
-                "AND THIS ONE IS TOO OLD TO SEND THEM.",
+            "This server does not publish listening statistics. Everything above is worked out " +
+                "on the phone; the totals, streaks and activity grid are the server's to count, " +
+                "and this one is too old to send them.",
         ).assertIsDisplayed()
     }
 
@@ -150,8 +150,8 @@ class AccountStatsSectionTest {
         render(stats = stats(hasData = false))
 
         compose.onNodeWithText(
-            "NOTHING COUNTED ON THIS ACCOUNT YET. THESE ARE WORKED OUT FROM YOUR SAVED " +
-                "POSITIONS, SO LISTENING ON ANY DEVICE — PHONE, CAR OR BROWSER — FILLS THEM IN.",
+            "Nothing counted on this account yet. These are worked out from your saved " +
+                "positions, so listening on any device — phone, car or browser — fills them in.",
         ).assertIsDisplayed()
     }
 
@@ -160,8 +160,8 @@ class AccountStatsSectionTest {
         var retried = 0
         render(stats = null, error = "Could not reach the server", onRetry = { retried++ })
 
-        compose.onNodeWithText("COULD NOT REACH THE SERVER").assertIsDisplayed()
-        compose.onNodeWithText("RETRY").performClick()
+        compose.onNodeWithText("Could not reach the server").assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
 
         assertEquals(1, retried)
     }
@@ -173,13 +173,13 @@ class AccountStatsSectionTest {
         // Every one of these is pre-formatted server-side. If the client ever starts deriving them
         // it will disagree with the browser about the same account.
         compose.onNodeWithText("97h 30m").assertExists()
-        compose.onNodeWithText("1.6× THE LORD OF THE RINGS, UNABRIDGED").assertExists()
+        compose.onNodeWithText("1.6× the Lord of the Rings, unabridged").assertExists()
         compose.onNodeWithText("1.20M").assertExists()
         compose.onNodeWithText("4,817").assertExists()
         compose.onNodeWithText("17m").assertExists()
-        compose.onNodeWithText("50H 0M").assertExists()
-        compose.onNodeWithText("100 HOURS LISTENED").assertExists()
-        compose.onNodeWithText("3 TO GO").assertExists()
+        compose.onNodeWithText("50h 0m").assertExists()
+        compose.onNodeWithText("100 hours listened").assertExists()
+        compose.onNodeWithText("3 to go").assertExists()
     }
 
     @Test
@@ -187,8 +187,8 @@ class AccountStatsSectionTest {
         val picked = mutableListOf<Int>()
         render(onWeeksChange = { picked += it })
 
-        compose.onNodeWithText("26W").performScrollTo().performClick()
-        compose.onNodeWithText("52W").performScrollTo().performClick()
+        compose.onNodeWithText("26w").performScrollTo().performClick()
+        compose.onNodeWithText("52w").performScrollTo().performClick()
 
         assertEquals(listOf(26, 52), picked)
     }
@@ -197,7 +197,7 @@ class AccountStatsSectionTest {
     fun `no picker is drawn when nothing can receive the choice`() {
         render()
 
-        compose.onNodeWithText("26W").assertDoesNotExist()
+        compose.onNodeWithText("26w").assertDoesNotExist()
     }
 
     @Test
@@ -213,8 +213,8 @@ class AccountStatsSectionTest {
         render()
 
         compose.onNodeWithText(
-            "6 CHAPTERS YOU HAVE HEARD HAVE NO WORD COUNT ON THE SERVER YET, SO THOSE TWO ARE A " +
-                "FLOOR RATHER THAN A TOTAL.",
+            "6 chapters you have heard have no word count on the server yet, so those two are a " +
+                "floor rather than a total.",
         ).assertExists()
     }
 

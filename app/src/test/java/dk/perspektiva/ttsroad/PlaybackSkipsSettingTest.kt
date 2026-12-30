@@ -25,8 +25,10 @@ class PlaybackSkipsSettingTest {
         compose.setContent {
             TtsRoadTheme { PlaybackSkipsSetting(enabled = true, onEnabledChange = {}) }
         }
-        compose.onNodeWithText("SKIP ADVERTS AND DISCLAIMERS").assertIsDisplayed()
-        val target = compose.onNodeWithContentDescription("SKIP ADVERTS AND DISCLAIMERS")
+        compose.onNodeWithText("Skip adverts and disclaimers").assertIsDisplayed()
+        compose.onNodeWithText("when you press play", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Syncs with your account", substring = true).assertIsDisplayed()
+        val target = compose.onNodeWithContentDescription("Skip adverts and disclaimers")
         target.assertHasClickAction().assertIsOn()
         val bounds = target.getUnclippedBoundsInRoot()
         assertTrue(bounds.right - bounds.left >= 48.dp)

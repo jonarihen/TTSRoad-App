@@ -10,27 +10,21 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import dk.perspektiva.ttsroad.ui.LocalReadableText
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.PreferenceScope
 import dk.perspektiva.ttsroad.ui.AarisColor
-import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 
-/**
- * The "Readable text" switch (#359): labels as written, in the system sans, at 14 sp or more,
- * instead of small grey mono capitals. The theme does the work; this only flips it.
- */
+/** This preference is always easy to read, even before the listener switches it on. */
 @Composable
 internal fun ReadableTextSetting(enabled: Boolean, onEnabledChange: (Boolean) -> Unit) {
-    // The switch that turns readable text on is itself always drawn readably (#491).
-    CompositionLocalProvider(LocalReadableText provides true) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -45,11 +39,11 @@ internal fun ReadableTextSetting(enabled: Boolean, onEnabledChange: (Boolean) ->
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            MetaText(text = "Readable text")
+            Text(text = "Readable text", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(2.dp))
-            MetaText(
-                text = "Larger labels in ordinary letters instead of small capitals. " +
-                    PreferenceScope.DevicePlayer,
+            Text(
+                text = "Larger labels and descriptions. " + PreferenceScope.DevicePlayer,
+                style = MaterialTheme.typography.bodyMedium,
                 color = AarisColor.Dim,
             )
         }
@@ -58,6 +52,5 @@ internal fun ReadableTextSetting(enabled: Boolean, onEnabledChange: (Boolean) ->
             checked = enabled,
             onCheckedChange = null,
         )
-    }
     }
 }

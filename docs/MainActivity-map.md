@@ -1,6 +1,6 @@
 # `MainActivity.kt` composable map
 
-`MainActivity.kt` is ~11k lines. **Do not read it whole** — it will exhaust an agent's context
+`MainActivity.kt` is ~9.6k lines. **Do not read it whole** — it will exhaust an agent's context
 before any work gets done. Use this map to find a starting line, then read a window around it.
 
 **Line numbers drift with every edit.** Treat them as a hint, not a fact: confirm with
@@ -18,104 +18,88 @@ grep -n "^@Composable" -A3 app/src/main/java/dk/perspektiva/ttsroad/MainActivity
   | sort -n
 ```
 
-Screens that already live in their own file are **not** listed here: `NewChaptersScreen.kt`,
-`ListeningStatsScreen.kt`, `ServerLogsScreen.kt`, `AccountSecuritySettings.kt`,
-`ServerStorageSettings.kt`, `RecentListeningSettings.kt`, `NotificationPermission.kt`,
-`UpdateDialogs.kt`, `UpdateSettings.kt`, `VoicePicker.kt` (the voice picker and its favourites),
-`CoverViewer.kt` (the full-size cover and the cover upload both screens share),
-`PlayerArtwork.kt` (the player's artwork frame), `WrappedScreen.kt` (Wrapped, the year's recap) and
-`StopListening.kt` (the Stop listening sheet, the stopped-book banner and the add sheet's
-known-book notice).
+## Related files
+
+These files live alongside `MainActivity.kt`.
+
+- `LoginScreen.kt` handles sign-in. `RoadNavigation.kt` draws the app bars. `EditorExit.kt`
+  checks for unsaved book changes.
+- `HomeShelf.kt` and `BrowseShelf.kt` draw the shelves and their controls. `BookJacket.kt`
+  handles missing artwork and `CoverViewer.kt` handles full-size covers and uploads.
+- `FictionDetailHeader.kt` and `ChapterRowLayout.kt` draw the book page. `ChapterUpdatesCard.kt`
+  links to `NewChaptersScreen.kt`. `NotificationPermission.kt` handles permission prompts.
+- `MiniPlayer.kt`, `PlayerControls.kt`, `PlayerArtwork.kt` and `PlayerSheets.kt` contain player
+  components. `StopListening.kt` handles stopping and resuming a book.
+- `ListeningStatsScreen.kt`, `WrappedScreen.kt` and `ServerLogsScreen.kt` contain their own screens.
+- Settings components live in `AccountSecuritySettings.kt`, `ServerStorageSettings.kt`,
+  `ListeningStateSettings.kt`, `RecentListeningSettings.kt`, `FictionHuntSettings.kt`,
+  `VoicePicker.kt`, `UpdateDialogs.kt` and `UpdateSettings.kt`.
+
+## Composables in `MainActivity.kt`
 
 | Composable | Line |
 | --- | --- |
-| `TtsRoadApp` | 510 |
-| `LoginNotice` | 752 |
-| `LoginScreen` | 761 |
-| `AppTopBar` | 963 |
-| `PrimaryNavigationBar` | 999 |
-| `NavigationTabLabel` | 1076 |
-| `NavigationCountBadge` | 1100 |
-| `AppBottomBar` | 1118 |
-| `MainScaffold` | 1132 |
-| `LibraryScreen` | 1413 |
-| `RefreshablePane` | 1597 |
-| `FictionScreen` | 1633 |
-| `ChapterListControls` | 2576 |
-| `ChapterBulkSheet` | 2646 |
-| `ChapterRangeDialog` | 2797 |
-| `PlayerTitleBlock` | 2881 |
-| `BookmarkMarkerLane` | 2927 |
-| `PlayerActionButton` | 2987 |
-| `PlayerToggleButton` | 3014 |
-| `PlayerIconAction` | 3055 |
-| `PlayerScreenBody` | 3115 |
-| `PlayerScreen` | 3533 |
-| `PerBookSpeedSwitch` | 4224 |
-| `FineSpeedStepper` | 4262 |
-| `SpeedOptionRow` | 4312 |
-| `JumpBackSleepTimeField` | 4342 |
-| `AnnouncedError` | 4376 |
-| `SleepTimerOption` | 4389 |
-| `SettingsSectionHeader` | 4519 |
-| `ListeningScreen` | 4531 |
-| `ListeningScreenBody` | 4577 |
-| `SettingsRootScreen` | 4683 |
-| `SettingsScreen` | 4708 |
-| `BookmarksScreen` | 5866 |
-| `BookmarkCard` | 5987 |
-| `PronunciationReportsScreen` | 6036 |
-| `PronunciationReportsBody` | 6135 |
-| `PronunciationReportCard` | 6211 |
-| `QueueScreen` | 6266 |
-| `QueueRow` | 6542 |
-| `QueueWhenEmptyCard` | 6634 |
-| `DevicesScreen` | 6672 |
-| `DeviceCard` | 6829 |
-| `DeviceDetail` | 6886 |
-| `ConfirmDialog` | 6899 |
-| `MiniPlayerTitle` | 6935 |
-| `MiniPlayerBar` | 6974 |
-| `PlaybackErrorBanner` | 7038 |
-| `TransportIconButton` | 7061 |
-| `ContinueHero` | 7143 |
-| `HorizontalChapterRail` | 7224 |
-| `HorizontalFictionRail` | 7249 |
-| `ChapterTile` | 7270 |
-| `FictionTile` | 7322 |
-| `ChapterRow` | 7383 |
-| `FictionBookmarksSection` | 7595 |
-| `StaleDownloadsNotice` | 7662 |
-| `FictionsScreen` | 7707 |
-| `FictionSortSheet` | 8071 |
-| `BrowseScopeTabs` | 8143 |
-| `FilterBar` | 8203 |
-| `TagFilterBar` | 8336 |
-| `TagFilterSheet` | 8341 |
-| `SourceFilterBar` | 8361 |
-| `SourceFilterSheet` | 8366 |
-| `AddFictionSection` | 8416 |
-| `AddFictionSheet` | 8632 |
-| `SyncModeRow` | 8840 |
-| `AddFictionSwitchRow` | 8889 |
-| `FictionGridCard` | 9071 |
-| `FictionDetailHeader` | 9168 |
-| `ShareUrlRow` | 9486 |
-| `AudiobookExportListItem` | 9511 |
-| `FictionMaintenanceSheet` | 9580 |
-| `FictionPollScopeSheet` | 9760 |
-| `ProductionMeta` | 9833 |
-| `FictionEditScreen` | 9859 |
-| `MetadataField` | 10350 |
-| `CoverFill` | 10381 |
-| `CoverThumb` | 10409 |
-| `EmptyCard` | 10447 |
-| `ReaderScreen` | 10481 |
-| `ReaderPage` | 10735 |
-| `ReaderParagraph` | 10819 |
-| `ReaderSettingsSheet` | 10903 |
-| `ReaderOptionChip` | 10990 |
-| `LoadingPane` | 11016 |
-| `ErrorPane` | 11028 |
-| `PlaybackSkipsSetting` | 11057 |
-| `SettingsItem` | 11094 |
+| `TtsRoadApp` | 499 |
+| `MainScaffold` | 748 |
+| `RestoreChapterNotices` | 1103 |
+| `LibraryScreen` | 1127 |
+| `RefreshablePane` | 1321 |
+| `FictionScreen` | 1355 |
+| `ChapterListControls` | 2472 |
+| `BookActionsSheet` | 2562 |
+| `BookActionHeading` | 2578 |
+| `ChapterBulkSheet` | 2589 |
+| `ChapterRangeDialog` | 2736 |
+| `PlayerTitleBlock` | 2816 |
+| `BookmarkMarkerLane` | 2869 |
+| `PlayerScreenBody` | 2924 |
+| `PlayerScreen` | 3231 |
+| `SettingsSectionHeader` | 3902 |
+| `ListeningScreen` | 3919 |
+| `ListeningScreenBody` | 3967 |
+| `DestinationDivider` | 4051 |
+| `SettingsRootScreen` | 4063 |
+| `SettingsDestination` | 4089 |
+| `DestinationRow` | 4107 |
+| `SettingsScreen` | 4164 |
+| `BookmarksScreen` | 5226 |
+| `BookmarkCard` | 5344 |
+| `PronunciationReportsScreen` | 5393 |
+| `PronunciationReportsBody` | 5492 |
+| `PronunciationReportCard` | 5565 |
+| `QueueScreen` | 5620 |
+| `QueueRow` | 5893 |
+| `QueueWhenEmptyCard` | 5985 |
+| `DevicesScreen` | 6023 |
+| `DeviceCard` | 6178 |
+| `DeviceDetail` | 6234 |
+| `ConfirmDialog` | 6247 |
+| `MiniPlayerBar` | 6281 |
+| `PlaybackErrorBanner` | 6305 |
+| `TransportIconButton` | 6331 |
+| `FictionBookmarksSection` | 6432 |
+| `StaleDownloadsNotice` | 6498 |
+| `FictionsScreen` | 6526 |
+| `FictionSortSheet` | 6891 |
+| `TagFilterSheet` | 7058 |
+| `SourceFilterSheet` | 7079 |
+| `AddFictionSection` | 7129 |
+| `AddFictionSheet` | 7417 |
+| `SyncModeRow` | 7713 |
+| `AddFictionSwitchRow` | 7748 |
+| `ShareUrlRow` | 7957 |
+| `AudiobookExportListItem` | 7982 |
+| `FictionMaintenanceSheet` | 8032 |
+| `FictionPollScopeSheet` | 8208 |
+| `FictionEditScreen` | 8283 |
+| `MetadataField` | 8763 |
+| `EmptyCard` | 8796 |
+| `ReaderScreen` | 8829 |
+| `ReaderPage` | 9083 |
+| `ReaderParagraph` | 9167 |
+| `ReaderSettingsSheet` | 9251 |
+| `ReaderOptionChip` | 9338 |
+| `LoadingPane` | 9365 |
+| `ErrorPane` | 9377 |
+| `PlaybackSkipsSetting` | 9408 |
+| `SettingsItem` | 9444 |

@@ -13,15 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/**
- * The section rule — the app's one structural landmark (#158).
- *
- * Worth testing for a reason its size does not suggest. It moved out of `MainActivity` so every
- * screen could reach it, and the point of the move is that screens now *share* one of these rather
- * than each growing its own accent line. That makes its rendering a contract: `§ BM` and
- * `2 BOOKMARKS` are what half a dozen screens' layout tests match on, so a change to the casing or
- * to the `§` here would break all of them at once, far from this file.
- */
+/** Visible and accessible headings with room for their actions on narrow phones. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp")
 class SectionHeaderTest {
@@ -30,21 +22,19 @@ class SectionHeaderTest {
     val compose = createComposeRule()
 
     @Test
-    fun `the kicker is prefixed and both halves are capitalised for you`() {
-        // Call sites pass ordinary prose — "2 bookmarks", not "2 BOOKMARKS". The header owning the
-        // casing is what stops nine screens each deciding it differently.
+    fun `the title keeps its written case without an ordinal`() {
         compose.setContent {
-            TtsRoadTheme { SectionHeader(kicker = "bm", title = "2 bookmarks") }
+            TtsRoadTheme { SectionHeader(title = "2 bookmarks") }
         }
 
-        compose.onNodeWithText("§ BM").assertIsDisplayed()
-        compose.onNodeWithText("2 BOOKMARKS").assertIsDisplayed()
+        compose.onNodeWithText("§ BM").assertDoesNotExist()
+        compose.onNodeWithText("2 bookmarks").assertIsDisplayed()
     }
 
     @Test
     fun `a header with no action draws no button`() {
         compose.setContent {
-            TtsRoadTheme { SectionHeader(kicker = "Q", title = "Nothing queued") }
+            TtsRoadTheme { SectionHeader(title = "Nothing queued") }
         }
 
         // Both halves of the pair are required before anything clickable appears, so a screen that
@@ -59,7 +49,7 @@ class SectionHeaderTest {
         compose.setContent {
             TtsRoadTheme {
                 SectionHeader(
-                    kicker = "01",
+
                     title = "Continue listening",
                     actionLabel = "Refresh",
                     onAction = { taps++ },
@@ -67,7 +57,7 @@ class SectionHeaderTest {
             }
         }
 
-        compose.onNodeWithText("REFRESH").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Refresh").assertIsDisplayed().performClick()
 
         assertEquals(1, taps)
     }
@@ -81,7 +71,7 @@ class SectionHeaderTest {
         compose.setContent {
             TtsRoadTheme {
                 SectionHeader(
-                    kicker = "01",
+
                     title = "Continue listening",
                     actionLabel = "Refresh",
                     onAction = {},
@@ -100,7 +90,7 @@ class SectionHeaderTest {
         compose.setContent {
             TtsRoadTheme {
                 SectionHeader(
-                    kicker = "ALL",
+
                     title = "A fiction title long enough to need the whole width and then some",
                     actionLabel = "Browse all",
                     onAction = {},
@@ -108,6 +98,6 @@ class SectionHeaderTest {
             }
         }
 
-        compose.onNodeWithText("BROWSE ALL").assertIsDisplayed()
+        compose.onNodeWithText("Browse all").assertIsDisplayed()
     }
 }

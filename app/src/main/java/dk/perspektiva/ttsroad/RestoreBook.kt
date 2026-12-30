@@ -11,7 +11,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,7 +42,7 @@ internal fun RestoreBook(
     Column(Modifier.fillMaxWidth().padding(padding).padding(16.dp)) {
         if (book == null && chapters.error != null && !chapters.isRefreshing) {
             ErrorLine(requireNotNull(chapters.error))
-            OutlinedButton(onClick = { cache.refreshChapters(id) }, shape = RectangleShape) { Text("RETRY") }
+            OutlinedButton(onClick = { cache.refreshChapters(id) }) { Text("Retry") }
         } else {
             MetaText("Loading book…")
         }

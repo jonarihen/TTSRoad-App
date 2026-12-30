@@ -1,18 +1,17 @@
 package dk.perspektiva.ttsroad
 
-import dk.perspektiva.ttsroad.ui.labelCase
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -30,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -41,6 +39,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dk.perspektiva.ttsroad.core.userMessage
 import dk.perspektiva.ttsroad.data.AccountActionResult
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.TwoFactorSetup
@@ -48,11 +47,10 @@ import dk.perspektiva.ttsroad.data.TwoFactorStatus
 import dk.perspektiva.ttsroad.data.hasUnsavedRecoveryCodes
 import dk.perspektiva.ttsroad.ui.AarisCard
 import dk.perspektiva.ttsroad.ui.AarisColor
-import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.ErrorDetails
 import dk.perspektiva.ttsroad.ui.ErrorLine
+import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.lastErrorDetailsFor
-import dk.perspektiva.ttsroad.core.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -109,8 +107,8 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
         ) {
             MetaText(text = "Password")
             MetaText(
-                text = "Changing it signs every other browser and device out. This phone adopts " +
-                    "the replacement session the server returns.",
+                text = "Changing your password signs you out on other devices and browsers. " +
+                    "You stay signed in on this phone.",
                 color = AarisColor.Dim,
             )
             OutlinedButton(
@@ -119,9 +117,8 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                     showPassword = true
                 },
                 enabled = !busy,
-                shape = RectangleShape,
             ) {
-                Text(labelCase("Change password"))
+                Text("Change password")
             }
 
             HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
@@ -131,25 +128,25 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                 text = when (val current = status) {
                     null -> "Checking this account…"
                     else -> if (current.enabled) {
-                        "On · ${current.recoveryCodesRemaining} recovery codes left"
+                        val remaining = current.recoveryCodesRemaining
+                        if (remaining == 1) "On · 1 recovery code left" else "On · $remaining recovery codes left"
                     } else {
-                        "Off · an authenticator code will be required after your password when on."
+                        "Off. Turn this on to require a code after your password."
                     }
                 },
                 color = if (status?.enabled == true) AarisColor.Ok else AarisColor.Dim,
             )
 
             if (status?.enabled == true) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
                             error = null
                             showReissueConfirmation = true
                         },
                         enabled = !busy,
-                        shape = RectangleShape,
                     ) {
-                        Text(labelCase("New codes"))
+                        Text("New recovery codes")
                     }
                     OutlinedButton(
                         onClick = {
@@ -157,10 +154,9 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                             showDisable = true
                         },
                         enabled = !busy,
-                        shape = RectangleShape,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = AarisColor.Danger),
                     ) {
-                        Text(labelCase("Turn off"))
+                        Text("Turn off")
                     }
                 }
             } else if (status != null) {
@@ -183,9 +179,8 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                         }
                     },
                     enabled = !busy,
-                    shape = RectangleShape,
                 ) {
-                    Text(labelCase("Set up 2FA"))
+                    Text("Set up 2FA")
                 }
             }
 
@@ -229,7 +224,7 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                                     currentPassword = ""
                                     newPassword = ""
                                     confirmPassword = ""
-                                    note = "Password changed. Every other session was signed out."
+                                    note = "Password changed. You’re signed out everywhere else."
                                 }
                                 is AccountActionResult.Refused -> rejected(result.message)
                                 AccountActionResult.Unsupported -> rejected(
@@ -239,10 +234,10 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                             localBusy = false
                         }
                     },
-                ) { Text(labelCase("Change")) }
+                ) { Text("Change") }
             },
             dismissButton = {
-                TextButton(onClick = { showPassword = false }, enabled = !busy) { Text(labelCase("Cancel")) }
+                TextButton(onClick = { showPassword = false }, enabled = !busy) { Text("Cancel") }
             },
         )
     }
@@ -260,7 +255,7 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     MetaText(
-                        text = "Open this account in your authenticator, then enter its six-digit code.",
+                        text = "Add this account to your authenticator app, then enter the six-digit code.",
                         color = AarisColor.Dim,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
@@ -275,10 +270,9 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                                     rejected("No authenticator app could open the setup link.")
                                 }
                             },
-                            shape = RectangleShape,
-                        ) { Text(labelCase("Open authenticator")) }
+                        ) { Text("Open authenticator") }
                     }
-                    MetaText(text = "Manual key")
+                    MetaText(text = "Setup key for manual entry")
                     Text(provisional.secret)
                     OutlinedTextField(
                         value = authenticationCode,
@@ -302,10 +296,10 @@ internal fun AccountSecuritySettings(repository: TtsRoadRepository) {
                         error = null
                         recoveryCodesOwner.enable(authenticationCode)
                     },
-                ) { Text(labelCase("Enable")) }
+                ) { Text("Enable") }
             },
             dismissButton = {
-                TextButton(onClick = { setup = null }, enabled = !busy) { Text(labelCase("Cancel")) }
+                TextButton(onClick = { setup = null }, enabled = !busy) { Text("Cancel") }
             },
         )
     }
@@ -388,10 +382,10 @@ private fun ReplaceRecoveryCodesDialog(
             TextButton(
                 enabled = !busy && password.isNotBlank(),
                 onClick = { onReplace(password) },
-            ) { Text(labelCase("Replace")) }
+            ) { Text("Replace") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text(labelCase("Cancel")) }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
         },
     )
 }
@@ -421,8 +415,7 @@ internal fun DisableTwoFactorDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    "Enter your current password and a code from your authenticator app, " +
-                        "or one of your recovery codes.",
+                    "Enter your current password and either an authenticator code or a recovery code.",
                 )
                 PasswordField("Current password", password) { password = it }
                 OutlinedTextField(
@@ -452,10 +445,10 @@ internal fun DisableTwoFactorDialog(
             TextButton(
                 enabled = !busy && password.isNotBlank() && code.isNotBlank(),
                 onClick = { onDisable(password, code.trim()) },
-            ) { Text(labelCase("Turn off")) }
+            ) { Text("Turn off") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text(labelCase("Cancel")) }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
         },
     )
 }
@@ -472,19 +465,18 @@ internal fun RecoveryCodesDialog(owner: RecoveryCodesOwner) {
             properties = SecretDialogProperties,
             title = { Text("Save these recovery codes") },
             text = {
-                Column {
-                    Text("Each code works once. Store them somewhere outside this phone.")
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Each code works once. Keep a safe copy outside this phone.")
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(codes.joinToString("\n"))
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = { shareRecoveryCodes(context, codes) },
-                        shape = RectangleShape,
-                    ) { Text(labelCase("Share a copy")) }
+                    ) { Text("Share a copy") }
                 }
             },
             confirmButton = {
-                TextButton(onClick = owner::acknowledge) { Text(labelCase("I saved them")) }
+                TextButton(onClick = owner::acknowledge) { Text("I saved them") }
             },
         )
     }

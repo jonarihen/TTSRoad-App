@@ -50,19 +50,17 @@ enum class BrowseScope(val label: String) {
 fun browseScopeFromStored(stored: String?): BrowseScope =
     BrowseScope.entries.firstOrNull { it.name == stored } ?: BrowseScope.Default
 
-/**
- * Every tag in [this], lower-cased, de-duplicated and alphabetical — the choices a tag filter can
- * offer.
- *
- * Lower-cased because that is what the filter compares against, and because a server that has
- * "LitRPG" on one book and "litrpg" on another would otherwise offer two boxes that do the same
- * thing. The *display* casing is lost by that, deliberately: AARIS draws tags uppercase anyway.
- */
-fun List<FictionSummary>.availableTags(): List<String> =
-    flatMap { fiction -> fiction.tags.map { it.trim().lowercase() } }
-        .filter { it.isNotEmpty() }
-        .distinct()
-        .sorted()
+/** Sorted by filter key. Keep the first spelling on the shelf for labels such as LitRPG. */
+fun List<FictionSummary>.availableTags(): Map<String, String> {
+    val labels = sortedMapOf<String, String>()
+    for (book in this) {
+        for (raw in book.tags) {
+            val label = raw.trim()
+            if (label.isNotEmpty()) labels.putIfAbsent(label.lowercase(), label)
+        }
+    }
+    return labels
+}
 
 /**
  * One source the shelf actually holds: the stable key it is filtered and stored by, and the name

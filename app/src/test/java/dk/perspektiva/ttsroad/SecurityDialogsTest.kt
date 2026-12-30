@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import dk.perspektiva.ttsroad.data.FakeSessionStore
 import dk.perspektiva.ttsroad.data.SessionState
@@ -43,7 +44,7 @@ class SecurityDialogsTest {
             }
         }
 
-        compose.onNodeWithText("CHANGE PASSWORD").assertIsDisplayed()
+        compose.onNodeWithText("Change password").assertIsDisplayed()
     }
 
     private fun field(label: String) = compose.onNode(hasSetTextAction() and hasText(label))
@@ -62,11 +63,11 @@ class SecurityDialogsTest {
             }
         }
 
-        compose.onNodeWithText("TURN OFF").assertIsNotEnabled()
+        compose.onNodeWithText("Turn off").assertIsNotEnabled()
         field("Current password").performTextInput("still secret")
-        compose.onNodeWithText("TURN OFF").assertIsNotEnabled()
+        compose.onNodeWithText("Turn off").assertIsNotEnabled()
         field("Authenticator code or recovery code").performTextInput(" 123456 ")
-        compose.onNodeWithText("TURN OFF").assertIsEnabled().performClick()
+        compose.onNodeWithText("Turn off").assertIsEnabled().performClick()
 
         assertEquals(listOf("still secret" to "123456"), sent)
     }
@@ -84,7 +85,7 @@ class SecurityDialogsTest {
             }
         }
 
-        compose.onNodeWithText("INVALID AUTHENTICATION CODE.").assertIsDisplayed()
+        compose.onNodeWithText("Invalid authentication code.").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -102,6 +103,6 @@ class SecurityDialogsTest {
 
         field("Current password").performTextInput("still secret")
         field("Authenticator code or recovery code").performTextInput("123456")
-        compose.onNodeWithText("TURN OFF").assertIsNotEnabled()
+        compose.onNodeWithText("Turn off").assertIsNotEnabled()
     }
 }

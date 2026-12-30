@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dk.perspektiva.ttsroad.data.LoginResponse
@@ -38,9 +39,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.runner.RunWith
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -158,31 +159,32 @@ class RecoveryCodesRecreationTest {
         RecoveryCodesTestActivity.fixture = fixture
         compose.activityRule.scenario.onActivity { it.render(fixture) }
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText(if (enabled) "NEW CODES" else "SET UP 2FA")
+            compose.onAllNodesWithText(if (enabled) "New recovery codes" else "Set up 2FA")
                 .fetchSemanticsNodes().isNotEmpty()
         }
     }
 
     private fun enable() {
-        compose.onNodeWithText("SET UP 2FA").performClick()
+        compose.onNodeWithText("Set up 2FA").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Authentication code").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Authentication code").performTextInput("123456")
-        compose.onNodeWithText("ENABLE").performClick()
+        compose.onNodeWithText("Enable").performClick()
     }
 
     private fun reissue() {
-        compose.onNodeWithText("NEW CODES").performClick()
+        compose.onNodeWithText("New recovery codes").performClick()
         compose.onNodeWithText("Current password").performTextInput("still secret")
-        compose.onNodeWithText("REPLACE").performClick()
+        compose.onNodeWithText("Replace").performClick()
     }
 
     private fun assertCodes() {
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("Save these recovery codes").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("one-time-alpha\none-time-beta").assertIsDisplayed()
+        compose.onNodeWithText("one-time-alpha\none-time-beta").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Share a copy").performScrollTo().assertIsDisplayed()
     }
 
     private fun assertNoSavedCodes() {
@@ -215,8 +217,8 @@ class RecoveryCodesRecreationTest {
         assertNoSavedCodes()
         val owner = rotate()
         assertCodes()
-        compose.onNodeWithText("CHANGE PASSWORD").assertDoesNotExist()
-        compose.onNodeWithText("I SAVED THEM").performClick()
+        compose.onNodeWithText("Change password").assertDoesNotExist()
+        compose.onNodeWithText("I saved them").performClick()
         compose.onNodeWithText("Save these recovery codes").assertDoesNotExist()
         assertTrue(owner.state.value.codes.isEmpty())
         rotate()
@@ -232,7 +234,7 @@ class RecoveryCodesRecreationTest {
         assertNoSavedCodes()
         rotate()
         assertCodes()
-        compose.onNodeWithText("I SAVED THEM").performClick()
+        compose.onNodeWithText("I saved them").performClick()
         rotate()
         compose.onNodeWithText("Save these recovery codes").assertDoesNotExist()
         assertEquals(listOf("/api/mobile/account/2fa/recovery-codes"), fixture.codeRequests)
@@ -268,11 +270,11 @@ class RecoveryCodesRecreationTest {
     @Test
     fun `cancelling setup before submission never requests or retains codes`() {
         show()
-        compose.onNodeWithText("SET UP 2FA").performClick()
+        compose.onNodeWithText("Set up 2FA").performClick()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("CANCEL").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("Cancel").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("CANCEL").performClick()
+        compose.onNodeWithText("Cancel").performClick()
         assertTrue(fixture.codeRequests.isEmpty())
         assertTrue(compose.activity.owner.state.value.codes.isEmpty())
         rotate()
@@ -282,8 +284,8 @@ class RecoveryCodesRecreationTest {
     @Test
     fun `cancelling replacement before submission never requests or retains codes`() {
         show(enabled = true)
-        compose.onNodeWithText("NEW CODES").performClick()
-        compose.onNodeWithText("CANCEL").performClick()
+        compose.onNodeWithText("New recovery codes").performClick()
+        compose.onNodeWithText("Cancel").performClick()
         assertTrue(fixture.codeRequests.isEmpty())
         rotate()
         compose.onNodeWithText("Save these recovery codes").assertDoesNotExist()
@@ -327,7 +329,7 @@ class RecoveryCodesRecreationTest {
         fixture.rejectCodes = true
         enable()
         compose.waitUntil(5_000) { compose.activity.owner.state.value.error != null }
-        compose.onNodeWithText("CANCEL").performClick()
+        compose.onNodeWithText("Cancel").performClick()
         rotate()
         compose.onNodeWithText("Save these recovery codes").assertDoesNotExist()
         assertTrue(compose.activity.owner.state.value.codes.isEmpty())

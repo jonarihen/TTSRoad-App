@@ -22,9 +22,9 @@ class StoppedBooksTest {
         val book = StoppedBook("memory", title = "Gone", note = "Lost interest")
         compose.setContent { TtsRoadTheme { StoppedBookCard(book, false, {}, {}) } }
         compose.onNodeWithText("Lost interest").assertIsDisplayed()
-        compose.onNodeWithText("REMOVED FROM THE SERVER").assertIsDisplayed()
-        compose.onNodeWithText("OPEN BOOK").assertDoesNotExist()
-        compose.onNodeWithText("PICK BACK UP").assertDoesNotExist()
+        compose.onNodeWithText("Removed from the server").assertIsDisplayed()
+        compose.onNodeWithText("Open book").assertDoesNotExist()
+        compose.onNodeWithText("Pick back up").assertDoesNotExist()
     }
 
     @Test fun pickUpUsesFictionIdAndKeepsOpenSeparate() {
@@ -33,7 +33,7 @@ class StoppedBooksTest {
         compose.setContent {
             TtsRoadTheme { StoppedBookCard(book, false, { error("Opened") }, { pickedUp = it }) }
         }
-        compose.onNodeWithText("PICK BACK UP").performClick()
+        compose.onNodeWithText("Pick back up").performClick()
         assertEquals(15, pickedUp)
     }
 }

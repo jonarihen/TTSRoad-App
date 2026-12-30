@@ -3,12 +3,12 @@ package dk.perspektiva.ttsroad.nav
 import dk.perspektiva.ttsroad.data.FictionSummary
 
 enum class SettingsCategory(val title: String, val description: String) {
-    Profile("Profile", "Account, security, device sessions and sign out"),
-    Playback("Playback & sleep", "Skip interval, sleep timer and audio preferences"),
-    Storage("Downloads & storage", "Offline chapters, streamed audio and server storage"),
-    Library("Library & sharing", "Podcast feeds, listening backups, shelf and exports"),
-    Notifications("Notifications", "Notification permission and system controls"),
-    About("App & server", "Versions, updates and server capabilities"),
+    Profile("Profile", "Security, devices and sign out"),
+    Playback("Playback & sleep", "Speed, skip controls and sleep timer"),
+    Storage("Downloads & storage", "Offline books and audio cache"),
+    Library("Library & sharing", "Feeds, backups, shelf and exports"),
+    Notifications("Notifications", "Player controls and chapter alerts"),
+    About("App & server", "Updates, versions and server details"),
 }
 
 /** Destinations the phone UI can show. */
@@ -141,14 +141,10 @@ val rootBackStack: List<AppScreen> = listOf(AppScreen.Library)
 
 /** The four stable destinations in the persistent bottom navigation (#161). */
 enum class AppRoot(val screen: AppScreen, val label: String) {
-    Home(AppScreen.Library, "HOME"),
-    Browse(AppScreen.Fictions, "BROWSE"),
-    Listening(AppScreen.Listening, "LISTENING"),
-    Settings(AppScreen.Settings, "SETTINGS"),
-    ;
-
-    /** [label] in sentence case, for the readable-text setting (#359): "Listening", not "LISTENING". */
-    val sentenceLabel: String get() = label.lowercase().replaceFirstChar { it.uppercase() }
+    Home(AppScreen.Library, "Home"),
+    Browse(AppScreen.Fictions, "Browse"),
+    Listening(AppScreen.Listening, "Listening"),
+    Settings(AppScreen.Settings, "Settings"),
 }
 
 /** The stable root each destination belongs to, including drill-down and capability-gated screens. */

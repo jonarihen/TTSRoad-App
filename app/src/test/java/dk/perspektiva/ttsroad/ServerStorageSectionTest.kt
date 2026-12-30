@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -105,22 +108,16 @@ class ServerStorageSectionTest {
     fun `a regular account gets no card at all`() {
         render(allowed = false)
 
-        // Not a paragraph about being refused: nothing on the Settings page suggested this card
-        // exists, so explaining its absence is noise. Both halves of the section rule, because a
-        // band that took its heading away and left the kicker would still be a landmark to nothing.
-        compose.onNodeWithText("§ DISK").assertDoesNotExist()
-        compose.onNodeWithText("SERVER STORAGE").assertDoesNotExist()
+        compose.onNodeWithText("Server storage").assertDoesNotExist()
+        compose.onNodeWithText("Refresh").assertDoesNotExist()
     }
 
     @Test
-    fun `an admin gets the band headed by the section rule, not an accent caption`() {
+    fun `an admin gets an accessible section heading`() {
         render()
 
-        // A mnemonic and not an ordinal, because this whole band disappears on a server without
-        // the capability and on an account without the flag (#162). A number here would count
-        // something the reader cannot see.
-        compose.onNodeWithText("§ DISK").assertIsDisplayed()
-        compose.onNodeWithText("SERVER STORAGE").assertIsDisplayed()
+        compose.onNodeWithText("Server storage").assertIsDisplayed()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
     }
 
     @Test
@@ -131,15 +128,16 @@ class ServerStorageSectionTest {
         compose.onNodeWithText("30 GB").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("100 MB").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("20 MB").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("1.0 MB · 14 files").performScrollTo().assertIsDisplayed()
         // Free-of-total, as two labels rather than one derived remainder.
-        compose.onNodeWithText("233 GB FREE OF 931 GB").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("233 GB free of 931 GB").performScrollTo().assertIsDisplayed()
     }
 
     @Test
     fun `a server without ffmpeg says so where the export total is`() {
         render(storage = response(ffmpeg = false))
 
-        compose.onNodeWithText("THIS SERVER HAS NO FFMPEG", substring = true)
+        compose.onNodeWithText("This server has no ffmpeg", substring = true)
             .performScrollTo()
             .assertIsDisplayed()
     }
@@ -151,11 +149,11 @@ class ServerStorageSectionTest {
 
         // Scrolled to rather than asserted in place: the card is taller than a 320x640 phone, and
         // a node below the fold is still on the page.
-        compose.onNodeWithText("FICTION 1").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("FICTION 6").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Fiction 1").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Fiction 6").performScrollTo().assertIsDisplayed()
         // Seven onwards is behind the button: this card lives inside a page that already scrolls.
-        compose.onNodeWithText("FICTION 7").assertDoesNotExist()
-        compose.onNodeWithText("SHOW ALL 9").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Fiction 7").assertDoesNotExist()
+        compose.onNodeWithText("Show all 9").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -164,8 +162,23 @@ class ServerStorageSectionTest {
         val many = (1..9).map { row(it, "Fiction $it", (10 - it) * 1_000_000_000L, "${10 - it} GB") }
         render(storage = response(perFiction = many), onToggleEveryFiction = { toggled++ })
 
-        compose.onNodeWithText("SHOW ALL 9").performScrollTo().performClick()
+        compose.onNodeWithText("Show all 9").performScrollTo().performClick()
 
+        assertEquals(1, toggled)
+    }
+
+    @Test
+    fun `the full list includes the smallest book and can collapse again`() {
+        var toggled = 0
+        val many = (1..9).map { row(it, "Fiction $it", (10 - it) * 1_000_000_000L, "${10 - it} GB") }
+        render(
+            storage = response(perFiction = many),
+            showEveryFiction = true,
+            onToggleEveryFiction = { toggled++ },
+        )
+
+        compose.onNodeWithText("Fiction 9").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Show top 6").performScrollTo().performClick()
         assertEquals(1, toggled)
     }
 
@@ -175,16 +188,26 @@ class ServerStorageSectionTest {
 
         // A blank space under "per fiction" would read as a broken card. This is a real answer:
         // the fictions exist and nothing has been narrated yet.
-        compose.onNodeWithText("NO BOOK ON THIS SERVER HAS ANY AUDIO ON DISK YET.")
+        compose.onNodeWithText("No books have audio on this server yet.")
             .performScrollTo()
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun `a library with one silent book gives its count without repeating the empty message`() {
+        val storage = response(perFiction = listOf(row(1, "Pale", 0L, "0 B")))
+        render(storage = storage.copy(voiceSampleCount = 1))
+
+        compose.onNodeWithText("1.0 MB · 1 file").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("1 book has no audio yet.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("No books have audio on this server yet.").assertDoesNotExist()
     }
 
     @Test
     fun `a failed request shows the reason instead of a permanent Loading`() {
         render(storage = null, error = "Could not read the server's disk usage")
 
-        compose.onNodeWithText("COULD NOT READ THE SERVER'S DISK USAGE").assertIsDisplayed()
-        compose.onNodeWithText("LOADING…").assertDoesNotExist()
+        compose.onNodeWithText("Could not read the server's disk usage").assertIsDisplayed()
+        compose.onNodeWithText("Loading…").assertDoesNotExist()
     }
 }

@@ -36,9 +36,8 @@ class ChapterRowStatusTest {
             ),
         )
 
-        compose.onNodeWithText("COULDN'T PREPARE").assertIsDisplayed()
-        // MetaText upper-cases what it draws, and the row merges its texts into one node.
-        compose.onNodeWithText("COULDN'T PREPARE THIS CHAPTER.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Couldn't prepare").assertIsDisplayed()
+        compose.onNodeWithText("Couldn't prepare this chapter.", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Chapter is locked behind a pledge tier", substring = true)
             .assertDoesNotExist()
 
@@ -59,8 +58,8 @@ class ChapterRowStatusTest {
             ),
         )
 
-        compose.onNodeWithText("GETTING READY…").assertIsDisplayed()
-        compose.onNodeWithText("CLEANING").assertDoesNotExist()
+        compose.onNodeWithText("Getting ready…").assertIsDisplayed()
+        compose.onNodeWithText("Cleaning").assertDoesNotExist()
 
         compose.onNodeWithTag(ErrorDetailsToggleTag).performClick()
 

@@ -1,6 +1,5 @@
 package dk.perspektiva.ttsroad
 
-import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -83,10 +82,10 @@ class QueueUiTest {
             }
         }
 
-        compose.onNodeWithText("STOP").assertIsNotEnabled()
-        compose.onNodeWithText("KEEP GOING").assertIsNotEnabled()
+        compose.onNodeWithText("Stop").assertIsNotEnabled()
+        compose.onNodeWithText("Keep going").assertIsNotEnabled()
 
-        compose.onNodeWithText("KEEP GOING").performClick()
+        compose.onNodeWithText("Keep going").performClick()
         assertEquals(null, selected)
     }
 
@@ -103,7 +102,7 @@ class QueueUiTest {
             }
         }
 
-        compose.onNodeWithText("KEEP GOING").assertIsEnabled().performClick()
+        compose.onNodeWithText("Keep going").assertIsEnabled().performClick()
         assertEquals(QueueWhenEmptyContinue, selected)
     }
 

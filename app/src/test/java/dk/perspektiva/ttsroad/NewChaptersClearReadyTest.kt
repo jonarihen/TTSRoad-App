@@ -2,7 +2,10 @@ package dk.perspektiva.ttsroad
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -13,6 +16,8 @@ import dk.perspektiva.ttsroad.data.FakeSessionStore
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -68,15 +73,15 @@ class NewChaptersClearReadyTest {
         dismissResponse = { MockResponse().setResponseCode(500) }
         val state = show()
 
-        compose.onNodeWithText("CLEAR 1 READY").performClick()
+        compose.onNodeWithText("Clear 1 ready").performClick()
         compose.waitUntil(5_000) { state.refreshRequest == 1 }
 
         assertEquals(1, dismissCalls)
         compose.onNodeWithText("HTTP 500", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("RETRY").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
         // The rows are untouched until the poller's reload says otherwise.
         compose.onNodeWithText("The Arrival").assertIsDisplayed()
-        compose.onNodeWithText("CLEAR 1 READY").assertIsDisplayed()
+        compose.onNodeWithText("Clear 1 ready").assertIsDisplayed()
     }
 
     @Test
@@ -84,23 +89,98 @@ class NewChaptersClearReadyTest {
         dismissResponse = { MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
         val state = show()
 
-        compose.onNodeWithText("CLEAR 1 READY").performClick()
+        compose.onNodeWithText("Clear 1 ready").performClick()
         compose.waitUntil(15_000) { state.refreshRequest == 1 }
 
         assertTrue(dismissCalls >= 1)
-        compose.onNodeWithText("RETRY").assertExists()
-        compose.onNodeWithText("CLEAR 1 READY").assertExists()
+        compose.onNodeWithText("Retry").assertExists()
+        compose.onNodeWithText("Clear 1 ready").assertExists()
+    }
+
+    private fun showTwoBooks(): NewChaptersState {
+        val state = show()
+        compose.runOnIdle {
+            val entry = state.notifications.single()
+            state.notifications = listOf(
+                entry,
+                entry.copy(id = 11, fiction = ChapterNotificationFiction(id = 8, title = "Other Serial")),
+            )
+            state.ready = 2
+            state.unread = 2
+        }
+        return state
+    }
+
+    @Test
+    fun `clearing several updates explains account scope and waits for confirmation`() {
+        val state = showTwoBooks()
+        val clear = compose.onNodeWithText("Clear 2 ready")
+        clear.performClick()
+        compose.onNodeWithText("across all books", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Clear").assertDoesNotExist()
+        assertEquals(0, dismissCalls)
+        assertEquals(0, state.refreshRequest)
+
+        clear.performClick()
+        compose.onNodeWithText("Clear").performClick()
+        compose.waitUntil(5_000) { state.refreshRequest == 1 }
+        assertEquals(1, dismissCalls)
+        compose.onNodeWithText("Cancel").assertDoesNotExist()
+    }
+
+    @Test
+    fun `replacement of a ready update closes confirmation even when the count stays the same`() {
+        val state = showTwoBooks()
+        compose.onNodeWithText("Clear 2 ready").performClick()
+        compose.onNodeWithText("Clear").assertIsDisplayed()
+        compose.runOnIdle {
+            state.notifications = state.notifications.map { if (it.id == 11) it.copy(id = 12) else it }
+        }
+        compose.onNodeWithText("Clear").assertDoesNotExist()
+        compose.onNodeWithText("Clear 2 ready").assertIsEnabled()
+        assertEquals(0, dismissCalls)
+        assertEquals(0, state.refreshRequest)
+    }
+
+    @Test
+    fun `a delayed clear blocks row actions and reloads exactly once after a failure`() {
+        val release = CountDownLatch(1)
+        dismissResponse = {
+            release.await(15, TimeUnit.SECONDS)
+            MockResponse().setResponseCode(500)
+        }
+        val state = show()
+        val clear = compose.onNodeWithText("Clear 1 ready")
+        val controls = listOf(
+            clear,
+            compose.onNodeWithText("Dismiss"),
+            compose.onNodeWithText("Open book"),
+            compose.onNodeWithContentDescription("Refresh"),
+            compose.onNodeWithContentDescription("Play The Arrival from Test Serial"),
+        )
+        try {
+            clear.performClick()
+            controls.forEach { it.assertIsNotEnabled() }
+            assertEquals(0, state.refreshRequest)
+        } finally {
+            release.countDown()
+        }
+        compose.waitUntil(5_000) { state.refreshRequest == 1 }
+        controls.forEach { it.assertIsEnabled() }
+        assertEquals(1, dismissCalls)
+        compose.onNodeWithText("Retry").assertIsDisplayed()
     }
 
     @Test
     fun `successful clear asks the poller to reload without an error`() {
         val state = show()
 
-        compose.onNodeWithText("CLEAR 1 READY").performClick()
+        compose.onNodeWithText("Clear 1 ready").performClick()
         compose.waitUntil(5_000) { state.refreshRequest == 1 }
 
         assertEquals(1, dismissCalls)
-        compose.onNodeWithText("RETRY").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
     }
 
     private fun show(): NewChaptersState {

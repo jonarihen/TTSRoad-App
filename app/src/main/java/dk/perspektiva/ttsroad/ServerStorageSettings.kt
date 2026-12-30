@@ -1,15 +1,16 @@
 package dk.perspektiva.ttsroad
 
-import dk.perspektiva.ttsroad.ui.labelCase
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.FictionStorageRow
 import dk.perspektiva.ttsroad.data.ServerCapabilities
@@ -122,14 +122,13 @@ internal fun ServerStorageSection(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             MetaText(
-                text = "What the server itself is holding, not this phone. Reclaiming any of it — " +
-                    "orphan files, excluded chapters' audio, voice samples — stays on the web " +
-                    "console, where an irreversible delete can be confirmed properly.",
+                text = "This shows space used on your server. To free up space, review and " +
+                    "delete files in the web console.",
                 color = AarisColor.Dim,
             )
             error?.let { MetaText(text = it, color = AarisColor.Danger) }
             if (isLoading && storage == null) {
-                ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
 
             val overview = remember(storage) { serverStorageOverview(storage) }
@@ -142,13 +141,13 @@ internal fun ServerStorageSection(
                 ServerStorageTotals(response = loaded, overview = overview)
 
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-                MetaText(text = "Per book, largest first")
-                if (overview.rows.isEmpty()) {
+                MetaText(text = "Audio by book, largest first")
+                if (overview.rows.isEmpty() && overview.emptyFictions == 0) {
                     MetaText(
-                        text = "No book on this server has any audio on disk yet.",
+                        text = "No books have audio on this server yet.",
                         color = AarisColor.Muted,
                     )
-                } else {
+                } else if (overview.rows.isNotEmpty()) {
                     // The whole table is a scroll of its own on a server with a few hundred books,
                     // and this card lives inside a Settings page that already scrolls. The top few
                     // answer "what is using the disk"; the rest is there for anyone who asks.
@@ -165,13 +164,12 @@ internal fun ServerStorageSection(
                         OutlinedButton(
                             onClick = onToggleEveryFiction,
                             modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                            shape = RectangleShape,
                         ) {
                             Text(
                                 if (showEveryFiction) {
-                                    "SHOW TOP $TopFictionsShown"
+                                    "Show top $TopFictionsShown"
                                 } else {
-                                    "SHOW ALL ${overview.rows.size}"
+                                    "Show all ${overview.rows.size}"
                                 },
                             )
                         }
@@ -179,9 +177,11 @@ internal fun ServerStorageSection(
                 }
                 if (overview.emptyFictions > 0) {
                     MetaText(
-                        text = "${overview.emptyFictions} more " +
-                            (if (overview.emptyFictions == 1) "book has" else "books have") +
-                            " no audio on disk yet.",
+                        text = if (overview.emptyFictions == 1) {
+                            "1 book has no audio yet."
+                        } else {
+                            "${overview.emptyFictions} books have no audio yet."
+                        },
                         color = AarisColor.Muted,
                     )
                 }
@@ -191,9 +191,8 @@ internal fun ServerStorageSection(
                 onClick = onRefresh,
                 enabled = !isLoading,
                 modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                shape = RectangleShape,
             ) {
-                Text(labelCase("Refresh"))
+                Text("Refresh")
             }
         }
     }
@@ -213,7 +212,7 @@ private fun ServerStorageTotals(
     response: ServerStorageResponse,
     overview: ServerStorageOverview,
 ) {
-    MetaText(text = "Volume")
+    MetaText(text = "Server disk")
     ThinProgress(
         fraction = overview.usedFraction,
         modifier = Modifier.fillMaxWidth(),
@@ -231,8 +230,8 @@ private fun ServerStorageTotals(
         // The reclaimable figure, and the reason this card is worth having at all: audio for
         // chapters that are excluded from the feed and still on disk. The delete is on the web.
         MetaText(
-            text = "${response.excludedAudioLabel} of that belongs to excluded chapters and " +
-                "could be reclaimed from the web console.",
+            text = "Excluded chapters use ${response.excludedAudioLabel}. " +
+                "You can remove their audio in the web console.",
             color = AarisColor.Dim,
         )
     }
@@ -243,7 +242,8 @@ private fun ServerStorageTotals(
     SettingsItem(
         label = "Voice samples",
         value = if (response.voiceSampleCount > 0) {
-            "${response.voiceSampleLabel} · ${response.voiceSampleCount} files"
+            val files = if (response.voiceSampleCount == 1) "1 file" else "${response.voiceSampleCount} files"
+            "${response.voiceSampleLabel} · $files"
         } else {
             response.voiceSampleLabel
         },

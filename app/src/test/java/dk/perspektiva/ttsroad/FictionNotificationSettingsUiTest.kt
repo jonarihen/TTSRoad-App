@@ -85,13 +85,13 @@ class FictionNotificationSettingsUiTest {
             }
         }
         val cases = listOf(
-            armed to "ARMED",
-            armed.copy(backlogArmed = false) to "WAITING",
-            armed.copy(mode = NotificationModeOff) to "OFF",
-            armed.copy(mode = NotificationModeEvery) to "EVERY CHAPTER",
-            armed.copy(backlogArmed = null) to "STATUS UNAVAILABLE",
-            armed.copy(mode = "future") to "STATUS UNAVAILABLE",
-            null to "STATUS UNAVAILABLE",
+            armed to "Armed",
+            armed.copy(backlogArmed = false) to "Waiting",
+            armed.copy(mode = NotificationModeOff) to "Off",
+            armed.copy(mode = NotificationModeEvery) to "Every chapter",
+            armed.copy(backlogArmed = null) to "Status unavailable",
+            armed.copy(mode = "future") to "Status unavailable",
+            null to "Status unavailable",
         )
 
         for ((value, label) in cases) {
@@ -119,14 +119,14 @@ class FictionNotificationSettingsUiTest {
                 FictionNotificationStatusButton(settings, stale = stale, loading = true, onClick = {})
             }
         }
-        compose.onNodeWithText("CHECKING").assertIsDisplayed()
+        compose.onNodeWithText("Checking").assertIsDisplayed()
         compose.runOnIdle {
             settings = armed
             stale = true
         }
 
-        compose.onNodeWithText("ARMED").assertIsDisplayed()
-        compose.onNodeWithText("LAST KNOWN").assertIsDisplayed()
+        compose.onNodeWithText("Armed").assertIsDisplayed()
+        compose.onNodeWithText("Last known").assertIsDisplayed()
         compose.onNodeWithTag("fiction-notification-status")
             .assertIsEnabled()
             .assert(
@@ -197,7 +197,7 @@ class FictionNotificationSettingsUiTest {
             .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).assertIsEnabled().performClick()
         compose.onNodeWithText("Wait for a backlog").assertIsEnabled().assertIsSelected()
         compose.onNodeWithTag("fiction-notification-save").assertIsEnabled()
-        compose.onNodeWithText("RETRY").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
     }
 
     @Test
@@ -211,12 +211,12 @@ class FictionNotificationSettingsUiTest {
         fail = true
         showSheet(state)
 
-        compose.onNodeWithText("SAVED STATUS").assertExists()
-        compose.onNodeWithText("ALARM ARMED").assertExists()
+        compose.onNodeWithText("Saved status").assertExists()
+        compose.onNodeWithText("Alarm armed").assertExists()
         compose.onNodeWithText(notificationStatusDescription(armed)).assertExists()
         compose.onNodeWithText("Ready to listen: 1 h 30 min.").assertExists()
         compose.onNodeWithText("Last known state. Refresh to confirm the current server settings.").assertExists()
-        compose.onNodeWithText("RETRY").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Retry").performScrollTo().assertIsDisplayed().assertIsEnabled()
         assertEquals(armed, state.settings)
         assertTrue(state.stale)
     }
@@ -271,14 +271,14 @@ class FictionNotificationSettingsUiTest {
         val state = FictionNotificationSettingsState(load = { Loaded(unknown) }, update = { Loaded(armed) })
         showSheet(state)
 
-        compose.onNodeWithText("STATUS UNAVAILABLE").assertExists()
+        compose.onNodeWithText("Status unavailable").assertExists()
         compose.onNodeWithTag("fiction-notification-save").assertIsNotEnabled()
         for (label in listOf("Every chapter", "Off", "Wait for a backlog")) {
             compose.onNodeWithText(label).assertIsEnabled().assertIsNotSelected()
         }
         compose.onNodeWithText("Off").performScrollTo().performClick()
         compose.onNodeWithTag("fiction-notification-save").assertIsEnabled()
-        compose.onNodeWithText("STATUS UNAVAILABLE").assertExists()
+        compose.onNodeWithText("Status unavailable").assertExists()
     }
 
     @Test
@@ -366,7 +366,7 @@ class FictionNotificationSettingsUiTest {
         compose.onNodeWithText("Off").performScrollTo().performClick()
         compose.onNodeWithTag("fiction-notification-save").performScrollTo().performClick()
 
-        compose.onNodeWithText("SAVING…").assertExists()
+        compose.onNodeWithText("Saving…").assertExists()
         compose.onNodeWithTag("fiction-notification-save").assertIsNotEnabled().performClick()
         compose.onNodeWithText("Off").assertIsNotEnabled()
         compose.onNodeWithText("Every chapter").assertIsNotEnabled()
@@ -392,7 +392,7 @@ class FictionNotificationSettingsUiTest {
 
         compose.onNodeWithText("Off").assertIsSelected()
         compose.onNodeWithText("Not saved yet.").assertExists()
-        compose.onNodeWithText("ALARM ARMED").assertExists()
+        compose.onNodeWithText("Alarm armed").assertExists()
         compose.onNodeWithText("Last known state. Refresh to confirm the current server settings.").assertExists()
         compose.onNodeWithText("Please try again.").assertExists()
         compose.onNodeWithTag("fiction-notification-save").assertIsEnabled()
