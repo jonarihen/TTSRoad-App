@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -18,13 +19,17 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +70,7 @@ internal fun AppTopBar(
     home: Boolean = false,
     readyChapters: Int = 0,
     onOpenNewChapters: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -105,6 +111,7 @@ internal fun AppTopBar(
                 }
             }
         }
+        trailing?.invoke()
     }
 }
 
@@ -132,67 +139,96 @@ internal fun PrimaryNavigationBar(
             .navigationBarsPadding()
             .selectableGroup(),
     ) {
-        AppRoot.entries.forEach { root ->
-            val active = root == selected
-            val color by animateColorAsState(
-                if (active) AarisColor.Accent else AarisColor.Dim, tween(150), label = "Tab label",
-            )
-            val highlight by animateColorAsState(
-                AarisColor.Accent.copy(alpha = if (active) 0.13f else 0f), tween(150), label = "Tab indicator",
-            )
-            // Only horizontal weight. A vertically weighted child here would consume the entire
-            // available Scaffold height on a short screen.
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 64.dp)
-                    .selectable(selected = active, role = Role.Tab, onClick = { onSelect(root) })
-                    .padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
-            ) {
-                val count = badges[root] ?: 0
-                // The count lives in the same fixed slot with one or a thousand new chapters.
-                // Keep the label's whole width available for a narrow screen or large text.
-                Box(modifier = Modifier.size(76.dp, 30.dp), contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier.offset(x = if (count > 0) (-4).dp else 0.dp).size(52.dp, 30.dp).background(highlight, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(painterResource(root.icon), contentDescription = null, tint = color, modifier = Modifier.size(23.dp))
-                    }
-                    if (count > 0) {
-                        BasicText(
-                            text = if (count > 99) "99+" else count.toString(),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .widthIn(min = 19.dp, max = 31.dp)
-                                .testTag("nav-badge")
-                                .semantics { contentDescription = chapterCountDescription(count) }
-                                .background(AarisColor.Accent, CircleShape)
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = AarisColor.Bg,
-                                fontSize = 11.sp,
-                                lineHeight = TextUnit.Unspecified,
-                                textAlign = TextAlign.Center,
-                            ),
-                            autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = 11.sp, stepSize = 0.5.sp),
-                            maxLines = 1,
-                        )
-                    }
+        // Weight only along the row. Vertical weight would fill the Scaffold on short screens.
+        PrimaryNavigationTabs(selected, onSelect, badges, Modifier.weight(1f))
+    }
+}
+
+@Composable
+internal fun PrimaryNavigationRail(
+    selected: AppRoot,
+    onSelect: (AppRoot) -> Unit,
+    badges: Map<AppRoot, Int> = emptyMap(),
+) {
+    Column(
+        modifier = Modifier
+            .width(NavigationRailWidth)
+            .fillMaxHeight()
+            .background(AarisColor.BgRaise)
+            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical))
+            .verticalScroll(rememberScrollState())
+            .selectableGroup(),
+        verticalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        PrimaryNavigationTabs(selected, onSelect, badges, Modifier.fillMaxWidth(), compact = true)
+    }
+}
+
+@Composable
+private fun PrimaryNavigationTabs(
+    selected: AppRoot,
+    onSelect: (AppRoot) -> Unit,
+    badges: Map<AppRoot, Int>,
+    modifier: Modifier,
+    compact: Boolean = false,
+) {
+    AppRoot.entries.forEach { root ->
+        val active = root == selected
+        val color by animateColorAsState(
+            if (active) AarisColor.Accent else AarisColor.Dim, tween(150), label = "Tab label",
+        )
+        val highlight by animateColorAsState(
+            AarisColor.Accent.copy(alpha = if (active) 0.13f else 0f), tween(150), label = "Tab indicator",
+        )
+        Column(
+            modifier = modifier
+                .heightIn(min = if (compact) 56.dp else 64.dp)
+                .selectable(selected = active, role = Role.Tab, onClick = { onSelect(root) })
+                .padding(vertical = if (compact) 2.dp else 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+        ) {
+            val count = badges[root] ?: 0
+            // The count lives in the same fixed slot with one or a thousand new chapters.
+            // Keep the label's whole width available for a narrow screen or large text.
+            Box(modifier = Modifier.size(76.dp, 30.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.offset(x = if (count > 0) (-4).dp else 0.dp).size(52.dp, 30.dp).background(highlight, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(root.icon), contentDescription = null, tint = color, modifier = Modifier.size(23.dp))
                 }
-                val style = MaterialTheme.typography.labelSmall
-                val maxSize = with(LocalDensity.current) { 16.dp.toSp().value.coerceIn(6f, style.fontSize.value).sp }
-                BasicText(
-                    text = root.label,
-                    modifier = Modifier.padding(horizontal = 5.dp),
-                    style = style.copy(color = color, lineHeight = TextUnit.Unspecified),
-                    maxLines = 1,
-                    softWrap = false,
-                    autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = maxSize, stepSize = 0.5.sp),
-                )
+                if (count > 0) {
+                    BasicText(
+                        text = if (count > 99) "99+" else count.toString(),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .widthIn(min = 19.dp, max = 31.dp)
+                            .testTag("nav-badge")
+                            .semantics { contentDescription = chapterCountDescription(count) }
+                            .background(AarisColor.Accent, CircleShape)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = AarisColor.Bg,
+                            fontSize = 11.sp,
+                            lineHeight = TextUnit.Unspecified,
+                            textAlign = TextAlign.Center,
+                        ),
+                        autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = 11.sp, stepSize = 0.5.sp),
+                        maxLines = 1,
+                    )
+                }
             }
+            val style = MaterialTheme.typography.labelSmall
+            val maxSize = with(LocalDensity.current) { 16.dp.toSp().value.coerceIn(6f, style.fontSize.value).sp }
+            BasicText(
+                text = root.label,
+                modifier = Modifier.padding(horizontal = 5.dp),
+                style = style.copy(color = color, lineHeight = TextUnit.Unspecified),
+                maxLines = 1,
+                softWrap = false,
+                autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = maxSize, stepSize = 0.5.sp),
+            )
         }
     }
 }

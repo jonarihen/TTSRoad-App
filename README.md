@@ -96,7 +96,8 @@ on sign-in and at the top of Home. Night mode uses true black and softer text.
 
 Books keep their artwork from shelf to player. If a cover is missing or fails to load, the app
 draws a landscape locally from the title. Listening progress and audio availability are separate.
-A full progress bar means you've heard the book.
+Each bar shows how much of a chapter or book you've heard. On short, wide screens the tabs
+move to the side to leave room for the book list and playback controls.
 
 [Compare the Android screens](docs/listening-experience.md)
 

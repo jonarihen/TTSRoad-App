@@ -18,9 +18,11 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -28,6 +30,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.ChapterNotificationChapter
@@ -684,6 +687,54 @@ class NewChaptersUiTest {
         compose.onAllNodesWithText("Alpha").assertCountEquals(1)
         compose.onNodeWithContentDescription("Play new chapters of Alpha").performClick()
         assertEquals(listOf(1), played)
+    }
+
+    @Test
+    fun `a filtered shelf keeps its place through recreation loading and retry`() {
+        val tester = StateRestorationTester(compose)
+        val rows = (1..80).map { ready(it, it, "Serial $it").copy(playable = it % 2 == 0) }
+        lateinit var state: NewChaptersState
+        tester.setContent {
+            state = remember { NewChaptersState() }
+            TtsRoadTheme {
+                NewChaptersScreen(
+                    PaddingValues(0.dp), state, fakeRepo,
+                    onSelectBook = {}, onPlay = {}, onOpenFiction = {},
+                )
+            }
+        }
+        compose.runOnIdle {
+            state.notifications = rows
+            state.loadedOnce = true
+            state.isLoading = false
+        }
+        compose.onNodeWithText("Playable").performClick()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        val anchor = compose.onNodeWithText("Serial 40")
+        val top = anchor.assertIsDisplayed().getUnclippedBoundsInRoot().top
+
+        tester.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Loading new chapters…").assertIsDisplayed()
+        compose.runOnIdle {
+            state.isLoading = false
+            state.error = "Offline"
+        }
+        compose.onNodeWithText("Retry").performClick()
+        compose.runOnIdle {
+            // The first page is shorter than the saved position. Do not lose the anchor.
+            state.error = null
+            state.isLoading = true
+            state.acceptPage(ChapterNotificationsResponse(notifications = rows.take(20), unread = 80, nextBeforeId = 20))
+            state.loadedOnce = true
+        }
+        compose.onNodeWithText("Serial 2").assertIsDisplayed()
+        // The poll can still be finishing after the remaining books arrive.
+        compose.runOnIdle {
+            state.acceptPage(ChapterNotificationsResponse(notifications = rows, unread = 80))
+        }
+        assertEquals(top, anchor.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        compose.runOnIdle { state.isLoading = false }
+        assertEquals(top, anchor.assertIsDisplayed().getUnclippedBoundsInRoot().top)
     }
 
     @Test

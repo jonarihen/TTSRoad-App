@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
@@ -34,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -88,7 +85,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -816,7 +812,7 @@ internal fun MainScaffold(
         AppScreen.Fictions -> "Browse books"
         AppScreen.Listening -> "Listening"
         AppScreen.Player -> "Now playing"
-        is AppScreen.Reader -> screen.title
+        is AppScreen.Reader -> "Reader"
         AppScreen.Settings -> "Settings"
         is AppScreen.SettingsDetail -> screen.category.title
         AppScreen.Devices -> "Device sessions"
@@ -837,58 +833,41 @@ internal fun MainScaffold(
         { onScreenChange(AppScreen.Fiction(FictionSummary(id, playerState.fictionTitle.orEmpty()), reload = true)) }
     }
 
-    Scaffold(
-        containerColor = AarisColor.Bg,
-        topBar = {
-            AppTopBar(
-                title = title,
-                canGoBack = canGoBack,
-                onBack = requestBack,
-                home = screen == AppScreen.Library,
-                readyChapters = newChapters.ready,
-                onOpenNewChapters = if (screen == AppScreen.Library &&
-                    canUseChapterNotifications(scaffoldCapabilities, session, scaffoldCapabilitiesResolved)
-                ) {
-                    { onScreenChange(AppScreen.NewChapters) }
-                } else {
-                    null
-                },
-            )
+    RoadScaffold(
+        title = title,
+        home = screen == AppScreen.Library,
+        canGoBack = canGoBack,
+        onBack = requestBack,
+        selected = selectedRoot,
+        onSelect = { root -> openDestination { onRootChange(root) } },
+        // Only playable chapters, across all pages.
+        readyChapters = newChapters.ready,
+        onOpenNewChapters = if (screen == AppScreen.Library &&
+            canUseChapterNotifications(scaffoldCapabilities, session, scaffoldCapabilitiesResolved)
+        ) {
+            { onScreenChange(AppScreen.NewChapters) }
+        } else {
+            null
         },
-        bottomBar = {
-            AppBottomBar(
-                selected = selectedRoot,
-                onSelect = { root -> openDestination { onRootChange(root) } },
-                // Ready only: a converting chapter is a promise, not something to go and hear. The
-                // server's count, over every open notice — the rows are one capped page.
-                badges = mapOf(AppRoot.Listening to newChapters.ready),
-                miniPlayer = if (playerState.hasMedia && screen != AppScreen.Player) {
-                    {
-                        MiniPlayerBar(
-                            state = playerState,
-                            playbackController = playbackController,
-                            skipIntervalMs = skipIntervalMs,
-                            onExpand = { openDestination { onScreenChange(AppScreen.Player) } },
-                            onOpenGapBook = openGapBook
-                                ?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == gapBookId }
-                                ?.let { open -> { openDestination(open) } },
-                        )
-                    }
-                } else {
-                    null
-                },
-            )
-        },
-    ) { bars ->
-        // The keyboard covers the mini player and navigation. Only reserve whichever
-        // is taller so focused fields can scroll into view without a second bottom gap.
-        val keyboard = WindowInsets.ime.asPaddingValues()
-        val padding = remember(bars, keyboard) {
-            object : PaddingValues by bars {
-                override fun calculateBottomPadding() =
-                    maxOf(bars.calculateBottomPadding(), keyboard.calculateBottomPadding() + 8.dp)
+        miniPlayer = if (playerState.hasMedia && screen != AppScreen.Player) {
+            { inline ->
+                MiniPlayerContent(
+                    state = playerState,
+                    skipIntervalMs = skipIntervalMs,
+                    inline = inline,
+                    onExpand = { openDestination { onScreenChange(AppScreen.Player) } },
+                    onSkipBack = { playbackController.skipBy(-skipIntervalMs) },
+                    onTogglePlayPause = playbackController::togglePlayPause,
+                    onRetry = playbackController::retry,
+                    onOpenGapBook = openGapBook
+                        ?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == gapBookId }
+                        ?.let { open -> { openDestination(open) } },
+                )
             }
-        }
+        } else {
+            null
+        },
+    ) { padding ->
         val restoreId = when (screen) {
             is AppScreen.Fiction -> screen.fiction.id.takeIf { screen.reload }
             is AppScreen.FictionEdit -> screen.fiction.id.takeIf { screen.reload }
@@ -896,7 +875,7 @@ internal fun MainScaffold(
         }
         if (restoreId != null) {
             RestoreBook(padding, restoreId, discoveryFinished, onFictionRestored)
-            return@Scaffold
+            return@RoadScaffold
         }
         stateHolder.SaveableStateProvider(screen.saveKey) {
             when (screen) {
@@ -2805,19 +2784,14 @@ private val NarrowPlayerHeight = 600.dp
 /** Thumbnail height for the short-height player. Enough to recognise a cover, not enough to cost. */
 private val CompactCoverHeight = 96.dp
 
-/**
- * Chapter title and fiction title, shared by the two player layouts.
- *
- * One block rather than two copies because the short-height layout differs from the tall one in
- * exactly one thing — the text is beside the cover, so it is start-aligned rather than centred —
- * and two copies of it would drift the moment either grew a line.
- */
+/** Full text stays in semantics even when the chapter and book share a row with playback. */
 @Composable
 private fun PlayerTitleBlock(
     title: String,
     fictionTitle: String?,
     textAlign: TextAlign,
     modifier: Modifier = Modifier,
+    besideControls: Boolean = false,
 ) {
     Column(
         modifier = modifier,
@@ -2829,8 +2803,13 @@ private fun PlayerTitleBlock(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.headlineSmall.copy(lineBreak = LineBreak.Heading),
-            maxLines = 3,
+            style = if (besideControls) MaterialTheme.typography.titleMedium
+                else MaterialTheme.typography.headlineSmall.copy(lineBreak = LineBreak.Heading),
+            maxLines = when {
+                !besideControls -> 3
+                LocalDensity.current.fontScale > 1.25f -> 1
+                else -> 2
+            },
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
         )
@@ -2838,9 +2817,9 @@ private fun PlayerTitleBlock(
             Spacer(modifier = Modifier.height(5.dp))
             Text(
                 text = it,
-                style = MaterialTheme.typography.bodyMedium,
+                style = if (besideControls) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                 color = AarisColor.Muted,
-                maxLines = 2,
+                maxLines = if (besideControls) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = textAlign,
             )
@@ -2992,47 +2971,117 @@ internal fun PlayerScreenBody(
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val scale = LocalDensity.current.fontScale
         val fullPlayerHeight = if (maxWidth < 360.dp * scale) NarrowPlayerHeight else CompactPlayerHeight
-        val compact = maxHeight < fullPlayerHeight * scale ||
+        // Navigation and system bars can leave just 152 dp of height. Put playback beside the
+        // thumbnail, then the shared timeline, before any of the scrollable utilities.
+        val landscape = maxWidth >= MinLandscapePlayerWidth && maxHeight <= 440.dp
+        val compact = landscape || maxHeight < fullPlayerHeight * scale ||
             playerState.errorDetails != null || (playerState.error != null && maxHeight < 640.dp)
+        val transportWidth = (maxWidth * 0.5f).coerceIn(272.dp, 344.dp)
+        val coverHeight = if (landscape) 72.dp else CompactCoverHeight
+        val rowGap = if (landscape) 10.dp else 16.dp
+        val sidePadding = if (landscape) 12.dp else 24.dp
+        // At large font sizes a narrow strip between the cover and controls can fit less
+        // than the word "Chapter". Keep seeking in reach and give both titles their own row.
+        val titleWidth = maxWidth - transportWidth - coverHeight * DefaultCoverAspect - (sidePadding + rowGap) * 2
+        val titleBelow = landscape && titleWidth < 112.dp * scale
         Column(
             modifier = Modifier
-                .width(minOf(maxWidth, MaxPlayerArtworkWidth + 48.dp))
+                .width(minOf(maxWidth, if (landscape) 768.dp else MaxPlayerArtworkWidth + 48.dp))
                 .fillMaxHeight()
                 .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                .padding(horizontal = 24.dp, vertical = 8.dp),
+                .padding(horizontal = sidePadding, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (queueSize > 1 || canRead || canOpenQueue) {
+            val transport: @Composable (Modifier) -> Unit = { rowModifier ->
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = rowModifier,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (queueSize > 1) {
-                        PlayerIconAction(
-                            icon = Icons.AutoMirrored.Filled.List,
-                            contentDescription = "Chapters, ${playerState.currentIndex + 1} of $queueSize",
-                            badge = "${playerState.currentIndex + 1}/$queueSize",
-                            onClick = onOpenChapters,
+                    ChapterControl(
+                        icon = ImageVector.vectorResource(R.drawable.ic_skip_previous),
+                        description = "Previous chapter",
+                        enabled = playerState.hasMedia,
+                        onClick = onPreviousChapter,
+                    )
+                    SkipControl(skipIntervalMs, forward = false, enabled = playerState.hasMedia, onClick = onSkipBack)
+                    PlayPauseControl(playerState, onTogglePlayPause)
+                    SkipControl(skipIntervalMs, forward = true, enabled = playerState.hasMedia, onClick = onSkipForward)
+                    ChapterControl(
+                        icon = ImageVector.vectorResource(R.drawable.ic_skip_next),
+                        description = "Next chapter",
+                        enabled = playerState.hasNext,
+                        onClick = onNextChapter,
+                    )
+                }
+            }
+            val thumbnail: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = if (landscape) 0.dp else 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(rowGap),
+                ) {
+                    val book = playerState.fictionTitle ?: playerState.title
+                    CoverFill(
+                        imageUrl = playerState.coverImageUrl,
+                        fallback = book,
+                        modifier = Modifier
+                            .height(coverHeight)
+                            .aspectRatio(DefaultCoverAspect)
+                            .then(
+                                onOpenCover?.let { open ->
+                                    Modifier
+                                        .clickable(onClickLabel = "view it larger", role = Role.Button, onClick = open)
+                                        .semantics { contentDescription = "Cover of $book" }
+                                } ?: Modifier,
+                            ),
+                    )
+                    if (!titleBelow) {
+                        PlayerTitleBlock(
+                            title = playerState.title,
+                            fictionTitle = playerState.fictionTitle,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.weight(1f),
+                            besideControls = landscape,
                         )
                     }
-                    Spacer(Modifier.weight(1f))
-                    if (canRead) {
-                        PlayerIconAction(
-                            icon = ImageVector.vectorResource(R.drawable.ic_article),
-                            contentDescription = "Read along",
-                            onClick = onRead,
-                        )
-                    }
-                    if (canOpenQueue) {
-                        PlayerIconAction(
-                            icon = ImageVector.vectorResource(R.drawable.ic_queue_music),
-                            contentDescription = "Up next",
-                            onClick = onOpenQueue,
-                        )
+                    if (landscape) transport(if (titleBelow) Modifier.weight(1f) else Modifier.width(transportWidth))
+                }
+            }
+            val navigation: @Composable () -> Unit = {
+                if (queueSize > 1 || canRead || canOpenQueue) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (queueSize > 1) {
+                            PlayerIconAction(
+                                icon = Icons.AutoMirrored.Filled.List,
+                                contentDescription = "Chapters, ${playerState.currentIndex + 1} of $queueSize",
+                                badge = "${playerState.currentIndex + 1}/$queueSize",
+                                onClick = onOpenChapters,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (canRead) {
+                            PlayerIconAction(
+                                icon = ImageVector.vectorResource(R.drawable.ic_article),
+                                contentDescription = "Read along",
+                                onClick = onRead,
+                            )
+                        }
+                        if (canOpenQueue) {
+                            PlayerIconAction(
+                                icon = ImageVector.vectorResource(R.drawable.ic_queue_music),
+                                contentDescription = "Up next",
+                                onClick = onOpenQueue,
+                            )
+                        }
                     }
                 }
             }
+            if (landscape) thumbnail() else navigation()
             playerState.error?.let { message ->
                 PlaybackErrorBanner(
                     message = message,
@@ -3051,33 +3100,7 @@ internal fun PlayerScreenBody(
                 )
             }
             if (compact) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    val book = playerState.fictionTitle ?: playerState.title
-                    CoverFill(
-                        imageUrl = playerState.coverImageUrl,
-                        fallback = book,
-                        modifier = Modifier
-                            .height(CompactCoverHeight)
-                            .aspectRatio(DefaultCoverAspect)
-                            .then(
-                                onOpenCover?.let { open ->
-                                    Modifier
-                                        .clickable(onClickLabel = "view it larger", role = Role.Button, onClick = open)
-                                        .semantics { contentDescription = "Cover of $book" }
-                                } ?: Modifier,
-                            ),
-                    )
-                    PlayerTitleBlock(
-                        title = playerState.title,
-                        fictionTitle = playerState.fictionTitle,
-                        textAlign = TextAlign.Start,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                if (!landscape) thumbnail()
             } else {
                 BoxWithConstraints(
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp, bottom = 20.dp),
@@ -3098,38 +3121,41 @@ internal fun PlayerScreenBody(
                 )
             }
 
-            // Keep the moment-specific actions close to playback, away from book navigation.
-            if (hasMarks) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (canJumpBack) {
-                        PlayerIconAction(
-                            icon = ImageVector.vectorResource(R.drawable.ic_history),
-                            contentDescription = "Jump back to where you were",
-                            badge = if (!canBookmark && !canReportPronunciation) "Jump back" else null,
-                            onClick = onOpenJumpBack,
-                        )
-                    }
-                    if (canBookmark) {
-                        PlayerIconAction(
-                            icon = ImageVector.vectorResource(R.drawable.ic_bookmark_add),
-                            contentDescription = "Bookmark this moment",
-                            accent = true,
-                            onClick = onBookmark,
-                        )
-                    }
-                    if (canReportPronunciation) {
-                        PlayerIconAction(
-                            icon = ImageVector.vectorResource(R.drawable.ic_record_voice_over),
-                            contentDescription = "Report a mispronunciation",
-                            onClick = onReportPronunciation,
-                        )
+            val momentActions: @Composable () -> Unit = {
+                // Keep the moment-specific actions close to playback, away from book navigation.
+                if (hasMarks) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (canJumpBack) {
+                            PlayerIconAction(
+                                icon = ImageVector.vectorResource(R.drawable.ic_history),
+                                contentDescription = "Jump back to where you were",
+                                badge = if (!canBookmark && !canReportPronunciation) "Jump back" else null,
+                                onClick = onOpenJumpBack,
+                            )
+                        }
+                        if (canBookmark) {
+                            PlayerIconAction(
+                                icon = ImageVector.vectorResource(R.drawable.ic_bookmark_add),
+                                contentDescription = "Bookmark this moment",
+                                accent = true,
+                                onClick = onBookmark,
+                            )
+                        }
+                        if (canReportPronunciation) {
+                            PlayerIconAction(
+                                icon = ImageVector.vectorResource(R.drawable.ic_record_voice_over),
+                                contentDescription = "Report a mispronunciation",
+                                onClick = onReportPronunciation,
+                            )
+                        }
                     }
                 }
             }
+            if (!landscape) momentActions()
             SeekSlider(
                 positionMs = dragMs ?: playerState.positionMs.toFloat(),
                 durationMs = durationMs,
@@ -3174,26 +3200,19 @@ internal fun PlayerScreenBody(
                     )
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ChapterControl(
-                    icon = ImageVector.vectorResource(R.drawable.ic_skip_previous),
-                    description = "Previous chapter",
-                    enabled = playerState.hasMedia,
-                    onClick = onPreviousChapter,
-                )
-                SkipControl(skipIntervalMs, forward = false, enabled = playerState.hasMedia, onClick = onSkipBack)
-                PlayPauseControl(playerState, onTogglePlayPause)
-                SkipControl(skipIntervalMs, forward = true, enabled = playerState.hasMedia, onClick = onSkipForward)
-                ChapterControl(
-                    icon = ImageVector.vectorResource(R.drawable.ic_skip_next),
-                    description = "Next chapter",
-                    enabled = playerState.hasNext,
-                    onClick = onNextChapter,
-                )
+            if (landscape) {
+                if (titleBelow) {
+                    PlayerTitleBlock(
+                        title = playerState.title,
+                        fictionTitle = playerState.fictionTitle,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    )
+                }
+                navigation()
+                momentActions()
+            } else {
+                transport(Modifier.fillMaxWidth().padding(vertical = 16.dp))
             }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -6275,28 +6294,6 @@ private fun updateStatusText(state: UpdateState): Pair<String, Boolean>? = when 
 }
 
 /**
- * Playback keeps its place above navigation while the listener browses.
- */
-@Composable
-private fun MiniPlayerBar(
-    state: PlayerUiState,
-    playbackController: PlaybackController,
-    skipIntervalMs: Long,
-    onExpand: () -> Unit,
-    onOpenGapBook: (() -> Unit)?,
-) {
-    MiniPlayerContent(
-        state = state,
-        skipIntervalMs = skipIntervalMs,
-        onExpand = onExpand,
-        onSkipBack = { playbackController.skipBy(-skipIntervalMs) },
-        onTogglePlayPause = playbackController::togglePlayPause,
-        onRetry = playbackController::retry,
-        onOpenGapBook = onOpenGapBook,
-    )
-}
-
-/**
  * Shown when the player stopped on an error. The service retries transient failures on its own, so
  * by the time this stays on screen the automatic attempts have already been spent — RETRY is the
  * manual escalation, not the first line of defence.
@@ -8883,7 +8880,7 @@ private fun ReaderScreen(
         previousPlayingChapterId = playingChapterId
         if (target != null) {
             // The queue row is where the id came from, so its title describes the same chapter.
-            // It is only what the top bar shows until the document lands and names it properly.
+            // Keep it as a fallback for documents without a title.
             onFollowChapter(
                 AppScreen.Reader(chapterId = target, title = playingItem?.title ?: screen.title),
             )
@@ -9034,6 +9031,7 @@ private fun ReaderScreen(
 
             else -> ReaderPage(
                 document = loaded,
+                chapterTitle = loaded.title.ifBlank { screen.title },
                 highlight = highlight,
                 palette = palette,
                 prefs = prefs,
@@ -9067,7 +9065,6 @@ private fun ReaderScreen(
     if (showSettings) {
         ReaderSettingsSheet(
             prefs = prefs,
-            palette = palette,
             syncsWithAccount = capabilities.playerPreferences,
             onDismiss = { showSettings = false },
             onFontScale = { scope.launch { accountPreferenceSync.setReaderFontScale(it) } },
@@ -9082,6 +9079,7 @@ private fun ReaderScreen(
 @Composable
 private fun ReaderPage(
     document: ReadAlongDocument,
+    chapterTitle: String,
     highlight: ReadAlongHighlight,
     palette: ReaderPalette,
     prefs: ReaderPrefs,
@@ -9113,33 +9111,27 @@ private fun ReaderPage(
     ) {
         item(key = "reader-header") {
             Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    MetaHeading(
-                        text = if (document.hasTimings) "Read along" else "Text only",
-                        color = palette.accent,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onOpenSettings) {
-                        Text("Text", color = palette.muted)
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = document.title.ifBlank { "Chapter" },
-                    style = MaterialTheme.typography.headlineSmall,
+                    text = chapterTitle.ifBlank { "Chapter" },
+                    modifier = Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall.copy(lineBreak = LineBreak.Heading),
                     color = palette.ink,
                 )
-                if (!document.hasTimings) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    MetaText(
-                        text = "No timings for this chapter — the text does not follow the audio",
-                        color = palette.muted,
-                    )
-                } else if (!isPlayingThisChapter) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    MetaText(text = "Play this chapter to follow along", color = palette.muted)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val hint = when {
+                        !document.hasTimings -> "This text won’t follow the audio."
+                        !isPlayingThisChapter -> "Play this chapter to follow along."
+                        else -> null
+                    }
+                    if (hint != null) MetaText(text = hint, color = palette.muted)
+                    TextButton(onClick = onOpenSettings, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
+                        Text("Appearance", color = palette.accent)
+                    }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(thickness = 1.dp, color = palette.line)
             }
         }
@@ -9248,9 +9240,8 @@ internal fun readerWordStyle(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReaderSettingsSheet(
+internal fun ReaderSettingsSheet(
     prefs: ReaderPrefs,
-    palette: ReaderPalette,
     onDismiss: () -> Unit,
     /** Whether this server can hold reader settings on the account — see [PreferenceScope]. */
     syncsWithAccount: Boolean,
@@ -9259,8 +9250,17 @@ private fun ReaderSettingsSheet(
     onTheme: (ReaderTheme) -> Unit,
     onHighlight: (HighlightGranularity) -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AarisColor.BgRaise) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = AarisColor.BgRaise,
+    ) {
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 4.dp),
+        ) {
             MetaHeading(text = "Text size", color = AarisColor.Accent)
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
@@ -9327,7 +9327,7 @@ private fun ReaderSettingsSheet(
             // server genuinely cannot hold them, and saying so is not the same as denying the sync.
             MetaText(
                 text = PreferenceScope.reader(syncsWithAccount),
-                color = palette.muted,
+                color = AarisColor.Muted,
             )
             Spacer(modifier = Modifier.height(16.dp))
         }

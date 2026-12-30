@@ -1,6 +1,7 @@
 package dk.perspektiva.ttsroad
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The stable chrome and compact-height coexistence introduced by #161. */
 @RunWith(RobolectricTestRunner::class)
@@ -55,6 +58,48 @@ class PrimaryNavigationLayoutTest {
         compose.onNodeWithText("Browse").assertIsSelected()
         compose.onNodeWithText("Listening").performClick()
         assertEquals(AppRoot.Listening, selected)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w640dp-h320dp-land-mdpi", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `a short landscape screen keeps every tab in reach beside the top bar at large font`() {
+        var selected by mutableStateOf(AppRoot.Browse)
+        compose.setContent {
+            TtsRoadTheme(readableText = true) {
+                Row {
+                    PrimaryNavigationRail(
+                        selected = selected,
+                        onSelect = { selected = it },
+                        badges = mapOf(AppRoot.Listening to 250),
+                    )
+                    AppTopBar(
+                        title = "TTSRoad",
+                        canGoBack = false,
+                        onBack = {},
+                        onOpenNewChapters = {},
+                        trailing = { Text("Pause") },
+                    )
+                }
+            }
+        }
+
+        var bottom = 0f
+        for (root in AppRoot.entries) {
+            val tab = compose.onNodeWithText(root.label).assertIsDisplayed().assertWidthIsEqualTo(80.dp)
+            // Check clipped bounds at mdpi so even the last tab is tappable without scrolling.
+            val bounds = tab.fetchSemanticsNode().boundsInRoot
+            assertTrue(root.label, bounds.top >= bottom && bounds.height >= 48f)
+            bottom = bounds.bottom
+        }
+        compose.onNodeWithText("Browse").assertIsSelected()
+        compose.onNodeWithTag("nav-badge", useUnmergedTree = true).assertIsDisplayed().assertTextEquals("99+")
+        compose.onNodeWithContentDescription("250 new chapters ready").performClick()
+        compose.onNodeWithText("Listening").assertIsSelected()
+
+        val bell = compose.onNodeWithContentDescription("New chapters").fetchSemanticsNode().boundsInRoot
+        val pause = compose.onNodeWithText("Pause").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("The mini player follows the bell", pause.left >= bell.right)
     }
 
     @Test

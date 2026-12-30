@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -15,10 +16,13 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
+import dk.perspektiva.ttsroad.data.HighlightGranularity
 import dk.perspektiva.ttsroad.data.PlaybackInfo
+import dk.perspektiva.ttsroad.data.ReaderPrefs
 import dk.perspektiva.ttsroad.player.PlayerUiState
 import dk.perspektiva.ttsroad.player.QueueItem
 import dk.perspektiva.ttsroad.player.SleepTimerState
@@ -30,6 +34,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * #104: several high-frequency controls made their touch area exactly as small as their glyph.
@@ -235,6 +240,31 @@ class TouchTargetTest {
         compose.onNodeWithText("Off").assertIsAtLeastATouchTarget()
         // Selection was signalled by colour alone, which a screen reader cannot read out.
         compose.onNodeWithText("Night").assertIsSelected()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h480dp", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `the last reader highlight option is reachable on a short phone at large text`() {
+        var chosen: HighlightGranularity? = null
+        compose.setContent {
+            TtsRoadTheme(readableText = true) {
+                ReaderSettingsSheet(
+                    prefs = ReaderPrefs(),
+                    onDismiss = {},
+                    syncsWithAccount = true,
+                    onFontScale = {},
+                    onLineHeight = {},
+                    onTheme = {},
+                    onHighlight = { chosen = it },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Follow along").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Off").performScrollTo().assertIsDisplayed()
+            .assertIsAtLeastATouchTarget().performClick()
+        assertEquals(HighlightGranularity.Off, chosen)
     }
 
     private fun SemanticsNodeInteraction.assertIsAtLeastATouchTarget() = this

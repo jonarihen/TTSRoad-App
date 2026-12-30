@@ -1,8 +1,8 @@
 # Listening on Android
 
 These screenshots compare TTSRoad 0.26.0 with the redesign in [#593](https://github.com/jonarihen/TTSRoad-App/issues/593).
-Both builds ran on the same Android 14 emulator with a test library, a 412 × 892 dp screen
-and the default system text size. The books in the comparison deliberately have no covers,
+Both builds ran on the same Android 14 emulator with a test library and the default system
+text size. The portrait screens are 412 × 892 dp. The books deliberately have no covers,
 so you can see how the app handles missing artwork.
 
 ## Home
@@ -36,8 +36,8 @@ and applies to all books.
 ## Player
 
 The player keeps one seek bar, with elapsed time on the left and time left at the current
-speed on the right. The chapter list, reader and queue sit above the artwork. You can
-pause or skip back from the mini player while browsing.
+speed on the right. In portrait, the chapter list, reader and queue sit above the artwork.
+You can pause or skip back from the mini player while browsing.
 
 | 0.26.0 | Redesign |
 | --- | --- |
@@ -60,3 +60,13 @@ Playback & sleep, Night mode uses a black background and dimmer text.
 | Sign-in | Night mode |
 | --- | --- |
 | <img src="screenshots/listening/sign-in.png" width="300" alt="Sign-in form with the open-book and waveform mark" /> | <img src="screenshots/listening/night.png" width="300" alt="Settings at night with a black background and softer labels" /> |
+
+## Landscape
+
+These two screens use a smaller phone rotated to 640 × 320 dp. The tabs move to the side
+and the mini player shares the top row with the page title. In the full player, you can start
+or pause playback, skip a chapter or jump back a few seconds without scrolling.
+
+<img src="screenshots/listening/landscape-updates.png" width="650" alt="New chapters in landscape with side navigation and a compact mini player" />
+
+<img src="screenshots/listening/landscape-player.png" width="650" alt="Player in landscape with the title and cover beside the transport controls" />

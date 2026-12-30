@@ -1,9 +1,13 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -29,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * #101: every control below the cover was laid out past the bottom of a short window.
@@ -80,6 +85,53 @@ class PlayerLayoutTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w640dp-h152dp-land")
+    fun `landscape transport fits between the phone bars without scrolling`() {
+        checkLandscapePlayer(640, 152)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w560dp-h216dp-land")
+    fun `the navigation rail leaves room for the cover and immediate transport`() {
+        checkLandscapePlayer(560, 216)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = [34], qualifiers = "w480dp-h152dp-land", fontScale = 2f)
+    fun `the narrowest landscape layout keeps transport and seeking visible at double text size`() {
+        checkLandscapePlayer(480, 152)
+        compose.onNodeWithText(ChapterTitle).performScrollTo().assertIsDisplayed().assertWidthIsAtLeast(300.dp)
+        compose.onNodeWithText("Some Very Long Serial Indeed").performScrollTo().assertIsDisplayed()
+            .assertWidthIsAtLeast(300.dp)
+    }
+
+    private fun checkLandscapePlayer(width: Int, height: Int) {
+        val actions = mutableListOf<String>()
+        renderPlayer(
+            onOpenCover = { actions += "cover" },
+            onPreviousChapter = { actions += "previous" },
+            onSkipBack = { actions += "back" },
+            onTogglePlayPause = { actions += "pause" },
+            onSkipForward = { actions += "forward" },
+            onNextChapter = { actions += "next" },
+        )
+
+        compose.onRoot().assertWidthIsEqualTo(width.dp).assertHeightIsEqualTo(height.dp)
+        // Check clipped bounds before any interaction. performScrollTo would hide this regression.
+        checkTransportBounds()
+        compose.onNodeWithContentDescription("Position").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+            .assert(hasStateDescription("1 minute 1 second of 30 minutes, 40 percent buffered"))
+        compose.onNodeWithContentDescription(CoverLabel).assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        for (description in transportControls) compose.onNodeWithContentDescription(description).performClick()
+        assertEquals(listOf("cover", "previous", "back", "pause", "forward", "next"), actions)
+        for (description in iconActions + listOf("Speed 1 times", "Sleep timer", "Skip silence")) {
+            compose.onNodeWithContentDescription(description).performScrollTo().assertIsDisplayed()
+        }
+    }
+
+    @Test
     @Config(sdk = [34], qualifiers = "w320dp-h520dp")
     fun `wrapped settings remain reachable with a long title, a bookmark and a running timer`() {
         checkWrappedSettings()
@@ -125,7 +177,10 @@ class PlayerLayoutTest {
     @Config(sdk = [34], qualifiers = "w320dp-h800dp")
     fun `transport controls remain full size in bounds and do not overlap at 320dp`() {
         renderPlayer()
+        checkTransportBounds()
+    }
 
+    private fun checkTransportBounds() {
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
         val bounds = transportControls.map {
             compose.onNodeWithContentDescription(it).fetchSemanticsNode().boundsInRoot
@@ -240,6 +295,19 @@ class PlayerLayoutTest {
         compose.waitForIdle()
         assertEquals(1, seeks.size)
         assertTrue("seek should land near the midpoint", seeks.single() in 780_000L..1_020_000L)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `the full height of the timeline accepts a tap above the visible handle`() {
+        val seeks = mutableListOf<Long>()
+        renderPlayer(onSeek = { seeks += it })
+
+        compose.onNodeWithContentDescription("Position")
+            .assertHeightIsAtLeast(48.dp)
+            .performTouchInput { click(Offset(center.x, 3.dp.toPx())) }
+        compose.waitForIdle()
+        assertTrue("expected one seek to the midpoint, got $seeks", seeks.single() in 870_000L..930_000L)
     }
 
     @Test
@@ -362,6 +430,10 @@ class PlayerLayoutTest {
 
     private fun renderPlayer(
         onTogglePlayPause: () -> Unit = {},
+        onPreviousChapter: () -> Unit = {},
+        onSkipBack: () -> Unit = {},
+        onSkipForward: () -> Unit = {},
+        onNextChapter: () -> Unit = {},
         skipSilence: Boolean = false,
         onOpenCover: (() -> Unit)? = null,
         waitingForAudio: Boolean = false,
@@ -378,7 +450,7 @@ class PlayerLayoutTest {
             TtsRoadTheme {
                 PlayerScreenBody(
                     playerState = PlayerUiState(
-                        title = "Chapter 47: The Lighthouse Keeper Does Not Sleep",
+                        title = ChapterTitle,
                         fictionTitle = fictionTitle,
                         isPlaying = !waitingForAudio,
                         waitingForAudio = waitingForAudio,
@@ -403,11 +475,11 @@ class PlayerLayoutTest {
                     skipSilence = skipSilence,
                     onRetry = {},
                     onSeek = onSeek,
-                    onPreviousChapter = {},
-                    onSkipBack = {},
+                    onPreviousChapter = onPreviousChapter,
+                    onSkipBack = onSkipBack,
                     onTogglePlayPause = onTogglePlayPause,
-                    onSkipForward = {},
-                    onNextChapter = {},
+                    onSkipForward = onSkipForward,
+                    onNextChapter = onNextChapter,
                     onOpenSpeed = {},
                     onOpenSleepTimer = onOpenSleepTimer,
                     onToggleSkipSilence = onToggleSkipSilence,
@@ -424,6 +496,8 @@ class PlayerLayoutTest {
     }
 
     private companion object {
+        const val ChapterTitle = "Chapter 47: The Lighthouse Keeper Does Not Sleep"
+
         /** What the artwork is called once it does something: the book's title, not the chapter's. */
         const val CoverLabel = "Cover of Some Very Long Serial Indeed"
     }

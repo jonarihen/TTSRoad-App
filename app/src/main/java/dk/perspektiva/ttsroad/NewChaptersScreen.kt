@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -133,7 +135,7 @@ internal fun NewChaptersScreen(
     val largeText = LocalDensity.current.fontScale >= 1.4f
     var query by rememberSaveable { mutableStateOf("") }
     var readyOnly by rememberSaveable { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    val savedList = rememberLazyListState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, state, state.pageGeneration) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -148,6 +150,15 @@ internal fun NewChaptersScreen(
         rows.size == 1 && !state.hasOlderPages && query.isEmpty() && !readyOnly -> groups.single()
         else -> null
     }
+    // Loading, retry and partial results must not clamp a restored position to the first page.
+    // Once measured, keep the same list through later polls, including while they fetch older rows.
+    val restoringScroll by remember(savedList) {
+        derivedStateOf { savedList.layoutInfo.totalItemsCount == 0 && savedList.firstVisibleItemIndex > 0 }
+    }
+    val waitingForBook = selectedKey != null && detail == null && state.hasOlderPages
+    val listState = if (!state.loadedOnce || waitingForBook || (state.hasOlderPages && restoringScroll)) {
+        remember { LazyListState() }
+    } else savedList
     val visible = groups.filter {
         (!readyOnly || it.playable.isNotEmpty()) && it.title.contains(query.trim(), ignoreCase = true)
     }
@@ -342,18 +353,12 @@ internal fun NewChaptersScreen(
                             }
                         }
                     }
+                    // A refresh should never add an extra list index ahead of the restored row.
+                    if (state.isLoading) NoticeLoadingBar()
                 }
             }
-        }
-
-        if (state.isLoading) {
-            item {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = AarisColor.Accent,
-                    trackColor = AarisColor.Line,
-                )
-            }
+        } else if (state.isLoading) {
+            item { NoticeLoadingBar() }
         }
 
         if (state.isUnsupported) {
@@ -381,7 +386,7 @@ internal fun NewChaptersScreen(
                 item { MetaText("Loading new chapters…", color = AarisColor.Muted) }
             } else if (!state.loadedOnce && state.error != null) {
                 Unit
-            } else if (selectedKey != null && detail == null && state.hasOlderPages) {
+            } else if (waitingForBook) {
                 item { MetaText("Looking for this book…", color = AarisColor.Muted) }
             } else if (rows.isEmpty() || (selectedKey != null && detail == null)) {
                 item {
@@ -498,6 +503,15 @@ internal fun newChapterGroups(rows: List<ChapterNotificationEntry>): List<NewCha
             )
             NewChapterGroup(key, entries.first().fiction.title, ordered)
         }
+
+@Composable
+private fun NoticeLoadingBar() {
+    LinearProgressIndicator(
+        modifier = Modifier.fillMaxWidth(),
+        color = AarisColor.Accent,
+        trackColor = AarisColor.Line,
+    )
+}
 
 @Composable
 private fun NoticeFilter(label: String, active: Boolean, narrow: Boolean, onClick: () -> Unit) {

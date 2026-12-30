@@ -171,7 +171,11 @@ internal fun SeekSlider(
         enabled = durationMs > 0,
         modifier = modifier.heightIn(min = MinTouchTargetSize),
         thumb = {
-            Box(Modifier.size(16.dp).background(active, CircleShape))
+            // Material measures the interactive track from the thumb. Keep the handle
+            // slim without shrinking the slider's drag and accessibility bounds.
+            Box(Modifier.height(MinTouchTargetSize), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(16.dp).background(active, CircleShape))
+            }
         },
         track = { slider ->
             Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(AarisColor.Line)) {

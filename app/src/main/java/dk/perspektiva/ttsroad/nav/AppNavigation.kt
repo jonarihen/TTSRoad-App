@@ -37,7 +37,7 @@ sealed interface AppScreen {
      * reader is reachable from the player, where all that is known is the media id of what is
      * playing — there is no loaded chapter row to hand over. For the same reason there is no fiction
      * id here: the loaded document carries one, and a placeholder would only be wrong. [title] is
-     * what the top bar shows until the document arrives.
+     * the fallback when the read-along document has no title.
      */
     data class Reader(
         val chapterId: Int,

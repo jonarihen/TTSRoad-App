@@ -15,7 +15,8 @@ Notable changes to the TTSRoad Android client.
   covers and see separate ready and waiting counts. Open a book to see its updates in order.
   Book details put playback first and move longer information into About this book. (#593)
 - The player has one timeline, larger playback controls and a mini player with a direct skip
-  back. Browse, sign-in and Settings share the new navigation and typography. (#593)
+  back. On short landscape screens the tabs move to the side and playback controls sit
+  beside the cover. Browse, sign-in and Settings share the new navigation and typography. (#593)
 
 ### Fixed
 
@@ -23,12 +24,14 @@ Notable changes to the TTSRoad Android client.
   queue unless a newer listening position has synced from another device. You can pause
   while audio is still buffering. (#593)
 - New chapters confirms before clearing several ready updates across books. Each action
-  shows when it’s working and ignores repeated taps until it finishes. (#593)
+  shows when it’s working and ignores repeated taps until it finishes. Rotating the phone
+  keeps your place in the list while books reload. (#593)
 - Browse keeps tag names like LitRPG intact and holds the list still when you select
   the first tag. A link shared during an import waits until the current book is added. (#593)
 - Changing tabs or opening the player with an unsaved book edit now asks before discarding
   it, even when the title or narration rate is unfinished. Fields scroll above the keyboard
-  without moving the top bar off screen. (#593)
+  without moving the top bar off screen. You can scroll to all the reader settings with
+  larger text. (#593)
 
 ## 0.26.0 — 2026-12-30
 
