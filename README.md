@@ -9,7 +9,6 @@ server — the backend that turns web serials into text-to-speech audiobooks.
 
 [![CI](https://github.com/jonarihen/TTSRoad-App/actions/workflows/ci.yml/badge.svg)](https://github.com/jonarihen/TTSRoad-App/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/jonarihen/TTSRoad-App?label=release&color=e8590c)](https://github.com/jonarihen/TTSRoad-App/releases/latest)
-[![Tests](https://img.shields.io/badge/tests-662-2f9e44)](#testing)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-4c6ef5)](LICENSE)
 
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3.10-7f52ff?logo=kotlin&logoColor=white)
@@ -66,7 +65,11 @@ priorities here are not the usual ones:
 
 | | |
 |---|---|
-| **Offline downloads** | Per-chapter or whole-fiction, with a foreground service, Wi-Fi-only by default, and a storage readout. |
+| **New chapters** | Open Listening → New chapters to see one card per book. Find a title, show only playable books, or open a card for its chapters. Play new starts with the earliest playable update in story order. |
+| **Offline listening** | Home and the book page show how much consecutive audio is ready at your speed, where it ends and which chapter to download next. A cold start can resume through the downloaded run without skipping a missing chapter. |
+| **Downloads** | Download a chapter or the next batch from the first gap. Transfers use Wi-Fi by default. Downloaded read-along text also opens offline. |
+| **Stopped books** | Open DNF or Never again on Home to see your notes and pick a book back up. Requires a server advertising `library_endings` (1.15.1+). |
+| **Portable backups** | Settings → Library & sharing saves positions, bookmarks and Hunt data to a private JSON file you choose. Restoring merges with newer progress on the server. |
 | **Keep chapters ahead** | Optionally keep the next 3/5/10/20 chapters downloaded as you listen. It cleans up behind you and never touches what you downloaded yourself. |
 | **Bookmarks** | The same records the web client shows — including from the car and the notification. |
 | **Find a chapter** | Filter a several-hundred-chapter serial by title or number, on the fiction screen and in the player's queue. |
@@ -229,7 +232,7 @@ ttsroad.sentry.dsn=https://<public-key>@sentry.example.com/<project>
 
 ## Testing
 
-`app/src/test` is a real JVM source set — **662 tests** on JUnit, Robolectric and MockWebServer.
+`./gradlew test` runs the JVM suite in `app/src/test` with JUnit, Robolectric, Compose UI tests and MockWebServer.
 CI runs `./gradlew test lint` on every PR and every push to `main`.
 
 ```bash

@@ -2,6 +2,7 @@ package dk.perspektiva.ttsroad.media
 
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -13,6 +14,8 @@ import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.QueueItem
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -106,7 +109,15 @@ class QueuedFictionEditTest {
         return (0 until timeline.windowCount).map { timeline.getWindow(it, Timeline.Window()).uid }
     }
 
-    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun idle() {
+        // ExoPlayer processes playlist changes on its own looper. A main-only drain
+        // can deliver the first edit's acknowledgements to the listener for the repeat.
+        val processed = CountDownLatch(1)
+        check(Handler(player.playbackLooper).post { processed.countDown() })
+        assertTrue("ExoPlayer did not finish updating the queue", processed.await(10, TimeUnit.SECONDS))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
 
     @Test
     fun `every chapter of the edited book takes the new cover title and author`() {

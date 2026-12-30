@@ -43,6 +43,15 @@ class QueueMediaItemTest {
     ) = TtsRoadMediaItems.queueItem(entry, host)
 
     @Test
+    fun `automatic handoff uses the same restart rule as direct play`() {
+        fun start(row: QueueItem) = item(row)!!.mediaMetadata.extras!!.getDouble("position_seconds")
+        assertEquals(0.0, start(entry.copy(audioDuration = 600.0, positionSeconds = 595.0, isPlayed = true)), 0.0)
+        assertEquals(0.0, start(entry.copy(audioDuration = 600.0, positionSeconds = 580.0)), 0.0)
+        assertEquals(0.0, start(entry.copy(isPlayed = true)), 0.0)
+        assertEquals(120.0, start(entry), 0.0)
+    }
+
+    @Test
     fun `the media id is a chapter id like any other`() {
         // An item played from the queue must be indistinguishable downstream from one played from
         // a fiction, or progress sync and queue expansion stop recognising it.

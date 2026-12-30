@@ -143,6 +143,9 @@ internal class GrowingPlaybackQueue(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
+                    // A planned offline stop is different from waiting for a chapter still
+                    // converting. A reconnect hours later must not start audio on its own.
+                    if (player.offlineStopMessage() != null) player.pause()
                     scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                         refresh(endedEvent = true)
                     }

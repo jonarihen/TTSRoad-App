@@ -2,8 +2,10 @@ package dk.perspektiva.ttsroad.data
 
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -41,13 +43,14 @@ class LibraryCacheOfflineTest {
         dir.deleteRecursively()
     }
 
-    private fun cache(account: String? = "account-a") = LibraryCache(
+    private fun cache(account: String? = "account-a", pending: List<UnsentPosition> = emptyList()) = LibraryCache(
         repository = TtsRoadRepository(
             FakeSessionStore(SessionState(serverUrl = server.url("/").toString(), token = "token")),
         ),
         snapshots = snapshots,
         chapterLists = chapterLists,
         accountKey = { account },
+        unsentPositions = { pending },
     )
 
     private fun LibraryCache.refreshAndSettle(): Cached<LibraryResponse> {
@@ -61,6 +64,106 @@ class LibraryCacheOfflineTest {
             """{"scope":"followed","following_ids":[7],"fictions":[{"id":7,"title":"Book"}],
                "continue_listening":[],"recent_chapters":[],"server_time":"t1"}""",
         )
+
+    private val savedRow = ChapterSummary(
+        id = 42, fictionId = 7, playable = true, audio = AudioInfo(url = "https://example.test/42.mp3"),
+        audioDuration = 900.0, playback = PlaybackInfo(60.0, lastListenedAt = "2026-12-29T04:30:00Z"),
+    )
+
+    @Test
+    fun `cold startup overlays the same pause and rewind on Home and the book`() {
+        val book = FictionSummary(7, "Example")
+        snapshots.write("account-a", LibraryResponse(fictions = listOf(book), continueListening = listOf(savedRow)))
+        chapterLists.write("account-a", 7, false, ChaptersResponse(fiction = book, chapters = listOf(savedRow)))
+        val paused = UnsentPosition(42, 450.0, false, "2026-12-29T05:30:00Z", 7)
+        val rewind = paused.copy(positionSeconds = 0.0, recordedAt = "2026-12-29T05:31:00Z")
+        val caches = listOf(cache(pending = listOf(paused)), cache(pending = listOf(rewind, paused)))
+        server.shutdown()
+        for ((i, cache) in caches.withIndex()) {
+            val home = requireNotNull(cache.refreshAndSettle().value).continueListening.single()
+            cache.ensureChapters(7)
+            val row = runBlocking {
+                withTimeout(10_000) { cache.chapters(7).first { !it.isRefreshing && it.value != null }.value!!.single() }
+            }
+            assertEquals(if (i == 0) 450.0 else 0.0, home.startPositionSeconds, 0.0)
+            assertEquals(home.startPositionSeconds, row.startPositionSeconds, 0.0)
+            assertEquals(7, cache.chapterFiction(7).value?.id)
+        }
+    }
+
+    @Test
+    fun `a car-only download can resume from the phone after a cold start`() {
+        val book = FictionSummary(7, "Example")
+        snapshots.write("account-a", LibraryResponse(fictions = listOf(book), continueListening = listOf(savedRow)))
+        val rows = listOf(savedRow, savedRow.copy(id = 43))
+        chapterLists.write("account-a", 7, true, ChaptersResponse(fiction = book, chapters = rows))
+        val moved = UnsentPosition(43, 75.0, false, "2026-12-29T05:30:00Z", 7)
+        val cache = cache(pending = listOf(moved))
+        server.shutdown()
+        val home = requireNotNull(cache.refreshAndSettle().value).continueListening.single()
+        assertEquals(43, home.resolvedChapterId)
+        assertEquals(75.0, home.startPositionSeconds, 0.0)
+        val list = requireNotNull(cache.refreshChaptersAndSettle().value)
+        assertEquals(75.0, list.last().startPositionSeconds, 0.0)
+    }
+
+    @Test
+    fun `a pause and a transition update Home even without a loaded chapter list`() {
+        snapshots.write("account-a", LibraryResponse(continueListening = listOf(savedRow)))
+        val cache = cache()
+        server.shutdown()
+        cache.refreshAndSettle()
+        cache.applyProgress(7, 42, 450.0, false, "2026-12-29T05:30:00Z")
+        assertEquals(450.0, cache.library.value.value!!.continueListening.single().startPositionSeconds, 0.0)
+        cache.applyProgress(7, 43, 0.0, false, "2026-12-29T05:31:00Z", savedRow.copy(id = 43))
+        cache.applyProgress(7, 42, 899.0, true, "2026-12-29T05:29:00Z")
+        val home = cache.library.value.value!!.continueListening.single()
+        assertEquals(43, home.resolvedChapterId)
+        assertEquals(0.0, home.startPositionSeconds, 0.0)
+    }
+
+    @Test
+    fun `a stopped book stays off Home after a refresh and an offline restart with saved audio`() {
+        val book = FictionSummary(7, "Example")
+        chapterLists.write("account-a", 7, false, ChaptersResponse(fiction = book, chapters = listOf(savedRow)))
+        val pause = UnsentPosition(42, 75.0, false, "2026-12-29T05:30:00Z", 7)
+        val cache = cache(pending = listOf(pause))
+        server.enqueue(libraryJson())
+        assertEquals(42, cache.refreshAndSettle().value!!.continueListening.single().resolvedChapterId)
+
+        server.enqueue(MockResponse().setBody("""{"scope":"followed","following_ids":[],"fictions":[]}"""))
+        cache.applyFollowing(7, false)
+        assertTrue(cache.library.value.value!!.continueListening.isEmpty())
+        val settled = runBlocking { withTimeout(10_000) { cache.library.first { !it.isRefreshing } } }
+        assertNull(settled.error)
+        assertTrue(settled.value!!.continueListening.isEmpty())
+        cache.applyProgress(7, 42, 80.0, false, "2026-12-29T05:31:00Z", savedRow)
+        assertTrue(cache.library.value.value!!.continueListening.isEmpty())
+
+        val cold = cache(pending = listOf(pause.copy(preservePlayed = true)))
+        server.shutdown()
+        val offline = cold.refreshAndSettle()
+        assertTrue(offline.error.orEmpty().startsWith("Saved copy from "))
+        assertTrue(offline.value!!.continueListening.isEmpty())
+    }
+
+    @Test
+    fun `a legacy shelf still promotes a newly heard book but browsing it alone cannot`() = runBlocking {
+        val pause = UnsentPosition(42, 75.0, false, "2026-12-29T05:30:00Z", 7)
+        val library = LibraryResponse(fictions = listOf(FictionSummary(7, "Example")))
+        val home = library.withLocalListening(listOf(pause)) { listOf(savedRow) }
+        assertEquals(75.0, home.continueListening.single().startPositionSeconds, 0.0)
+        val browse = library.copy(scope = LibraryScopeAll)
+        assertEquals(browse, browse.withLocalListening(listOf(pause)) { error("Unfollowed book") })
+    }
+
+    @Test
+    fun `a fresher remote position beats a queued local save even if it is lower`() = runBlocking {
+        val late = UnsentPosition(42, 450.0, false, "2026-12-29T03:30:00Z", 7)
+        val library = LibraryResponse(continueListening = listOf(savedRow))
+        assertEquals(library, library.withLocalListening(listOf(late)) { emptyList() })
+        assertEquals(listOf(savedRow), listOf(savedRow).withUnsent(listOf(late)))
+    }
 
     @Test
     fun `a library that loaded is saved, and a later cold start offline shows it with a notice`() {
@@ -113,6 +216,29 @@ class LibraryCacheOfflineTest {
 
         assertEquals(listOf(70), offline.value?.map { it.resolvedChapterId })
         assertTrue(offline.error.orEmpty().startsWith("Saved copy from "))
+    }
+
+    @Test
+    fun `reconnect clears a visible book's offline warning and restores streaming`() {
+        server.enqueue(chaptersJson())
+        assertNull(cache().refreshChaptersAndSettle().error)
+        val offlineCache = cache()
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(offlineCache.refreshChaptersAndSettle().error.orEmpty().startsWith("Saved copy from "))
+        // Don't refetch every book previously opened while offline.
+        offlineCache.refreshAfterReconnect()
+        assertEquals(2, server.requestCount)
+        server.enqueue(chaptersJson())
+        runBlocking {
+            withTimeout(10_000) {
+                val online = async(start = CoroutineStart.UNDISPATCHED) {
+                    offlineCache.chapters(7).first { it.error == null && !it.isRefreshing }
+                }
+                offlineCache.refreshAfterReconnect()
+                assertEquals(70, online.await().value?.single()?.resolvedChapterId)
+            }
+        }
+        assertEquals(3, server.requestCount)
     }
 
     @Test

@@ -17,8 +17,8 @@ import okio.Buffer
  * file.
  *
  * Like the listening-state backup, nothing here projects the document onto a typed model, because
- * a report from a newer server has to be saved whole. Unlike the backup, it is never parsed into a
- * map either. Moshi reads every JSON number in a map as a Double, so `"version": 1` would be saved
+ * a report from a newer server has to be saved whole. Both exports also avoid generic maps.
+ * Moshi reads every JSON number in a map as a Double, so `"version": 1` would be saved
  * as `1.0`. That is the same value to JavaScript and a different one to anything strict about the
  * schema the file declares.
  */
@@ -144,7 +144,7 @@ private fun isCompleteHuntReport(raw: String): Boolean {
  * them, rather than through a Double or a Long, so `12.0` stays `12.0` and a large integer keeps
  * every digit. The reader's nesting limit bounds the recursion.
  */
-private fun copyJsonValue(reader: JsonReader, writer: JsonWriter) {
+internal fun copyJsonValue(reader: JsonReader, writer: JsonWriter) {
     when (reader.peek()) {
         JsonReader.Token.BEGIN_OBJECT -> {
             reader.beginObject()

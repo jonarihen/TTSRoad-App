@@ -28,6 +28,7 @@ import dk.perspektiva.ttsroad.media.PlaybackFeedbackCommand
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackMessage
 import dk.perspektiva.ttsroad.media.QueuedFictionEdit
 import dk.perspektiva.ttsroad.media.TtsRoadMediaItems
+import dk.perspektiva.ttsroad.media.withOfflineGap
 import dk.perspektiva.ttsroad.media.TtsRoadMediaService
 import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
 import kotlin.math.roundToLong
@@ -77,6 +78,8 @@ data class PlayerUiState(
      */
     val error: String? = null,
     val errorDetails: String? = null,
+    /** The next chapter after a deliberate stop at a missing download. */
+    val offlineGapChapterId: Int? = null,
 )
 
 /**
@@ -223,16 +226,18 @@ class PlaybackController internal constructor(
     }
 
     suspend fun play(chapter: ChapterSummary, fiction: FictionSummary? = chapter.fiction) {
-        val serverUrl = tokenStore.current().serverUrl
-        val item = TtsRoadMediaItems.chapter(chapter, fiction, serverUrl) ?: return
+        val owner = tokenStore.current()
+        if (!owner.isLoggedIn) return
+        val item = TtsRoadMediaItems.chapter(chapter, fiction, owner.serverUrl) ?: return
         val controller = controllerOrNull() ?: return
-        val startPositionMs = chapter.startPositionSeconds
-            .takeIf { it > 0.0 }
-            ?.let { (it * 1000).roundToLong() }
-            ?: 0L
-
+        currentCoroutineContext().ensureActive()
+        if (!tokenStore.current().isSameSession(owner)) return
+        // Opening the already playing chapter should not seek back to the last 15-second tick.
+        if (controller.isPlaying && controller.currentMediaItem?.mediaId == item.mediaId) return
+        // Continue is a request to resume. The service may already have a newer position
+        // than this Home card. A bookmark or a historical jump still passes an explicit seek.
         queueSnapshot.invalidate()
-        controller.setMediaItem(item, startPositionMs)
+        controller.setMediaItem(item)
         controller.prepare()
         controller.play()
         publishState(controller)
@@ -249,6 +254,7 @@ class PlaybackController internal constructor(
         fiction: FictionSummary? = null,
         startPositionMsOverride: Long? = null,
         expectedSession: SessionState? = null,
+        offlineGap: ChapterSummary? = null,
     ): Boolean {
         val owner = expectedSession ?: tokenStore.current()
         val current = tokenStore.current()
@@ -263,7 +269,7 @@ class PlaybackController internal constructor(
         if (built.isEmpty()) return false
 
         val startIndex = built.indexOfFirst { it.first.resolvedChapterId == startChapterId }
-            .coerceAtLeast(0)
+        if (startIndex < 0) return false
         // A "jump back" passes the exact historical position; otherwise resume where the server says.
         val startPositionMs = startPositionMsOverride
             ?: built[startIndex].first.startPositionSeconds
@@ -278,7 +284,13 @@ class PlaybackController internal constructor(
         currentCoroutineContext().ensureActive()
         val live = tokenStore.current()
         if (!live.isLoggedIn || !live.isSameSession(owner)) return false
-        val ticket = SessionBoundQueue.issue(owner, built.map { it.second }, startIndex, startPositionMs)
+        if (startPositionMsOverride == null && controller.isPlaying &&
+            controller.currentMediaItem?.mediaId == built[startIndex].second.mediaId
+        ) return true
+        val items = built.mapIndexed { index, (_, item) ->
+            if (index == built.lastIndex) item.withOfflineGap(offlineGap) else item
+        }
+        val ticket = SessionBoundQueue.issue(owner, items, startIndex, startPositionMs)
         try {
             queueSnapshot.invalidate()
             val args = Bundle().apply { putString("ticket", ticket) }

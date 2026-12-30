@@ -93,6 +93,21 @@ class NotificationPlaybackTest {
     )
 
     @Test
+    fun `Play new follows the actual queue order and skips entries without audio`() = runTest {
+        var started = 0
+        val order = response.copy(chapters = response.chapters.reversed())
+        assertTrue(playNotificationChapters(7, setOf(103, 102, 104), session, { order }, { true }) { queue, id ->
+            started = id
+            assertEquals(listOf(104, 102, 101), queue.chapters.map { it.resolvedChapterId })
+            true
+        })
+        assertEquals(104, started)
+        assertFalse(playNotificationChapters(7, setOf(103), session, { response }, { true }) { _, _ ->
+            error("A removed chapter must not silently start chapter one")
+        })
+    }
+
+    @Test
     fun `Play loads fiction queue and starts exact chapter with subsequent chapters retained`() = runTest {
         var queued: ChaptersResponse? = null
         var start = 0

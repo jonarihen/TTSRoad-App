@@ -137,6 +137,7 @@ class NewChaptersRetryTest {
                     state = state,
                     repository = repository,
                     onPlay = {},
+                    onSelectBook = {},
                     onOpenFiction = {},
                 )
             }

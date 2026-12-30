@@ -266,10 +266,6 @@ import dk.perspektiva.ttsroad.data.FeedsResponse
 import dk.perspektiva.ttsroad.data.LibraryFeed
 import dk.perspektiva.ttsroad.data.LibraryProgress
 import dk.perspektiva.ttsroad.data.LibraryScopeAll
-import dk.perspektiva.ttsroad.data.listeningStateFileName
-import dk.perspektiva.ttsroad.data.listeningStateImportSummary
-import dk.perspektiva.ttsroad.data.listeningStateJson
-import dk.perspektiva.ttsroad.data.parseListeningStateJson
 import dk.perspektiva.ttsroad.data.LoginResult
 import dk.perspektiva.ttsroad.data.MaintenanceResponse
 import dk.perspektiva.ttsroad.data.PollScope
@@ -337,12 +333,13 @@ import dk.perspektiva.ttsroad.data.voiceRateProblem
 import dk.perspektiva.ttsroad.data.withNarration
 import dk.perspektiva.ttsroad.download.ChapterDownload
 import dk.perspektiva.ttsroad.download.ChapterDownloadState
-import dk.perspektiva.ttsroad.download.DownloadBatchSize
+import dk.perspektiva.ttsroad.download.OfflineListening
 import dk.perspektiva.ttsroad.download.FictionDownloadSummary
 import dk.perspektiva.ttsroad.download.fictionDownloadSummary
 import dk.perspektiva.ttsroad.download.formatStorageSize
-import dk.perspektiva.ttsroad.download.handledChapterIds
-import dk.perspektiva.ttsroad.download.nextChaptersToDownload
+import dk.perspektiva.ttsroad.download.chapterIn
+import dk.perspektiva.ttsroad.download.offlineListening
+import dk.perspektiva.ttsroad.download.offlineStartIn
 import dk.perspektiva.ttsroad.download.streamingCacheChoiceLabel
 import dk.perspektiva.ttsroad.media.PronunciationReportOutcome
 import dk.perspektiva.ttsroad.media.pronunciationReportOutcomeFor
@@ -357,6 +354,7 @@ import dk.perspektiva.ttsroad.nav.navigateTo
 import dk.perspektiva.ttsroad.nav.popScreen
 import dk.perspektiva.ttsroad.nav.readerFollowTarget
 import dk.perspektiva.ttsroad.nav.replaceTop
+import dk.perspektiva.ttsroad.nav.rememberNavigationStack
 import dk.perspektiva.ttsroad.nav.rootBackStack
 import dk.perspektiva.ttsroad.nav.saveKey
 import dk.perspektiva.ttsroad.nav.switchToRoot
@@ -413,6 +411,7 @@ import dk.perspektiva.ttsroad.update.UpdatePreferences
 import dk.perspektiva.ttsroad.update.UpdateState
 import dk.perspektiva.ttsroad.update.shouldAnnounceUpdate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -540,8 +539,8 @@ private fun TtsRoadApp(
     val updateState by updateManager.state.collectAsStateWithLifecycle()
     val recoveryCodesOwner = LocalRecoveryCodesOwner.current
     val recoveryCodesState by recoveryCodesOwner.state.collectAsStateWithLifecycle()
-    var backStack by remember { mutableStateOf(rootBackStack) }
-    var openPlayerPending by remember { mutableStateOf(startOnPlayer) }
+    var discoveryFinished by remember { mutableStateOf(false) }
+    var openPlayerPending by rememberSaveable { mutableStateOf(startOnPlayer) }
 
     // Denial is not an error path: playback still works, and Settings explains what is missing.
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -557,6 +556,7 @@ private fun TtsRoadApp(
             // gated by the time there is anything to gate. Never throws; an older or unreachable
             // server resolves to the baseline and the ordinary flow continues.
             repository.refreshCurrentCapabilities()
+            discoveryFinished = true
             // Strictly after discovery: the preferences client is gated on the capability, so
             // pulling first would always see it false and skip. Adopts only what the account holds
             // and this phone does not, and answers null rather than throwing on an older server.
@@ -573,7 +573,7 @@ private fun TtsRoadApp(
             }
         },
         onSignedOut = {
-            backStack = rootBackStack
+            discoveryFinished = false
             playbackController.stop()
             playbackController.release()
             // The cache outlives the composition, so signing out has to empty it explicitly —
@@ -584,6 +584,8 @@ private fun TtsRoadApp(
             // the same account. Explicit logout and a different-account login drop it (#311).
         },
     )
+
+    var backStack by rememberNavigationStack(session)
 
     LaunchedEffect(openPlayerRequests) {
         openPlayerRequests.collect { openPlayerPending = true }
@@ -665,8 +667,8 @@ private fun TtsRoadApp(
         notificationCapabilitiesResolved, notificationRoutes.lifetime,
     )
     LaunchedEffect(notificationCapabilities, notificationCapabilitiesResolved, session?.isLoggedIn) {
-        if (session != null && !canUseChapterNotifications(notificationCapabilities, session, notificationCapabilitiesResolved)) {
-            backStack = backStack.filterNot { it == AppScreen.NewChapters }.ifEmpty { rootBackStack }
+        if (session != null && notificationCapabilitiesResolved && !canUseChapterNotifications(notificationCapabilities, session, notificationCapabilitiesResolved)) {
+            backStack = backStack.filterNot { it == AppScreen.NewChapters || it is AppScreen.NewChapterBook }.ifEmpty { rootBackStack }
         }
     }
 
@@ -707,6 +709,8 @@ private fun TtsRoadApp(
                     backStack = backStack.withFiction(it)
                     playbackController.adoptFictionEdit(it)
                 },
+                onFictionRestored = { backStack = backStack.withFiction(it) },
+                discoveryFinished = discoveryFinished,
                 onBack = { backStack = backStack.popScreen() },
                 repository = repository,
                 playbackController = playbackController,
@@ -1165,6 +1169,8 @@ internal fun MainScaffold(
     repository: TtsRoadRepository,
     playbackController: PlaybackController,
     newChapters: NewChaptersState,
+    onFictionRestored: (FictionSummary) -> Unit = onFictionUpdated,
+    discoveryFinished: Boolean = true,
 ) {
     val context = LocalContext.current
     // Chapters playback went on to finish after the moment just jumped back to, by fiction (#342).
@@ -1174,7 +1180,10 @@ internal fun MainScaffold(
     var playedAfterJump by remember { mutableStateOf<Map<Int, Set<Int>>>(emptyMap()) }
     // Saved UI state (scroll offsets, search text) is kept per stack entry, so returning to a
     // screen lands where it was left. Dropping an entry drops its state with it.
-    val stateHolder = rememberSaveableStateHolder()
+    // The launcher keys and editor drafts belong to this login. Keep the current scaffold
+    // through a password rotation, but reject another login's saved registry after recreation.
+    val owner = remember(session.username, session.serverInstanceId) { notificationSessionKey(session) }
+    val stateHolder = androidx.compose.runtime.key(owner) { rememberSaveableStateHolder() }
     val popBackStack = {
         stateHolder.removeState(screen.saveKey)
         onBack()
@@ -1224,6 +1233,14 @@ internal fun MainScaffold(
         AppScreen.Wrapped -> "Wrapped"
         AppScreen.Logs -> "Server log"
         AppScreen.NewChapters -> "New chapters"
+        is AppScreen.NewChapterBook -> "Book updates"
+    }
+
+    // The short offline queue ends before the missing chapter. Open the full book
+    // so the listener can fill the gap or explicitly pick a later saved chapter.
+    val gapBookId = playerState.fictionId?.takeIf { playerState.offlineGapChapterId != null }
+    val openGapBook: (() -> Unit)? = gapBookId?.let { id ->
+        { onScreenChange(AppScreen.Fiction(FictionSummary(id, playerState.fictionTitle.orEmpty()), reload = true)) }
     }
 
     Scaffold(
@@ -1245,6 +1262,7 @@ internal fun MainScaffold(
                             playbackController = playbackController,
                             skipIntervalMs = skipIntervalMs,
                             onExpand = { onScreenChange(AppScreen.Player) },
+                            onOpenGapBook = openGapBook?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == gapBookId },
                         )
                     }
                 } else {
@@ -1253,6 +1271,15 @@ internal fun MainScaffold(
             )
         },
     ) { padding ->
+        val restoreId = when (screen) {
+            is AppScreen.Fiction -> screen.fiction.id.takeIf { screen.reload }
+            is AppScreen.FictionEdit -> screen.fiction.id.takeIf { screen.reload }
+            else -> null
+        }
+        if (restoreId != null) {
+            RestoreBook(padding, restoreId, discoveryFinished, onFictionRestored)
+            return@Scaffold
+        }
         stateHolder.SaveableStateProvider(screen.saveKey) {
             when (screen) {
                 AppScreen.Library -> LibraryScreen(
@@ -1331,6 +1358,7 @@ internal fun MainScaffold(
                     onOpenReader = { onScreenChange(it) },
                     onOpenQueue = { onScreenChange(AppScreen.Queue) },
                     playedAfterJump = playedAfterJump,
+                    onOpenGapBook = openGapBook,
                     onUnmarkOffer = { playedAfterJump = it },
                 )
 
@@ -1407,14 +1435,16 @@ internal fun MainScaffold(
                     repository = repository,
                 )
 
-                AppScreen.NewChapters -> if (canUseChapterNotifications(scaffoldCapabilities, session, scaffoldCapabilitiesResolved)) NewChaptersScreen(
+                AppScreen.NewChapters, is AppScreen.NewChapterBook -> if (canUseChapterNotifications(scaffoldCapabilities, session, scaffoldCapabilitiesResolved)) NewChaptersScreen(
                     padding = padding,
                     state = newChapters,
                     repository = repository,
-                    onPlay = { entry ->
-                        // Failures propagate to the screen, which shows them inline (#348).
-                        val played = playNotificationChapter(
-                            route = NotificationRoute.Play(entry.fiction.id, entry.chapter.id),
+                    selectedKey = (screen as? AppScreen.NewChapterBook)?.groupKey,
+                    onSelectBook = { onScreenChange(AppScreen.NewChapterBook(it)) },
+                    onPlay = { entries ->
+                        val played = playNotificationChapters(
+                            fictionId = entries.first().fiction.id,
+                            chapterIds = entries.mapTo(mutableSetOf()) { it.chapter.id },
                             session = session,
                             load = { repository.chapters(it, playableOnly = true) },
                             stillAllowed = {
@@ -1439,9 +1469,38 @@ internal fun MainScaffold(
                         val resp = repository.chapters(entry.fiction.id, playableOnly = false)
                         onScreenChange(AppScreen.Fiction(resp.fiction))
                     },
-                )
+                ) else {
+                    RestoreChapterNotices(padding, discoveryFinished && !scaffoldCapabilitiesResolved) {
+                        repository.recoverDiscovery()
+                    }
+                }
             }
         }
+    }
+}
+
+/** An offline start can restore this page before we know whether the server supports it. */
+@Composable
+internal fun RestoreChapterNotices(padding: PaddingValues, offline: Boolean, retry: suspend () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    if (!offline || checking) {
+        LoadingPane(padding)
+    } else {
+        ErrorPane(
+            padding = padding,
+            message = "Reconnect to check for new chapters.",
+            onRetry = {
+                checking = true
+                scope.launch {
+                    try {
+                        retry()
+                    } finally {
+                        checking = false
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -1457,6 +1516,9 @@ internal fun LibraryScreen(
     val context = LocalContext.current
     val cache = remember { ServiceLocator.libraryCache(context) }
     val state by cache.library.collectAsStateWithLifecycle()
+    val repository = remember { ServiceLocator.repository(context) }
+    val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
+    var stoppedShelf by rememberSaveable { mutableStateOf<BookEnding?>(null) }
 
     // The shelf's order, shared with browse rather than stored separately. Someone who has chosen
     // "New chapters first" has chosen it for their books, not for one screen, and two independent
@@ -1553,6 +1615,7 @@ internal fun LibraryScreen(
                                         }
                                     },
                                 )
+                                HomeOfflineListening(hero, playbackController, LocalServerUrl.current)
                                 if (library.continueListening.size > 1) {
                                     HorizontalChapterRail(
                                         chapters = library.continueListening.drop(1),
@@ -1604,7 +1667,30 @@ internal fun LibraryScreen(
                             }
                         }
                     }
+                    if (capabilities.libraryEndings) item(key = "endings") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionHeader(kicker = "04", title = "Stopped books")
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BookEnding.entries.forEach { ending ->
+                                    OutlinedButton(
+                                        onClick = { stoppedShelf = ending },
+                                        shape = RectangleShape,
+                                        modifier = Modifier.heightIn(min = MinTouchTargetSize),
+                                    ) { Text(labelCase(ending.title)) }
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            if (capabilities.libraryEndings) stoppedShelf?.let { ending ->
+                StoppedBooksSheet(
+                    ending = ending,
+                    repository = repository,
+                    onOpen = { stoppedShelf = null; onOpenFiction(it) },
+                    onPickedUp = { cache.applyFollowing(it, true) },
+                    onDismiss = { stoppedShelf = null },
+                )
             }
             if (sortSheetOpen) {
                 FictionSortSheet(
@@ -1855,9 +1941,9 @@ private fun FictionScreen(
                 when (val result = repository.exportEbook(fiction.id)) {
                     is EbookExportResult.Ready -> result.body.use { body ->
                         withContext(Dispatchers.IO) {
-                            context.contentResolver.openOutputStream(uri)?.use { output ->
+                            writeReplacing(context.contentResolver, uri) { output ->
                                 body.byteStream().use { input -> input.copyTo(output) }
-                            } ?: error("Could not open the selected file")
+                            }
                         }
                         maintenanceNote = result.filename?.let { "Saved $it." } ?: "EPUB saved."
                     }
@@ -1991,7 +2077,6 @@ private fun FictionScreen(
                     updatedAt = java.time.Instant.now().toString(),
                 )
                 cache.applyFollowing(fiction.id, response.following)
-                cache.refreshLibrary()
                 huntMemoryRefresh++
                 // A stop for everyone changed the book itself: pull it so its pause shows.
                 if (choice.request.stopForEveryone) cache.refreshChapters(fiction.id, quiet = true)
@@ -2016,7 +2101,6 @@ private fun FictionScreen(
                 val response = repository.pickUpBook(fiction.id, resumeDownloads) ?: return@launch
                 huntMemory = null
                 cache.applyFollowing(fiction.id, response.following)
-                cache.refreshLibrary()
                 if (resumeDownloads) cache.refreshChapters(fiction.id, quiet = true)
                 maintenanceNote = pickUpDoneMessage(response)
             } catch (e: CancellationException) {
@@ -2066,13 +2150,36 @@ private fun FictionScreen(
                 chapters.chapterView(filter, ascending, chapterQuery)
             }
             val rowKeys = remember(visible) { visible.chapterRowKeys() }
-            val currentChapterId = playerState.queue.getOrNull(playerState.currentIndex)
-                ?.let { TtsRoadMediaIds.chapterId(it.mediaId) }
-            // Where a batch download starts: what is playing, else where RESUME would start, else
-            // the top of the fiction.
-            val downloadStartId = currentChapterId ?: remember(chapters) {
-                resumeChapterIn(chapters.filter { it.audio != null })?.resolvedChapterId
+            val currentChapterId = playerState.chapterIn(fiction.id)
+            val speed = bookSpeed(fiction.id)
+            val startId = playerState.offlineStartIn(fiction.id)
+            val offline = remember(chapters, downloadState, startId, staleChapters) {
+                offlineListening(chapters, downloadState, startId, staleChapters)
             }
+            fun playFromBook(chapter: ChapterSummary) {
+                val id = chapter.resolvedChapterId
+                val connected = context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null
+                val local = if (!connected || chapterState.error != null) {
+                    offlineListening(chapters, downloadState, id)
+                } else null
+                if (local != null && local.available.isEmpty()) {
+                    error = "This chapter is not downloaded. Reconnect and refresh, or choose another downloaded chapter."
+                    return
+                }
+                scope.launch {
+                    error = null
+                    // Always take reading order, independent of filters or a reversed chapter list.
+                    val installed = playbackController.playQueue(
+                        chapters = local?.available ?: chapters,
+                        startChapterId = id,
+                        fiction = fiction,
+                        expectedSession = session,
+                        offlineGap = local?.gap,
+                    )
+                    if (installed) onOpenPlayer() else error = "Could not start this chapter."
+                }
+            }
+
             // Row index inside [visible]; the header occupies list index 0, so rows are offset by 1.
             val currentRow = remember(visible, currentChapterId) {
                 if (currentChapterId == null) -1 else visible.indexOfFirst { it.resolvedChapterId == currentChapterId }
@@ -2121,12 +2228,7 @@ private fun FictionScreen(
                         FictionDetailHeader(
                             fiction = shownFiction,
                             chapters = chapters,
-                            onPlay = { chapter ->
-                                scope.launch {
-                                    playbackController.playQueue(chapters, chapter.resolvedChapterId, fiction)
-                                    onOpenPlayer()
-                                }
-                            },
+                            onPlay = ::playFromBook,
                             // Nothing to open for a reader when there is no cover; an admin still
                             // gets the door, because that is where one is chosen.
                             onOpenCover = if (
@@ -2198,7 +2300,11 @@ private fun FictionScreen(
                             // player keeps their positions current, so the time remaining moves
                             // as you listen instead of when HOME or BROWSE is next refreshed.
                             listeningSummary = remember(chapters) { fictionListeningSummary(chapters) },
-                            playbackSpeed = playerState.speed,
+                            playbackSpeed = speed,
+                            offline = offline,
+                            livePositionMs = playerState.positionMs.takeIf {
+                                currentChapterId != null && currentChapterId == offline?.start?.resolvedChapterId
+                            },
                             isMaintaining = isMaintaining,
                             // Admin-only, because the server's route is. The count above it is not
                             // gated — a non-admin still sees that something failed, they just
@@ -2231,18 +2337,8 @@ private fun FictionScreen(
                             } else {
                                 null
                             },
-                            onDownloadNext = {
-                                // Start where the listener is, not at chapter one — the point of the
-                                // batch is the drive ahead of them.
-                                downloads.download(
-                                    nextChaptersToDownload(
-                                        chapters = chapters,
-                                        alreadyHandled = handledChapterIds(chapters, downloadState),
-                                        limit = DownloadBatchSize,
-                                        startChapterId = downloadStartId,
-                                    ),
-                                    serverUrl,
-                                )
+                            onDownloadNext = offline?.let { plan ->
+                                { downloads.download(plan.batch, serverUrl) }
                             },
                         )
                         error?.let {
@@ -2315,13 +2411,7 @@ private fun FictionScreen(
                             chapter = chapter,
                             fiction = fiction,
                             isCurrent = chapter.resolvedChapterId == currentChapterId,
-                            onPlay = {
-                                scope.launch {
-                                    // Queue the fiction in reading order, not the filtered/sorted view.
-                                    playbackController.playQueue(chapters, chapter.resolvedChapterId, fiction)
-                                    onOpenPlayer()
-                                }
-                            },
+                            onPlay = { playFromBook(chapter) },
                             onMarkPlayed = { played -> mark(listOf(chapter.resolvedChapterId), played) },
                             onLongPress = { bulkTarget = chapter },
                             download = downloadState[TtsRoadMediaIds.chapter(chapter.resolvedChapterId)],
@@ -2348,20 +2438,16 @@ private fun FictionScreen(
                                     else -> downloads.download(chapter, serverUrl)
                                 }
                             },
-                            // Two gates: the server has read-along, and this chapter is not known
-                            // to be untimed. Both live in readAlongAvailability.
-                            onOpenReader = readAlongAvailability(capabilities, chapter)
-                                .takeIf { it.offersReader }
-                                ?.let {
-                                    {
-                                        onOpenReader(
-                                            AppScreen.Reader(
-                                                chapterId = chapter.resolvedChapterId,
-                                                title = chapter.resolvedTitle,
-                                            ),
-                                        )
-                                    }
-                                },
+                            onOpenReader = if (
+                                readAlongAvailability(capabilities, chapter).offersReader ||
+                                canReadPinned(
+                                    repository,
+                                    chapter.resolvedChapterId,
+                                    downloadState[TtsRoadMediaIds.chapter(chapter.resolvedChapterId)]?.state,
+                                )
+                            ) {
+                                { onOpenReader(AppScreen.Reader(chapter.resolvedChapterId, chapter.resolvedTitle)) }
+                            } else null,
                         )
                     }
                     // A list that filtered down to nothing needs to say so. Silence here reads as a
@@ -3454,7 +3540,12 @@ internal fun PlayerScreenBody(
         }
         playerState.error?.let { message ->
             Spacer(modifier = Modifier.height(12.dp))
-            PlaybackErrorBanner(message = message, details = playerState.errorDetails, onRetry = onRetry)
+            PlaybackErrorBanner(
+                message = message,
+                details = playerState.errorDetails,
+                actionLabel = if (playerState.offlineGapChapterId != null) "Open book" else "Retry",
+                onRetry = onRetry,
+            )
         }
         actionFeedback?.let { feedback ->
             MetaText(
@@ -3746,6 +3837,7 @@ private fun PlayerScreen(
     skipIntervalMs: Long,
     onOpenReader: (AppScreen.Reader) -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenGapBook: (() -> Unit)?,
     playedAfterJump: Map<Int, Set<Int>>,
     onUnmarkOffer: (Map<Int, Set<Int>>) -> Unit,
 ) {
@@ -3852,7 +3944,7 @@ private fun PlayerScreen(
         skipIntervalMs = skipIntervalMs,
         sleepTimerState = sleepTimerState,
         actionFeedback = displayedFeedback,
-        canRead = capabilities.readAlong && playingChapterId != null,
+        canRead = playingChapterId != null && (capabilities.readAlong || canReadPinned(repository, playingChapterId)),
         canBookmark = capabilities.bookmarks && playingChapterId != null,
         canReportPronunciation = capabilities.pronunciationReports && playingChapterId != null,
         canJumpBack = jumpBackOptions.isNotEmpty(),
@@ -3863,7 +3955,7 @@ private fun PlayerScreen(
         } else {
             null
         },
-        onRetry = playbackController::retry,
+        onRetry = onOpenGapBook ?: playbackController::retry,
         onSeek = playbackController::seekTo,
         onPreviousChapter = playbackController::skipToPreviousChapter,
         onSkipBack = { playbackController.skipBy(-skipIntervalMs) },
@@ -4948,7 +5040,6 @@ internal fun SettingsScreen(
     var feeds by remember { mutableStateOf<FeedsResponse?>(null) }
     var feedsError by remember { mutableStateOf<String?>(null) }
     var confirmRotateFeed by remember { mutableStateOf(false) }
-    var backupNote by remember { mutableStateOf<String?>(null) }
     // Emptying the shelf (#179). The count is loaded when the button is pressed rather than on
     // entry, for the same reason the feed list is: this screen is opened to read a version number
     // far more often than to do any of this, and the confirmation is the only thing that needs it.
@@ -4957,8 +5048,6 @@ internal fun SettingsScreen(
     var unsyncedAtSignOut by remember { mutableStateOf<Int?>(null) }
     var shelfCount by remember { mutableStateOf<Int?>(null) }
     var shelfNote by remember { mutableStateOf<String?>(null) }
-    var backupError by remember { mutableStateOf<String?>(null) }
-    var isBackupBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(capabilities.feedUrls, category) {
         feeds = if (!capabilities.feedUrls || category != SettingsCategory.Library) {
@@ -4985,63 +5074,6 @@ internal fun SettingsScreen(
             runCatching { repository.audiobookExports() }
                 .onFailure { exportsError = it.userMessage("Could not load the export list") }
                 .getOrNull()
-        }
-    }
-
-    /**
-     * Write the account's listening state to a file the user chose (#116).
-     *
-     * A document the *user* picks rather than a share sheet, and rather than the app's own storage:
-     * the point of a backup is surviving this install, so it has to land somewhere the app cannot
-     * take with it when it is uninstalled.
-     */
-    val saveListeningState = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            isBackupBusy = true
-            backupError = null
-            backupNote = null
-            runCatching {
-                val document = repository.exportListeningState()
-                    ?: error("This server cannot export listening state.")
-                // Serialised with the same Moshi vocabulary it was parsed with, so a document from
-                // a newer server round-trips whole rather than being trimmed to known fields.
-                val json = listeningStateJson(document)
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
-                        ?: error("Could not write to that file.")
-                }
-            }
-                .onSuccess { backupNote = "Saved." }
-                .onFailure { backupError = it.userMessage("Could not save your listening state") }
-            isBackupBusy = false
-        }
-    }
-
-    /** Read a saved document back and post it. Merged server-side, never destructive. */
-    val restoreListeningState = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            isBackupBusy = true
-            backupError = null
-            backupNote = null
-            runCatching {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
-                        ?: error("Could not open that file.")
-                }
-                val document = parseListeningStateJson(text)
-                    ?: error("That file is not a listening-state backup.")
-                repository.importListeningState(document)
-                    ?: error("This server cannot restore listening state.")
-            }
-                .onSuccess { backupNote = listeningStateImportSummary(it) }
-                .onFailure { backupError = it.userMessage("Could not restore that backup") }
-            isBackupBusy = false
         }
     }
 
@@ -5650,47 +5682,7 @@ internal fun SettingsScreen(
         // The phone writes most of that state and could not save a copy of it (#116).
         if (category == SettingsCategory.Library && capabilities.listeningStateBackup) {
             SettingsSectionHeader(SettingsSection.ListeningState)
-            AarisCard {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    MetaText(
-                        text = "Every position and bookmark on your account, in one file. Audio " +
-                            "can always be made again; where you are in a four-hundred-chapter " +
-                            "book cannot.",
-                        color = AarisColor.Dim,
-                    )
-                    backupError?.let { ErrorLine(it) }
-                    backupNote?.let { MetaText(text = it, color = AarisColor.Ok) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { saveListeningState.launch(listeningStateFileName()) },
-                            enabled = !isBackupBusy,
-                            shape = RectangleShape,
-                        ) {
-                            Text(labelCase("Save a copy"))
-                        }
-                        OutlinedButton(
-                            // Not restricted to application/json: a file manager that stored the
-                            // backup as octet-stream would otherwise be unable to hand it back, and
-                            // the parse below is what actually decides whether a file is one.
-                            onClick = { restoreListeningState.launch(arrayOf("*/*")) },
-                            enabled = !isBackupBusy,
-                            shape = RectangleShape,
-                        ) {
-                            Text(labelCase("Restore"))
-                        }
-                    }
-                    MetaText(
-                        text = "Restoring merges: a position only ever moves forward and bookmarks " +
-                            "are added, so an old backup cannot undo newer listening.",
-                        color = AarisColor.Dim,
-                    )
-                }
-            }
+            ListeningStateSettings(repository, session)
         }
 
         // The Fiction Hunt report (#566), beside the backup because it is the other file this
@@ -6554,11 +6546,11 @@ private fun QueueScreen(
             error = null
             runCatching {
                 val response = repository.chapters(item.fictionId, playableOnly = true)
-                playbackController.playQueue(
+                check(playbackController.playQueue(
                     chapters = response.chapters,
                     startChapterId = item.chapterId,
                     fiction = response.fiction,
-                )
+                )) { "That chapter is no longer available." }
             }
                 .onSuccess { onOpenPlayer() }
                 .onFailure { error = it.userMessage("Could not play that chapter") }
@@ -7193,6 +7185,7 @@ private fun MiniPlayerBar(
     playbackController: PlaybackController,
     skipIntervalMs: Long,
     onExpand: () -> Unit,
+    onOpenGapBook: (() -> Unit)?,
 ) {
     val fraction = if (state.durationMs > 0) state.positionMs.toFloat() / state.durationMs else 0f
     Column(
@@ -7204,7 +7197,7 @@ private fun MiniPlayerBar(
         ThinProgress(fraction = fraction, modifier = Modifier.fillMaxWidth(), height = 2.dp)
         // The mini bar is the only player surface visible on the library and fiction screens, so a
         // stream that died has to be visible from here too — otherwise playback just looks stopped.
-        state.error?.let { message ->
+        state.error?.takeUnless { state.offlineGapChapterId != null && onOpenGapBook == null }?.let { message ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -7217,7 +7210,9 @@ private fun MiniPlayerBar(
                     color = AarisColor.Danger,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = playbackController::retry) { Text(labelCase("Retry")) }
+                TextButton(onClick = onOpenGapBook ?: playbackController::retry) {
+                    Text(labelCase(if (onOpenGapBook != null) "Open book" else "Retry"))
+                }
             }
         }
         Row(
@@ -7252,7 +7247,12 @@ private fun MiniPlayerBar(
  * manual escalation, not the first line of defence.
  */
 @Composable
-internal fun PlaybackErrorBanner(message: String, details: String? = null, onRetry: () -> Unit) {
+internal fun PlaybackErrorBanner(
+    message: String,
+    details: String? = null,
+    actionLabel: String = "Retry",
+    onRetry: () -> Unit,
+) {
     AarisCard {
         Column {
             Row(
@@ -7266,7 +7266,7 @@ internal fun PlaybackErrorBanner(message: String, details: String? = null, onRet
                     color = AarisColor.Danger,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onRetry) { Text(labelCase("Retry")) }
+                TextButton(onClick = onRetry) { Text(labelCase(actionLabel)) }
             }
             ErrorDetails(details = details, modifier = Modifier.padding(horizontal = 16.dp))
         }
@@ -7614,9 +7614,9 @@ internal fun ChapterRow(
     isStale: Boolean = false,
 ) {
     val playable = chapter.audio != null
-    val isPlayed = chapter.playback?.isPlayed == true
+    val isPlayed = chapter.resolvedIsPlayed
     Column {
-        Row(
+        ChapterRowLayout(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(if (isCurrent) AarisColor.BgHover else Color.Transparent)
@@ -7629,62 +7629,58 @@ internal fun ChapterRow(
                     onLongClick = onLongPress,
                 )
                 .padding(horizontal = 4.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MetaText(
-                text = chapterNumberLabel(chapter),
-                color = if (isCurrent) AarisColor.Accent else AarisColor.Dim,
-                modifier = Modifier.width(44.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = chapter.resolvedTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (playable) AarisColor.Ink else AarisColor.Dim,
-                    // Two lines: at 200 % font one line held barely a word of the title (#354).
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            details = {
+                MetaText(
+                    text = chapterNumberLabel(chapter),
+                    color = if (isCurrent) AarisColor.Accent else AarisColor.Dim,
+                    modifier = Modifier.width(44.dp),
                 )
-                val meta = listOfNotNull(
-                    chapter.audioDurationLabel,
-                    chapter.playback?.remainingLabel?.let { "$it left" }
-                        ?: chapter.resumeTimeLabel?.let { "$it in" },
-                    downloadMetaLabel(download, isStale),
-                ).joinToString("  ·  ")
-                if (meta.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    MetaText(
-                        text = meta,
-                        // "Offline" earns the green; "Outdated copy" must not wear it. A stale
-                        // download is still available offline, so the same branch would otherwise
-                        // colour a warning as a success (#109).
-                        color = when {
-                            download?.state?.isAvailableOffline != true -> AarisColor.Dim
-                            isStale -> AarisColor.Warning
-                            else -> AarisColor.Ok
-                        },
-                    )
-                }
-                // Why it cannot be played, in a listener's words, with the pipeline's own words and
-                // the server's message one tap away (#488). A list of rows reading "FAILED" and
-                // nothing else is what #106 was filed about; the server's message is still how an
-                // admin tells a locked chapter from a broken one, it just no longer greets everyone.
-                chapter.statusSentence?.let { sentence ->
-                    Spacer(modifier = Modifier.height(2.dp))
-                    MetaText(
-                        text = sentence,
-                        color = if (chapter.hasError) AarisColor.Danger else AarisColor.Dim,
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = chapter.resolvedTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (playable) AarisColor.Ink else AarisColor.Dim,
+                        // Two lines: at 200 % font one line held barely a word of the title (#354).
                         maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    ErrorDetails(details = chapter.statusDetail)
+                    val meta = listOfNotNull(
+                        chapter.audioDurationLabel,
+                        chapter.playback?.remainingLabel?.let { "$it left" }
+                            ?: chapter.resumeTimeLabel?.let { "$it in" },
+                        downloadMetaLabel(download, isStale),
+                    ).joinToString("  ·  ")
+                    if (meta.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        MetaText(
+                            text = meta,
+                            // "Offline" earns the green; "Outdated copy" must not wear it. A stale
+                            // download is still available offline, so the same branch would otherwise
+                            // colour a warning as a success (#109).
+                            color = when {
+                                download?.state?.isAvailableOffline != true -> AarisColor.Dim
+                                isStale -> AarisColor.Warning
+                                else -> AarisColor.Ok
+                            },
+                        )
+                    }
+                    // Why it cannot be played, in a listener's words, with the pipeline's own words and
+                    // the server's message one tap away (#488). A list of rows reading "FAILED" and
+                    // nothing else is what #106 was filed about; the server's message is still how an
+                    // admin tells a locked chapter from a broken one, it just no longer greets everyone.
+                    chapter.statusSentence?.let { sentence ->
+                        Spacer(modifier = Modifier.height(2.dp))
+                        MetaText(
+                            text = sentence,
+                            color = if (chapter.hasError) AarisColor.Danger else AarisColor.Dim,
+                            maxLines = 2,
+                        )
+                        ErrorDetails(details = chapter.statusDetail)
+                    }
                 }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            // No spacers between the actions any more. Each is a 48 dp target around a 36 dp glyph
-            // (#104), so there is already 12 dp of clear space between two drawn buttons; keeping
-            // the old 8 dp gaps as well would take 24 dp off the title for no visible benefit, and
-            // this row is on a 320 dp phone.
+            },
+        ) {
             // Offered even for a chapter with no audio yet: the text is worth reading on its own.
             onOpenReader?.let { open ->
                 TransportIconButton(
@@ -7730,9 +7726,7 @@ internal fun ChapterRow(
             // The same sheet the long press opens, as something that can be seen and tapped (#356):
             // "Play next", "Add to queue", "Mark all previous" and "Convert again" were reachable
             // only by a gesture nothing on the row advertised. Unbordered, because it is secondary
-            // to Play. Not on a phone narrower than 360 dp: a fourth 48 dp target there leaves the
-            // title 36 dp, about three letters. The named long press above still reaches the sheet
-            // from TalkBack's actions menu, which is where a narrow phone's screen reader user is.
+            // to Play. The named long press also reaches the sheet on the smallest phones.
             val roomForOverflow = LocalConfiguration.current.screenWidthDp >= ChapterOverflowMinScreenWidthDp
             onLongPress?.takeIf { roomForOverflow }?.let { openActions ->
                 Box(
@@ -7768,7 +7762,7 @@ private const val ImportScanPollMs = 5_000L
 
 private const val ChapterActionsLabel = "Chapter actions"
 
-/** The narrowest screen on which the chapter row's ⋮ still leaves the title readable. */
+/** Use the named long press alone on compact screens. */
 private const val ChapterOverflowMinScreenWidthDp = 360
 
 private fun chapterNumberLabel(chapter: ChapterSummary): String =
@@ -7947,6 +7941,14 @@ internal fun FictionsScreen(
     var serverResults by remember { mutableStateOf<SearchResponse?>(null) }
     var isSearching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
+    var searchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun clearSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        isSearching = false
+        serverResults = null
+        searchError = null
+    }
     // Saveable so the browse position and filter survive a trip into a fiction and back. The text
     // stays session state, unlike the three settings below it: a search is a question being asked
     // now, and restoring last week's would open browse onto a near-empty grid with no visible cause.
@@ -8129,9 +8131,7 @@ internal fun FictionsScreen(
                             value = query,
                             onValueChange = {
                                 query = it
-                                // Typing starts a new question; last answer's results are stale.
-                                serverResults = null
-                                searchError = null
+                                clearSearch()
                             },
                             label = { Text(labelCase("Search title, author or tag")) },
                             singleLine = true,
@@ -8145,15 +8145,23 @@ internal fun FictionsScreen(
                             isSearching = isSearching,
                             error = searchError,
                             onSearch = {
-                                scope.launch {
-                                    isSearching = true
-                                    searchError = null
-                                    runCatching { repository.search(query) }
-                                        .onSuccess { serverResults = it }
-                                        .onFailure {
-                                            searchError = it.userMessage("Search failed")
+                                val term = query
+                                clearSearch()
+                                isSearching = true
+                                searchJob = scope.launch {
+                                    try {
+                                        val owner = repository.currentSession()
+                                        val result = runCatching { repository.search(term) }
+                                        if (term == query && owner.isSameSession(repository.currentSession()) && isActive) {
+                                            result.onSuccess { serverResults = it }
+                                                .onFailure {
+                                                    if (it is CancellationException) throw it
+                                                    searchError = it.userMessage("Search failed")
+                                                }
                                         }
-                                    isSearching = false
+                                    } finally {
+                                        if (isActive) isSearching = false
+                                    }
                                 }
                             },
                             onOpenFiction = { fictionId ->
@@ -8219,6 +8227,21 @@ internal fun FictionsScreen(
                                 onOpen = { sourceSheetOpen = true },
                                 onClear = { scope.launch { browsePrefs.setSources(emptySet()) } },
                             )
+                        }
+                    }
+                    if (query.isNotEmpty() || activeTags.isNotEmpty() || activeSources.isNotEmpty()) {
+                        fullWidthItem(key = "reset-filters") {
+                            TextButton(
+                                onClick = {
+                                    query = ""
+                                    clearSearch()
+                                    scope.launch {
+                                        browsePrefs.clearFilters()
+                                        gridState.scrollToItem(0)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTargetSize),
+                            ) { Text(labelCase("Reset filters")) }
                         }
                     }
                     if (filtered.isEmpty()) {
@@ -8492,6 +8515,7 @@ private fun <T> FilterSheet(
     title: String,
     subtitle: String,
     options: List<T>,
+    searchable: Boolean = false,
     key: (T) -> String,
     label: (T) -> String,
     selected: Set<String>,
@@ -8526,8 +8550,22 @@ private fun <T> FilterSheet(
             color = AarisColor.Muted,
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
         )
+        var filter by rememberSaveable { mutableStateOf("") }
+        if (searchable) {
+            OutlinedTextField(
+                value = filter,
+                onValueChange = { filter = it },
+                label = { Text(labelCase("Find a tag")) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+        }
+        val matches = if (filter.isBlank()) options else options.filter { label(it).contains(filter.trim(), ignoreCase = true) }
         LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-            items(options, key = key) { option ->
+            if (matches.isEmpty()) item {
+                MetaText("No matching tags", color = AarisColor.Muted, modifier = Modifier.padding(20.dp))
+            }
+            items(matches, key = key) { option ->
                 val isChecked = key(option) in selected
                 Row(
                     modifier = Modifier
@@ -8576,6 +8614,7 @@ internal fun TagFilterSheet(
     title = "// Filter by tag",
     subtitle = "// A book has to carry every tag you tick",
     options = tags,
+    searchable = true,
     key = { it },
     label = { it },
     selected = selected,
@@ -9523,6 +9562,8 @@ internal fun FictionDetailHeader(
     chapters: List<ChapterSummary>,
     onPlay: (ChapterSummary) -> Unit,
     downloadSummary: FictionDownloadSummary = FictionDownloadSummary(),
+    offline: OfflineListening? = null,
+    livePositionMs: Long? = null,
     onDownloadNext: (() -> Unit)? = null,
     /** Null on a server without per-user libraries, where there is no shelf to be on. */
     onSetFollowing: ((Boolean) -> Unit)? = null,
@@ -9580,7 +9621,7 @@ internal fun FictionDetailHeader(
     // the largest saved position: on a well-read fiction, the longest chapter ever heard — played,
     // and so replayed from the top (#558).
     val resume = remember(chapters) { resumeChapterIn(chapters.filter { it.audio != null }) }
-    val target = resume ?: chapters.firstOrNull { it.audio != null }
+    val target = offline?.start ?: resume ?: chapters.firstOrNull { it.audio != null }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.Top) {
@@ -9626,7 +9667,7 @@ internal fun FictionDetailHeader(
         // Rank one, and the only one on this screen (#160). Everything below it used to be a
         // full-width band of the same weight, ten of them for an admin, so the control the screen
         // exists for was one rectangle among ten rather than the obvious thing to press.
-        target?.let { chapter ->
+        target?.takeIf { stoppedBanner == null }?.let { chapter ->
             Button(
                 onClick = { onPlay(chapter) },
                 shape = RectangleShape,
@@ -9642,14 +9683,15 @@ internal fun FictionDetailHeader(
         // side by side on a normal phone and wrap rather than truncate on a narrow one, which is
         // the failure #99 already paid for elsewhere. The sentences that used to trail each of
         // these as its own paragraph are still below — they explain the state, not the button.
-        if (onSetFollowing != null || onDownloadNext != null || onMore != null ||
+        val followAction = onSetFollowing.takeIf { stoppedBanner == null }
+        if (followAction != null || onDownloadNext != null || onMore != null ||
             (isFollowing && onNotificationSettings != null)
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                onSetFollowing?.let { setFollowing ->
+                followAction?.let { setFollowing ->
                     OutlinedButton(
                         onClick = { setFollowing(!isFollowing) },
                         enabled = !isFollowBusy,
@@ -9678,12 +9720,10 @@ internal fun FictionDetailHeader(
                 onDownloadNext?.let { download ->
                     OutlinedButton(
                         onClick = download,
-                        enabled = downloadSummary.remaining > 0,
+                        enabled = offline?.batch?.isNotEmpty() ?: (downloadSummary.remaining > 0),
                         shape = RectangleShape,
                     ) {
-                        // The count moved to the line under the row. In a row of three it was the
-                        // label that would not fit, and "12 not downloaded" says it anyway.
-                        Text(if (downloadSummary.remaining > 0) labelCase("Download") else labelCase("Downloaded"))
+                        Text(labelCase(offline?.downloadLabel ?: if (downloadSummary.remaining > 0) "Download" else "Downloaded"))
                     }
                 }
                 onMore?.let { more ->
@@ -9698,7 +9738,7 @@ internal fun FictionDetailHeader(
             }
         }
 
-        onSetFollowing?.let {
+        followAction?.let {
             MetaText(
                 text = if (isFollowing) {
                     "On your library. Unfollowing leaves it on the server."
@@ -9741,6 +9781,9 @@ internal fun FictionDetailHeader(
 
         onDownloadNext?.let {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (offline != null) {
+                    MetaText(offline.description(playbackSpeed, livePositionMs), color = AarisColor.Muted)
+                }
                 MetaText(
                     text = buildString {
                         append("${downloadSummary.downloaded} offline")
@@ -10794,7 +10837,7 @@ internal fun CoverFill(imageUrl: String?, fallback: String, modifier: Modifier, 
 }
 
 @Composable
-private fun CoverThumb(
+internal fun CoverThumb(
     imageUrl: String?,
     fallback: String,
     /** Applied inside the square, so a click on it is bounded by the cover and not by its parent. */

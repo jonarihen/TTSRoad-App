@@ -1,10 +1,14 @@
 package dk.perspektiva.ttsroad.media
 
+import android.os.Bundle
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.session.SessionError
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
-import dk.perspektiva.ttsroad.widget.NowPlayingSnapshot
+import dk.perspektiva.ttsroad.download.ChapterDownload
+import dk.perspektiva.ttsroad.download.offlineLabel
+import dk.perspektiva.ttsroad.download.offlineListening
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -27,8 +31,8 @@ internal suspend fun <T> afterPendingProgress(flush: suspend () -> Unit, read: s
 
 /** What to do about a resume the server could not be asked about (#327). */
 internal sealed interface OfflineResume {
-    /** The chapter's audio is on this phone: play it from [startPositionMs]. */
-    data class Play(val item: MediaItem, val startPositionMs: Long) : OfflineResume
+    /** Consecutive downloaded audio, in the same order as the offline estimate. */
+    data class Play(val items: List<MediaItem>, val startPositionMs: Long) : OfflineResume
 
     /** Nothing on this phone to play. [message] says so in words a driver can act on. */
     data class Unavailable(val message: String) : OfflineResume
@@ -41,41 +45,48 @@ internal class PlaybackRequestFailure(val sessionError: SessionError) : Exceptio
 internal fun OfflineResume.Unavailable.asRequestFailure(): PlaybackRequestFailure =
     PlaybackRequestFailure(SessionError(SessionError.ERROR_IO, message))
 
-/**
- * Resume [chapter] — the newest continue-listening entry, from the library saved on disk — with no
- * server to build its fiction's queue from (#327).
- *
- * It can only play if its audio was downloaded; streamed audio needs the server that is not there.
- * The start position is the widget's note when that note is about the same chapter, because the
- * note is written on every tick and is newer than anything the server was told before the network
- * went; otherwise the position the saved library carries.
- */
+private const val OfflineGap = "offline_gap"
+internal const val OfflineGapChapterId = "offline_gap_chapter_id"
+
+internal fun MediaItem.withOfflineGap(chapter: ChapterSummary?): MediaItem {
+    if (chapter == null) return this
+    val extras = mediaMetadata.extras?.let(::Bundle) ?: Bundle()
+    extras.putInt(OfflineGapChapterId, chapter.resolvedChapterId)
+    extras.putString(OfflineGap, "Chapter ${chapter.offlineLabel} is not downloaded. Reconnect or choose another downloaded chapter.")
+    return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).build()).build()
+}
+
+/** Reconnecting may have appended more chapters before this item finished. */
+internal fun Player.offlineStopMessage(): String? =
+    if (playbackState == Player.STATE_ENDED && !hasNextMediaItem()) {
+        currentMediaItem?.mediaMetadata?.extras?.getString(OfflineGap)
+    } else null
+
+/** Positions have already been merged with this account's pending saves and dated note. */
 internal fun offlineResume(
     chapter: ChapterSummary,
     fiction: FictionSummary?,
     serverUrl: String?,
-    isDownloaded: (mediaId: String) -> Boolean,
-    note: NowPlayingSnapshot?,
-    /**
-     * The newest unsent position queued for [chapter]. A resume cut off by the deadline (#483) may
-     * not have flushed it, and the saved library is older: starting from the library's position
-     * would let the next progress tick replace this newer entry (the pending store keeps one per
-     * chapter, see #314). Ranks below the note, above the library.
-     */
-    pendingPositionSeconds: Double? = null,
+    downloads: Map<String, ChapterDownload>,
+    chapters: List<ChapterSummary>,
 ): OfflineResume {
-    val item = TtsRoadMediaItems.chapter(chapter, fiction, serverUrl)
-    val title = chapter.resolvedTitle.takeIf { it.isNotBlank() } ?: "the last chapter"
-    if (item == null || !isDownloaded(item.mediaId)) {
+    val index = chapters.indexOfFirst { it.resolvedChapterId == chapter.resolvedChapterId }
+    val rows = if (index < 0) listOf(chapter) else listOf(chapter) + chapters.drop(index + 1)
+    val plan = offlineListening(rows, downloads, chapter.resolvedChapterId)
+    val items = mutableListOf<MediaItem>()
+    if (plan != null && plan.start.resolvedChapterId == chapter.resolvedChapterId) {
+        for (row in plan.available) {
+            val item = TtsRoadMediaItems.chapter(row, fiction, serverUrl) ?: break
+            items.add(item)
+        }
+    }
+    if (items.isEmpty() || plan == null) {
+        val title = chapter.resolvedTitle.takeIf { it.isNotBlank() } ?: "the last chapter"
         return OfflineResume.Unavailable("Can't reach the server, and \"$title\" is not downloaded")
     }
-    val fromNote = note
-        ?.takeIf { it.chapterId > 0 && it.chapterId == chapter.resolvedChapterId }
-        ?.positionMs
-        ?.takeIf { it > 0L }
-    val fromLibrary = chapter.startPositionSeconds.takeIf { it > 0.0 }?.let { (it * 1000).toLong() }
-    val fromPending = pendingPositionSeconds?.takeIf { it > 0.0 }?.let { (it * 1000).toLong() }
-    return OfflineResume.Play(item, fromNote ?: fromPending ?: fromLibrary ?: 0L)
+    val gap = plan.available.getOrNull(items.size) ?: plan.gap
+    items[items.lastIndex] = items.last().withOfflineGap(gap)
+    return OfflineResume.Play(items, (chapter.startPositionSeconds * 1000).toLong())
 }
 
 /**

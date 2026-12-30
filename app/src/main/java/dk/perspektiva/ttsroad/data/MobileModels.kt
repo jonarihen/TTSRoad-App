@@ -489,6 +489,14 @@ object ChapterSubStatus {
     const val Converting = "converting"
 }
 
+/** Direct play, Up Next and automatic handoff must agree about completed audio. */
+internal fun replayStartSeconds(position: Double, duration: Double?, played: Boolean): Double =
+    when {
+        played || !position.isFinite() || position <= 0.0 -> 0.0
+        duration != null && duration > 0.0 && position >= duration - 20.0 -> 0.0
+        else -> position
+    }
+
 data class ChapterSummary(
     val id: Int = 0,
     @param:Json(name = "chapter_id") val apiChapterId: Int? = null,
@@ -543,6 +551,7 @@ data class ChapterSummary(
     @param:Json(name = "cover_image_url") val coverImageUrl: String? = null,
     @param:Json(name = "resume_seconds") val resumeSeconds: Double? = null,
     @param:Json(name = "resume_time_label") val resumeTimeLabel: String? = null,
+    @param:Json(name = "last_listened_at") val lastListenedAt: String? = null,
     @param:Json(name = "audio_sha256") val audioSha256: String? = null,
 ) {
     val resolvedChapterId: Int
@@ -576,12 +585,10 @@ data class ChapterSummary(
      * player's `PlayedThreshold.TailMs` — start from the top instead.
      */
     val startPositionSeconds: Double
-        get() {
-            val position = resolvedPositionSeconds
-            val duration = audioDuration?.takeIf { it > 0.0 }
-            if (resolvedIsPlayed || (duration != null && position >= duration - 20.0)) return 0.0
-            return position
-        }
+        get() = replayStartSeconds(resolvedPositionSeconds, audioDuration, resolvedIsPlayed)
+
+    val resolvedLastListenedAt: String?
+        get() = playback?.lastListenedAt ?: lastListenedAt
 
     /** A chapter whose conversion failed, and which therefore has a reason worth reading. */
     val hasError: Boolean
@@ -756,6 +763,9 @@ data class QueueItem(
     val audio: AudioInfo? = null,
     @param:Json(name = "audio_sha256") val audioSha256: String? = null,
 ) {
+    val startPositionSeconds: Double
+        get() = replayStartSeconds(positionSeconds, audioDuration, isPlayed)
+
     val resolvedTitle: String
         get() = chapterTitle?.trim()?.takeIf { it.isNotEmpty() } ?: "Chapter"
 }
@@ -901,22 +911,6 @@ data class LibraryFeedRotateResponse(
     @param:Json(name = "feed_token_version") val feedTokenVersion: Int = 0,
     @param:Json(name = "feed_url") val feedUrl: String? = null,
     @param:Json(name = "opml_url") val opmlUrl: String? = null,
-)
-
-/**
- * `GET /api/mobile/listening-state` — every position and chosen mark on the account (#116).
- *
- * The web account page puts the case better than a comment can: *"Audio can always be made again.
- * Where you are in a four-hundred-chapter serial cannot."* And the phone is where most of that
- * state is made — positions written by the media service every 15s, marks made from the car.
- *
- * [document] is deliberately an opaque map. This client neither reads nor rewrites it: it saves
- * what the server produced and posts it back unaltered, so a document from a newer server survives
- * a round trip through an older app rather than being silently trimmed to the fields it knows.
- */
-data class ListeningStateExport(
-    @param:Json(name = "api_version") val apiVersion: Int = 1,
-    val document: Map<String, Any?> = emptyMap(),
 )
 
 /**
@@ -1777,6 +1771,7 @@ data class ChapterNotificationsResponse(
     val notifications: List<ChapterNotificationEntry> = emptyList(),
     val unread: Int = 0,
     val ready: Int = 0,
+    @param:Json(name = "next_before_id") val nextBeforeId: Int? = null,
 )
 
 /**

@@ -44,6 +44,8 @@ data class NowPlayingSnapshot(
     val speed: Float = 1f,
     /** Wall clock when this was written. The whole staleness argument rests on it. */
     val updatedAt: Long = 0L,
+    /** Only an account-stamped note is eligible for offline playback. */
+    val ownerKey: String? = null,
 )
 
 /**

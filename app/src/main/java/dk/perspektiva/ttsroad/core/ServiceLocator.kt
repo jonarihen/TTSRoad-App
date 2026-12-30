@@ -9,7 +9,7 @@ import dk.perspektiva.ttsroad.data.ChapterListPreferences
 import dk.perspektiva.ttsroad.data.DownloadPreferences
 import dk.perspektiva.ttsroad.data.FictionSpeedPreferences
 import dk.perspektiva.ttsroad.data.LibraryCache
-import dk.perspektiva.ttsroad.data.UnsentPosition
+import dk.perspektiva.ttsroad.player.localListeningPositions
 import dk.perspektiva.ttsroad.data.ChapterListStore
 import dk.perspektiva.ttsroad.data.LibrarySnapshotStore
 import dk.perspektiva.ttsroad.data.LocalReaderPreferences
@@ -280,12 +280,14 @@ object ServiceLocator {
                 accountKey = { historyAccountKey(tokenStore(context).current()) },
                 formerAccountKeys = { historyAccountKeys(tokenStore(context).current()) },
                 // This account's own backlog only: another account's chapter ids mean nothing here.
-                unsentPositions = { fictionId ->
+                unsentPositions = { offline ->
                     val session = tokenStore(context).current()
                     withContext(Dispatchers.IO) {
-                        pendingProgress(context).pendingFor(session)
-                            .filter { it.fictionId == fictionId }
-                            .map { UnsentPosition(it.chapterId, it.positionSeconds, it.isPlayed, it.clientUpdatedAt) }
+                        localListeningPositions(
+                            session,
+                            pendingProgress(context).pendingFor(session),
+                            if (offline) NowPlayingStore(context).read() else null,
+                        )
                     }
                 },
             ).also { libraryCache = it }

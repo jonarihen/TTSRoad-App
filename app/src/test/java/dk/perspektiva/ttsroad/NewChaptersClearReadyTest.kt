@@ -130,6 +130,7 @@ class NewChaptersClearReadyTest {
                     state = state,
                     repository = repository,
                     onPlay = {},
+                    onSelectBook = {},
                     onOpenFiction = {},
                 )
             }

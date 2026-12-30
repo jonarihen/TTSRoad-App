@@ -2,6 +2,9 @@ package dk.perspektiva.ttsroad.player
 
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import dk.perspektiva.ttsroad.media.OfflineGapChapterId
+import dk.perspektiva.ttsroad.media.TtsRoadMediaIds
+import dk.perspektiva.ttsroad.media.offlineStopMessage
 
 /**
  * The [Player] → [PlayerUiState] mapping, pulled out of [PlaybackController] so it can be tested.
@@ -65,6 +68,11 @@ internal fun canRequestNextChapter(player: Player): Boolean = player.hasNextMedi
  */
 internal fun playerUiStateOf(player: Player, queue: List<QueueItem>): PlayerUiState {
     val metadata = player.currentMediaItem?.mediaMetadata
+    // Reconnect clears the warning once the queue grows. The ended item is still the
+    // completed chapter, so Resume must continue to point at its successor until a seek.
+    val stoppedBefore = metadata?.extras?.getInt(OfflineGapChapterId)?.takeIf {
+        it > 0 && player.playbackState == Player.STATE_ENDED && player.playerError == null
+    }
     // An unknown duration arrives as C.TIME_UNSET, which is Long.MIN_VALUE. Letting that reach the
     // scrubber would render a negative-width bar, so an unknown or non-positive duration is 0.
     val duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
@@ -86,7 +94,10 @@ internal fun playerUiStateOf(player: Player, queue: List<QueueItem>): PlayerUiSt
         currentIndex = player.currentMediaItemIndex.coerceAtLeast(0),
         hasNext = canRequestNextChapter(player),
         hasPrevious = player.hasPreviousMediaItem(),
-        error = player.playerError?.let(::playbackErrorMessage),
+        error = player.playerError?.let(::playbackErrorMessage) ?: player.offlineStopMessage(),
+        offlineGapChapterId = stoppedBefore?.let { missing ->
+            queue.getOrNull(player.currentMediaItemIndex + 1)?.let { TtsRoadMediaIds.chapterId(it.mediaId) } ?: missing
+        },
         errorDetails = player.playerError?.let(::playbackErrorDetails),
     )
 }

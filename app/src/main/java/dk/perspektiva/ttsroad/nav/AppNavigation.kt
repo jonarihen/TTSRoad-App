@@ -17,7 +17,7 @@ sealed interface AppScreen {
     data object Fictions : AppScreen
     /** Stable hub for playback-adjacent content: queue, marks, reports, stats and history. */
     data object Listening : AppScreen
-    data class Fiction(val fiction: FictionSummary) : AppScreen
+    data class Fiction(val fiction: FictionSummary, val reload: Boolean = false) : AppScreen
 
     /**
      * The metadata editor for one fiction — admin-only, reached from the fiction screen.
@@ -26,7 +26,7 @@ sealed interface AppScreen {
      * the screen it was opened from already holds the same row. [withFiction] is what keeps the two
      * copies in step after a save.
      */
-    data class FictionEdit(val fiction: FictionSummary) : AppScreen
+    data class FictionEdit(val fiction: FictionSummary, val reload: Boolean = false) : AppScreen
 
     data object Player : AppScreen
 
@@ -106,6 +106,7 @@ sealed interface AppScreen {
      * shelf.
      */
     data object NewChapters : AppScreen
+    data class NewChapterBook(val groupKey: String) : AppScreen
 }
 
 /** Stable key for per-entry saved UI state (scroll offsets, search text). */
@@ -132,6 +133,7 @@ val AppScreen.saveKey: String
         AppScreen.Wrapped -> "Wrapped"
         AppScreen.Logs -> "Logs"
         AppScreen.NewChapters -> "NewChapters"
+        is AppScreen.NewChapterBook -> "NewChapterBook:$groupKey"
     }
 
 /** The stack every session starts from. */
@@ -164,6 +166,7 @@ val AppScreen.appRoot: AppRoot
         AppScreen.Wrapped,
         AppScreen.Logs,
         AppScreen.NewChapters,
+        is AppScreen.NewChapterBook,
         -> AppRoot.Listening
 
         AppScreen.Settings, is AppScreen.SettingsDetail, AppScreen.Devices -> AppRoot.Settings
@@ -190,7 +193,7 @@ fun List<AppScreen>.switchToRoot(root: AppRoot): List<AppScreen> {
  * it instead of stacking a second copy, so loops such as Fiction -> Player -> Fiction stay bounded.
  */
 fun List<AppScreen>.navigateTo(screen: AppScreen): List<AppScreen> {
-    val existing = indexOf(screen)
+    val existing = indexOfFirst { it.saveKey == screen.saveKey }
     return when {
         existing == lastIndex -> this
         existing >= 0 -> subList(0, existing + 1).toList()

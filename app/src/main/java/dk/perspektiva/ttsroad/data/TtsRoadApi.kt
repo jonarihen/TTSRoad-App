@@ -1,6 +1,7 @@
 package dk.perspektiva.ttsroad.data
 
 import okhttp3.MultipartBody
+import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
@@ -413,7 +414,7 @@ interface TtsRoadApi {
      * list that carried everything ever cleared would need paging to say the same thing.
      */
     @GET("api/mobile/notifications")
-    suspend fun chapterNotifications(): ChapterNotificationsResponse
+    suspend fun chapterNotifications(@Query("before_id") beforeId: Int? = null): ChapterNotificationsResponse
 
     /**
      * Clears one notice.
@@ -462,8 +463,9 @@ interface TtsRoadApi {
     suspend fun voices(): VoicesResponse
 
     /** Every position and chosen mark on this account, as a portable document (#116). */
+    @Streaming
     @GET("api/mobile/listening-state")
-    suspend fun exportListeningState(): ListeningStateExport
+    suspend fun exportListeningState(): ResponseBody
 
     /**
      * Merge a previously exported document back in.
@@ -474,7 +476,7 @@ interface TtsRoadApi {
      */
     @POST("api/mobile/listening-state")
     suspend fun importListeningState(
-        @Body document: Map<String, @JvmSuppressWildcards Any?>,
+        @Body document: RequestBody,
     ): ListeningStateImportResponse
 
     /**
@@ -498,6 +500,9 @@ interface TtsRoadApi {
     // `/api/fictions` for the same reason the Hunt routes are outside `/api/mobile`: the web page's
     // own routes, which take a bearer token as every `/api/...` route does. The body's three
     // switches are admin-only, and each is refused (422) by the routes it does not belong to.
+
+    @GET("api/mobile/library/endings")
+    suspend fun libraryEndings(): LibraryEndings
 
     @POST("api/fictions/{fiction_id}/dnf")
     suspend fun dnfFiction(

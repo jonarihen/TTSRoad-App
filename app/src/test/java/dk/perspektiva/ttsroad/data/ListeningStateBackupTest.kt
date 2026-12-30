@@ -3,7 +3,6 @@ package dk.perspektiva.ttsroad.data
 import java.text.SimpleDateFormat
 import java.util.Locale
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,37 +16,75 @@ import org.junit.Test
  */
 class ListeningStateBackupTest {
 
-    @Test
-    fun `an unknown key survives being written and read again`() {
-        val document = mapOf(
-            "version" to 2.0,
-            "a_key_from_a_newer_server" to mapOf("nested" to listOf(1.0, 2.0)),
-        )
+    @get:org.junit.Rule val cache = org.junit.rules.TemporaryFolder()
 
-        val reparsed = parseListeningStateJson(listeningStateJson(document))
+    private val document = """{"format":"ttsroad-listening-state","format_version":1,"fictions":[],"future":[null,9007199254740993,12.0,12.3456,1e-10]}"""
 
-        assertEquals(document, reparsed)
-    }
-
-    /**
-     * Someone who saved the raw API response by hand has a file with the `document` wrapper still
-     * on it. Refusing that would be technically correct and useless.
-     */
-    @Test
-    fun `a file that still carries the API wrapper is unwrapped`() {
-        val parsed = parseListeningStateJson("""{"document": {"version": 2, "positions": []}}""")
-
-        assertEquals(setOf("version", "positions"), parsed?.keys)
+    private fun roundTrip(json: String, limit: Long = 256L * 1024 * 1024): String {
+        val output = java.io.ByteArrayOutputStream()
+        ListeningStateBackup.read(json.byteInputStream(), cache.root, limit).use {
+            assertTrue(cache.root.listFiles()!!.isEmpty())
+            it.writeTo(output)
+            val upload = okio.Buffer()
+            it.requestBody().writeTo(upload)
+            assertEquals("""{"document":${output.toString("UTF-8")}}""", upload.readUtf8())
+        }
+        return output.toString("UTF-8")
     }
 
     @Test
-    fun `anything that is not a backup is refused rather than thrown`() {
-        assertNull(parseListeningStateJson("not json at all"))
-        assertNull(parseListeningStateJson("[1, 2, 3]"))
-        assertNull(parseListeningStateJson(""))
-        // Valid JSON, and not a backup. Accepting it would report "nothing changed" and leave the
-        // user unsure whether they picked the wrong file.
-        assertNull(parseListeningStateJson("{}"))
+    fun `web file and mobile envelope preserve exact JSON types including unknown fields`() {
+        assertEquals(document, roundTrip(document))
+        assertEquals(document, roundTrip("""{"api_version":1,"document":$document,"extra":false}"""))
+    }
+
+    @Test
+    fun `only exact legacy integer fields and omitted nullable activity fields are repaired`() {
+        val file = """{"format":"ttsroad-listening-state","format_version":1.0,"fictions":[{"position":12.5,"version":1.0}],
+            "hunt":{"version":1.0,"profile":{"data":{"retention_days":90.0,"minimum_backlog_words":1.0E7}},
+            "fictions":[{"feedback":{"ratings":{"plot":{"score":4.0}}},"history":[{"snapshot":{"feedback":{"ratings":{"plot":{"score":3.0}}}}}],"progress":{"score":2.0}}],
+            "activity":{"version":1.0,"days":[{"version":2.0,"dropped":0.0,"entries":[{"exploration":{"x":{"tag_opens":1.0,"fiction_visits":1.5}}},{"identity":{"title":"Hi"}}]}]}}}"""
+        val saved = roundTrip(file)
+        for (part in listOf(
+            """"format_version":1,""", """"position":12.5,"version":1.0""", """"hunt":{"version":1,""",
+            """"retention_days":90,"minimum_backlog_words":10000000""",
+            """"score":4}""", """"score":3}""", """"progress":{"score":2.0}""",
+            """"activity":{"version":1,"days":[{"version":2,"dropped":0,""",
+            """"identity":null""", """"author":null""", """"measured_seconds":null""",
+            """"content_seconds":null""", """"tag_opens":1,"fiction_visits":1.5""",
+        )) assertTrue("Missing $part from $saved", part in saved)
+    }
+
+    @Test
+    fun `old phone exports recover required nulls in immutable Hunt history`() {
+        val file = """{"format":"ttsroad-listening-state","format_version":1.0,"fictions":[],"hunt":{
+            "version":1.0,"fictions":[{"history":[{"snapshot":{"progress":{"measurement_basis":"legacy_position_snapshot",
+            "progress_percent":12.5,"words":{"cached_total":99.0},"completion":{"caught_up":true}}}}]}]}}"""
+        val saved = roundTrip(file)
+        for (part in listOf(
+            """"progress_percent":12.5""", """"caught_up":true""", """"first_listened_at":null""",
+            """"estimated_fraction":null""", """"story_completed":null""", """"current_position":null""",
+        )) assertTrue("Missing $part", part in saved)
+    }
+
+    @Test
+    fun `wrong future oversized and trailing documents are refused without leaving a file`() {
+        for (bad in listOf(
+            "not JSON", "", "[]", "{}", """{"document":{}}""", document + "{}",
+            document.replace("state", "unknown"), document.replace(":1,", ":2,"),
+            document.replace(":1,", ":1.5,"), document.replace(":1,", """:"1","""),
+            document.replace("[]", "{}"), document.dropLast(1),
+        )) {
+            assertTrue(bad, runCatching { roundTrip(bad) }.exceptionOrNull() is InvalidListeningBackup)
+        }
+        assertTrue(runCatching { roundTrip(document, 10) }.exceptionOrNull() is InvalidListeningBackup)
+        assertTrue(cache.root.listFiles()!!.isEmpty())
+    }
+
+    @Test
+    fun `a multi buffer export can be replayed without losing the last entry`() {
+        val big = document.replace("[]", List(12_000) { """{"title":"Book $it","seconds":1.125}""" }.joinToString(",", "[", "]"))
+        assertEquals(big, roundTrip("""{"document":$big}"""))
     }
 
     /**
@@ -62,6 +99,22 @@ class ListeningStateBackupTest {
 
         assertTrue(summary, "401 positions" in summary)
         assertTrue(summary, "12 bookmarks" in summary)
+    }
+
+    @Test
+    fun `a repeat import explains which changes it kept without listing unavailable titles`() {
+        val summary = listeningStateImportSummary(
+            mapOf(
+                "fictions_matched" to 1.0,
+                "fictions_missing" to listOf("private"),
+                "playback_skipped_older" to 2,
+                "bookmarks_already_present" to 1,
+            ),
+        )
+        assertEquals(
+            "Restore complete. 1 book matched, 1 book unavailable, 2 positions kept from the server, 1 bookmark already saved.",
+            summary,
+        )
     }
 
     @Test

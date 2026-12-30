@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
@@ -100,7 +101,29 @@ class ChapterRowActionsTest {
         assertTrue("title has only $titleRoom dp", titleRoom >= 64f)
     }
 
-    private fun renderRow(onLongPress: (() -> Unit)?) {
+    @Test
+    @Config(sdk = [34], qualifiers = "w384dp-h768dp")
+    fun `a chapter with read along has room for its title and every action`() {
+        renderRow(onLongPress = {}, withReader = true)
+
+        val node = compose.onNodeWithText(chapter.resolvedTitle, useUnmergedTree = true)
+        val title = node.getUnclippedBoundsInRoot()
+        // Check the available width, independent of how wide the test font draws this title.
+        val layouts = mutableListOf<TextLayoutResult>()
+        val measure = node.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action
+        assertTrue(measure?.invoke(layouts) == true)
+        val layout = layouts.single().layoutInput
+        assertTrue(with(layout.density) { layout.constraints.maxWidth.toDp() >= 240.dp })
+        val names = listOf("Read along", "Download for offline", "Mark played", "Play", "Chapter actions")
+        for (name in names) {
+            val rect = compose.onNodeWithContentDescription(name)
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+            assertTrue("$name covers the title", rect.top >= title.bottom)
+            assertTrue("$name goes off screen", rect.left >= 16.dp && rect.right <= 368.dp)
+        }
+    }
+
+    private fun renderRow(onLongPress: (() -> Unit)?, withReader: Boolean = false) {
         compose.setContent {
             TtsRoadTheme {
                 // The fiction screen's own horizontal padding, so the width is the real one.
@@ -112,6 +135,7 @@ class ChapterRowActionsTest {
                         onMarkPlayed = {},
                         onLongPress = onLongPress,
                         onToggleDownload = {},
+                        onOpenReader = if (withReader) ({}) else null,
                     )
                 }
             }

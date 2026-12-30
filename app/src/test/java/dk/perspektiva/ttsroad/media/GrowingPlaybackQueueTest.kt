@@ -14,6 +14,9 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
+import dk.perspektiva.ttsroad.download.offlineStartIn
+import dk.perspektiva.ttsroad.player.buildQueue
+import dk.perspektiva.ttsroad.player.playerUiStateOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -561,6 +564,55 @@ class GrowingPlaybackQueueTest {
         assertEquals(2, loads)
         assertEquals("chapter:2", player.currentMediaItem!!.mediaId)
         assertEquals(1, player.seeks)
+    }
+
+    @Test fun `an offline gap reports the missing chapter and does not restart on reconnect`() = runTest {
+        val missing = ChapterSummary(id = 44, fictionId = 1, displayNumber = 44.0)
+        val player = QueuePlayer(listOf(item(43).withOfflineGap(missing)))
+        var online = false
+        var saves = 0
+        val queue = GrowingPlaybackQueue(
+            player, backgroundScope, { 1 },
+            load = {
+                if (!online) throw java.io.IOException()
+                listOf(item(43), item(44), item(45))
+            },
+            advance = { fail("A missing chapter is not the end of the book"); null },
+            allowContinuation = { true },
+            saveEndedProgress = { _, _, _ -> saves++ },
+        )
+        queue.start()
+        testScheduler.runCurrent()
+        assertTrue(player.playWhenReady)
+        player.state = Player.STATE_ENDED
+        player.publish()
+        org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+        testScheduler.runCurrent()
+        assertEquals(1, saves)
+        assertFalse(player.playWhenReady)
+        val ui = playerUiStateOf(player, buildQueue(player))
+        assertEquals(44, ui.offlineStartIn(1))
+        assertNull(ui.offlineStartIn(2))
+        assertTrue(requireNotNull(ui.error).contains("44"))
+        online = true
+        queue.refresh()
+        assertTrue(player.hasNextMediaItem())
+        val recovered = playerUiStateOf(player, buildQueue(player))
+        assertEquals(listOf("chapter:43", "chapter:44", "chapter:45"), recovered.queue.map { it.mediaId })
+        assertNull(recovered.error)
+        assertEquals(44, recovered.offlineStartIn(1))
+        assertNull(recovered.offlineStartIn(2))
+        testScheduler.advanceTimeBy(60_000)
+        testScheduler.runCurrent()
+        assertEquals(0, player.seeks)
+        assertEquals("chapter:43", player.currentMediaItem!!.mediaId)
+        assertFalse(player.playWhenReady)
+
+        // An explicit replay of the completed chapter takes precedence over that resume point.
+        player.seekTo(0, 0)
+        val replay = playerUiStateOf(player, buildQueue(player))
+        assertNull(replay.offlineGapChapterId)
+        assertEquals(43, replay.offlineStartIn(1))
     }
 
     @Test fun `ended poll retries offline failure and discovers late chapter without advancing`() = runTest {

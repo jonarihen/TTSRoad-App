@@ -34,7 +34,7 @@ class BookEndingsRepositoryTest {
         server.shutdown()
     }
 
-    private suspend fun repository(version: String, fictionHunt: Boolean = true): TtsRoadRepository {
+    private suspend fun repository(version: String, fictionHunt: Boolean = true, endings: Boolean = false): TtsRoadRepository {
         store = FakeSessionStore(SessionState()).also {
             it.saveLogin(
                 server.url("/").toString(),
@@ -46,7 +46,7 @@ class BookEndingsRepositoryTest {
             json(
                 200,
                 """{"api_version":1,"server":{"name":"TTSRoad","version":"$version"},""" +
-                    """"capabilities":{"fiction_hunt":$fictionHunt,"follows":true}}""",
+                    """"capabilities":{"fiction_hunt":$fictionHunt,"follows":true,"library_endings":$endings}}""",
             ),
         )
         repository.refreshCurrentCapabilities()
@@ -56,6 +56,23 @@ class BookEndingsRepositoryTest {
 
     private fun json(code: Int, body: String) =
         MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
+
+    @Test
+    fun `only the new capability enables the two bounded shelves`() = runTest {
+        assertNull(repository("1.15.0").libraryEndings())
+        val repo = repository("1.15.1", endings = true)
+        server.enqueue(json(200, """{"api_version":1,"totals":{"dnf":102,"never_again":1},
+            "dnf":[{"memory_id":"one","fiction_id":5,"title":"Back later","note":"Pause","on_server":true}],
+            "never_again":[{"memory_id":"two","fiction_id":null,"title":"Gone","on_server":false}]}"""))
+        val shelves = requireNotNull(repo.libraryEndings())
+        assertEquals("/api/mobile/library/endings", server.takeRequest().path)
+        assertEquals("Pause", shelves.dnf.single().note)
+        assertNull(shelves.neverAgain.single().fictionId)
+        val result = shelves.withoutBook(BookEnding.Dnf, 5)
+        assertTrue(result.dnf.isEmpty())
+        assertEquals(101, result.totals["dnf"])
+        assertEquals(shelves.neverAgain, result.neverAgain)
+    }
 
     @Test
     fun `dnf posts the reason to the book's own route`() = runTest {

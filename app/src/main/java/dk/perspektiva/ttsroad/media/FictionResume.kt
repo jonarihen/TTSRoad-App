@@ -1,7 +1,45 @@
 package dk.perspektiva.ttsroad.media
 
 import dk.perspektiva.ttsroad.data.ChapterSummary
+import dk.perspektiva.ttsroad.data.FictionSummary
+import dk.perspektiva.ttsroad.data.UnsentPosition
+import dk.perspektiva.ttsroad.data.forBook
 import dk.perspektiva.ttsroad.data.parseServerInstant
+import dk.perspektiva.ttsroad.data.withLatestPlaybackFrom
+import dk.perspektiva.ttsroad.data.withUnsent
+
+/** One view of the book for both Android Auto's browse rows and the queue they start. */
+internal class PlaybackBook(
+    val fiction: FictionSummary,
+    raw: List<ChapterSummary>,
+    positions: List<UnsentPosition>,
+    private val memo: ChapterSummary?,
+    val offline: Boolean,
+) {
+    // The library snapshot and chapter list may have been saved on different visits.
+    // Copy only the position, preserving the chapter's current audio and metadata.
+    val chapters = raw.withUnsent(positions.forBook(fiction.id)).let { rows ->
+        val card = memo?.takeIf { it.resolvedFictionId == fiction.id } ?: return@let rows
+        val stamp = card.heardAtMillis ?: return@let rows
+        rows.map { row ->
+            if (row.resolvedChapterId == card.resolvedChapterId && stamp > (row.heardAtMillis ?: Long.MIN_VALUE)) {
+                row.withLatestPlaybackFrom(card)
+            } else row
+        }
+    }
+
+    // The last library pull can predate a pause or transition, including one on this phone
+    // we have not been able to send. Keep the server hint if the rows have no fresher activity.
+    val resume: ChapterSummary?
+        get() {
+            val hint = memo?.takeIf { card ->
+                val stamp = card.heardAtMillis ?: Long.MIN_VALUE
+                card.resolvedFictionId == fiction.id &&
+                    chapters.none { (it.heardAtMillis ?: Long.MIN_VALUE) > stamp }
+            }
+            return resumeChapterIn(chapters, hint?.resolvedChapterId)
+        }
+}
 
 /**
  * Where a fiction picks up when it is started as a whole — the RESUME button on its screen, a
@@ -40,7 +78,8 @@ internal fun resumeChapterIn(chapters: List<ChapterSummary>, continueChapterId: 
  * heard rather than as somewhere to pick up.
  */
 private val ChapterSummary.isPartlyHeard: Boolean
-    get() = startPositionSeconds > 0.0
+    get() = startPositionSeconds > 0.0 ||
+        (!resolvedIsPlayed && resolvedPositionSeconds == 0.0 && heardAtMillis != null)
 
 private val ChapterSummary.heardAtMillis: Long?
-    get() = parseServerInstant(playback?.lastListenedAt)?.toEpochMilli()
+    get() = parseServerInstant(resolvedLastListenedAt)?.toEpochMilli()

@@ -211,16 +211,28 @@ internal suspend fun playNotificationChapter(
     load: suspend (Int) -> ChaptersResponse,
     stillAllowed: suspend () -> Boolean,
     playQueue: suspend (ChaptersResponse, Int) -> Boolean,
+): Boolean = playNotificationChapters(
+    route.fictionId, setOf(route.chapterId), session, load, stillAllowed, playQueue,
+)
+
+/** Use book order even when notices arrive in reverse order or conversions finish late. */
+internal suspend fun playNotificationChapters(
+    fictionId: Int,
+    chapterIds: Set<Int>,
+    session: SessionState,
+    load: suspend (Int) -> ChaptersResponse,
+    stillAllowed: suspend () -> Boolean,
+    playQueue: suspend (ChaptersResponse, Int) -> Boolean,
 ): Boolean {
-    if (!session.isLoggedIn || !stillAllowed()) return false
-    val response = load(route.fictionId)
+    if (chapterIds.isEmpty() || !session.isLoggedIn || !stillAllowed()) return false
+    val response = load(fictionId)
     currentCoroutineContext().ensureActive()
-    if (!stillAllowed() || response.fiction.id != route.fictionId) return false
+    if (!stillAllowed() || response.fiction.id != fictionId) return false
     val chapters = response.chapters.filter {
         TtsRoadMediaItems.chapter(it, response.fiction, session.serverUrl) != null
     }
-    if (chapters.none { it.resolvedChapterId == route.chapterId }) return false
-    val installed = playQueue(response.copy(chapters = chapters), route.chapterId)
+    val first = chapters.firstOrNull { it.resolvedChapterId in chapterIds } ?: return false
+    val installed = playQueue(response.copy(chapters = chapters), first.resolvedChapterId)
     currentCoroutineContext().ensureActive()
     return installed && stillAllowed()
 }
