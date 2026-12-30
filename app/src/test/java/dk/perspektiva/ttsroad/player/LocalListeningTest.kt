@@ -38,6 +38,18 @@ class LocalListeningTest {
     }
 
     @Test
+    fun `republishing an old finished chapter cannot erase a newer local or server pause`() {
+        val stopped = note.copy(positionRecordedAt = 1_000L)
+        val pause = pending(false).copy(positionSeconds = 24.5)
+        val local = localListeningPositions(session, listOf(pause), stopped)
+        assertEquals(24.5, local.single().positionSeconds, 0.0)
+
+        val remote = chapter.copy(playback = PlaybackInfo(positionSeconds = 24.5, lastListenedAt = pause.clientUpdatedAt))
+        val positions = localListeningPositions(session, emptyList(), stopped)
+        assertEquals(24.5, listOf(remote).withUnsent(positions).single().startPositionSeconds, 0.0)
+    }
+
+    @Test
     fun `a widget snapshot alone cannot mark or unmark a chapter`() {
         val positions = localListeningPositions(session, emptyList(), note)
         assertFalse(listOf(chapter).withUnsent(positions).single().resolvedIsPlayed)

@@ -7422,9 +7422,12 @@ internal fun ContinueHero(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (chapter.resolvedPositionSeconds > 0.0) labelCase("Resume") else labelCase("Play"))
+                        Text(if (chapter.startPositionSeconds > 0.0) labelCase("Resume") else labelCase("Play"))
                     }
-                    (chapter.playback?.remainingLabel?.let { "$it left" } ?: chapter.audioDurationLabel)
+                    // A replay starts at the beginning, even if the last save was at the very end.
+                    val remaining = chapter.playback?.remainingLabel
+                        ?.takeIf { chapter.startPositionSeconds > 0.0 || chapter.resolvedPositionSeconds == 0.0 }
+                    (remaining?.let { "$it left" } ?: chapter.audioDurationLabel)
                         ?.let { MetaText(text = it, color = AarisColor.Dim) }
                 }
             }

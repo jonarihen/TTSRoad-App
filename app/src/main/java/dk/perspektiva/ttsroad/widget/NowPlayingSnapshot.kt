@@ -46,6 +46,8 @@ data class NowPlayingSnapshot(
     val updatedAt: Long = 0L,
     /** Only an account-stamped note is eligible for offline playback. */
     val ownerKey: String? = null,
+    /** When a stopped note reuses an older position. Fresh captures use [updatedAt]. */
+    val positionRecordedAt: Long? = null,
 )
 
 /**
@@ -151,7 +153,15 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
                 write(snapshot)
             } else {
                 read()?.let { previous ->
-                    write(previous.copy(isPlaying = false, updatedAt = stoppedAt))
+                    // A cold start can restore the preferred speed before a queue exists.
+                    // Keep the widget current without promoting old progress over a later pause.
+                    write(
+                        previous.copy(
+                            isPlaying = false,
+                            updatedAt = stoppedAt,
+                            positionRecordedAt = previous.positionRecordedAt ?: previous.updatedAt,
+                        ),
+                    )
                 }
             }
         }

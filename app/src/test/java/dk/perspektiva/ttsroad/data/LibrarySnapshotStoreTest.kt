@@ -50,6 +50,16 @@ class LibrarySnapshotStoreTest {
     }
 
     @Test
+    fun `the latest shared shelf wins including books removed while the car was open`() {
+        val next = LibraryResponse(serverTime = "2026-10-16T07:01:00Z")
+        assertEquals(next, library.withSavedLibrary(next))
+        assertEquals(next, next.withSavedLibrary(library))
+        assertEquals(library, library.withSavedLibrary(null))
+        assertEquals(next, null.withSavedLibrary(next))
+        assertEquals(next, library.copy(serverTime = null).withSavedLibrary(next))
+    }
+
+    @Test
     fun `another account never sees it`() {
         store.write("account-a", library)
 

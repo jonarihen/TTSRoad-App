@@ -2,6 +2,8 @@ package dk.perspektiva.ttsroad.data
 
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,8 +13,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -70,6 +74,71 @@ class LibraryCacheOfflineTest {
         audioDuration = 900.0, playback = PlaybackInfo(60.0, lastListenedAt = "2026-12-29T04:30:00Z"),
     )
 
+    private fun syncedLibraryJson() = MockResponse()
+        .setHeader("Content-Type", "application/json")
+        .setBody(
+            """{"scope":"followed","following_ids":[7],"fictions":[{"id":7,"title":"Book"}],
+               "continue_listening":[{"chapter_id":43,"fiction_id":7,"resume_seconds":12.5,
+               "last_listened_at":"2026-12-29T05:35:00Z","audio":{"url":"https://example.test/43.mp3"}}],
+               "recent_chapters":[],"server_time":"t2"}""",
+        )
+
+    @Test
+    fun `a settled sync replaces the pending Home card with the server's newer position`() {
+        val pending = mutableListOf(UnsentPosition(42, 75.0, false, "2026-12-29T05:30:00Z", 7))
+        val book = FictionSummary(7, "Book")
+        chapterLists.write("account-a", 7, false, ChaptersResponse(fiction = book, chapters = listOf(savedRow)))
+        val cache = cache(pending = pending)
+        server.enqueue(libraryJson())
+        val before = cache.refreshAndSettle().value!!.continueListening.single()
+        assertEquals(42, before.resolvedChapterId)
+        assertEquals(75.0, before.startPositionSeconds, 0.0)
+
+        pending.clear()
+        server.enqueue(syncedLibraryJson())
+        cache.refreshAfterProgressSync()
+        val settled = runBlocking { withTimeout(10_000) { cache.library.first { !it.isRefreshing } } }
+        val after = settled.value!!.continueListening.single()
+        assertEquals(43, after.resolvedChapterId)
+        assertEquals(12.5, after.startPositionSeconds, 0.0)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a sync settling during the first Home request supersedes its pre-sync answer`() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (started.count == 0L) return syncedLibraryJson()
+                started.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                return libraryJson()
+            }
+        }
+        val cache = cache()
+        cache.ensureLibrary()
+        try {
+            assertTrue(started.await(10, TimeUnit.SECONDS))
+            assertTrue(cache.library.value.isRefreshing)
+            assertNull(cache.library.value.value)
+            cache.refreshAfterProgressSync()
+        } finally {
+            release.countDown()
+        }
+        val settled = runBlocking { withTimeout(10_000) { cache.library.first { !it.isRefreshing } } }
+        assertEquals(43, settled.value!!.continueListening.single().resolvedChapterId)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a background progress sync does not load an unopened Home screen`() {
+        val cache = cache()
+        cache.refreshAfterProgressSync()
+        assertEquals(Cached<LibraryResponse>(), cache.library.value)
+        assertEquals(0, server.requestCount)
+    }
+
     @Test
     fun `cold startup overlays the same pause and rewind on Home and the book`() {
         val book = FictionSummary(7, "Example")
@@ -89,6 +158,44 @@ class LibraryCacheOfflineTest {
             assertEquals(home.startPositionSeconds, row.startPositionSeconds, 0.0)
             assertEquals(7, cache.chapterFiction(7).value?.id)
         }
+    }
+
+    private fun saveEndedChapterAndNewerResume() {
+        val book = FictionSummary(7, "Example")
+        val ended = savedRow.copy(
+            playback = PlaybackInfo(900.0, isPlayed = true, lastListenedAt = "2026-12-29T04:30:00Z"),
+        )
+        val resume = ChapterSummary(
+            apiChapterId = 42, fictionId = 7, resumeSeconds = 24.5, lastListenedAt = "2026-12-29T05:30:00Z",
+        )
+        chapterLists.write("account-a", 7, false, ChaptersResponse(fiction = book, chapters = listOf(ended)))
+        snapshots.write("account-a", LibraryResponse(fictions = listOf(book), continueListening = listOf(resume)))
+    }
+
+    @Test
+    fun `opening a book offline before Home resumes from the newer saved card after a replay`() {
+        saveEndedChapterAndNewerResume()
+        val cache = cache()
+        server.shutdown()
+        val row = requireNotNull(cache.refreshChaptersAndSettle().value).single()
+        assertNull(cache.library.value.value)
+        assertEquals(24.5, row.startPositionSeconds, 0.0)
+        assertEquals(false, row.resolvedIsPlayed)
+        assertEquals("2026-12-29T05:30:00Z", row.resolvedLastListenedAt)
+        assertEquals(savedRow.audio, row.audio)
+    }
+
+    @Test
+    fun `opening a book offline before Home honors a pending rewind newer than the saved card`() {
+        saveEndedChapterAndNewerResume()
+        val rewind = UnsentPosition(42, 0.0, false, "2026-12-29T05:31:00Z", 7)
+        val cache = cache(pending = listOf(rewind))
+        server.shutdown()
+        val row = requireNotNull(cache.refreshChaptersAndSettle().value).single()
+        assertNull(cache.library.value.value)
+        assertEquals(0.0, row.resolvedPositionSeconds, 0.0)
+        assertEquals(false, row.resolvedIsPlayed)
+        assertEquals(rewind.recordedAt, row.resolvedLastListenedAt)
     }
 
     @Test

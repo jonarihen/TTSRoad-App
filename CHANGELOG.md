@@ -46,6 +46,10 @@ Notable changes to the TTSRoad Android client.
   Continue, and offline playback respects the auto-mark played setting. Finished chapters
   in Up Next replay from the beginning. Server 1.15.1 supplies recording hashes for Up Next
   too. (#589)
+- Home refreshes when offline progress finishes syncing, even if you opened it before the
+  connection came back. Restoring playback speed no longer makes an old stop look newer
+  than a pause on another device. A chapter that replays from the start shows Play and its
+  duration. (#591)
 - Download starts in the book you are viewing even when another book is playing. When
   everything ahead is already downloaded, the button says so. (#589)
 - On narrow screens the book page puts chapter controls below the title when they would

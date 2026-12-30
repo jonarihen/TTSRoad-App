@@ -55,6 +55,7 @@ import dk.perspektiva.ttsroad.data.forBook
 import dk.perspektiva.ttsroad.data.withUnsent
 import dk.perspektiva.ttsroad.data.withLocalListening
 import dk.perspektiva.ttsroad.data.withLatestPlaybackFrom
+import dk.perspektiva.ttsroad.data.withSavedLibrary
 import dk.perspektiva.ttsroad.player.localListeningPositions
 import dk.perspektiva.ttsroad.data.ChapterListStore
 import dk.perspektiva.ttsroad.data.LibrarySnapshotStore
@@ -234,7 +235,19 @@ class TtsRoadMediaService : MediaLibraryService() {
      */
     private fun flushOwnedProgress() {
         ownerProgressRetry?.cancel()
-        ownerProgressRetry = serviceScope.launch { progressSync.flushUntilCapabilitiesResolve() }
+        ownerProgressRetry = serviceScope.launch { syncSavedProgress() }
+    }
+
+    // Only session startup and reconnect reconcile the shelf here. The normal playback
+    // ticker updates the visible position in place without fetching Home every 15 seconds.
+    private suspend fun syncSavedProgress() {
+        val owner = tokenStore.current()
+        val result = progressSync.flushUntilCapabilitiesResolve()
+        if (result.drained && (result.sent > 0 || result.overriddenByServer.isNotEmpty()) &&
+            owner.isLoggedIn && owner.isSameSession(tokenStore.current())
+        ) {
+            ServiceLocator.libraryCache(applicationContext).refreshAfterProgressSync()
+        }
     }
 
     // onCustomCommand is not suspending, so the skip buttons on the notification, lockscreen
@@ -490,6 +503,9 @@ class TtsRoadMediaService : MediaLibraryService() {
                         ServiceLocator.libraryCache(applicationContext).refreshAfterReconnect()
                         // Next is available again, but an offline stop remains paused.
                         if (player.offlineStopMessage() != null) growingQueue.refresh()
+                        // The network can return with discovery already resolved. In that case
+                        // its StateFlow won't emit again to flush a pause recorded offline.
+                        syncSavedProgress()
                     }
                 }
             },
@@ -1419,18 +1435,16 @@ class TtsRoadMediaService : MediaLibraryService() {
         return saved.fiction to saved.chapters.filter { it.audio != null && !it.excluded }
     }
 
-    /**
-     * The library on disk when this process has none yet: last time's rather than nothing, so the
-     * car can still browse and resume (#327). No cursor, so the next load that works is a full one.
-     */
+    /** Home can write a newer shelf while the car still has an older one in memory. */
     private suspend fun savedLibrary(): LibraryResponse? {
-        if (lastLibrary != null) return lastLibrary
         val session = librarySessionGeneration
         val keys = historyAccountKeys(tokenStore.current())
         val stored = withContext(Dispatchers.IO) { librarySnapshots.read(keys.firstOrNull(), keys) }
-        if (stored != null && sessionStillCurrent(session)) {
+        if (!sessionStillCurrent(session)) return null
+        val latest = lastLibrary.withSavedLibrary(stored?.library)
+        if (latest != lastLibrary) {
             searchCacheGeneration++
-            lastLibrary = stored.library
+            lastLibrary = latest
             lastLibraryCursor = null
         }
         return lastLibrary
@@ -1480,11 +1494,12 @@ class TtsRoadMediaService : MediaLibraryService() {
     private suspend fun playbackBook(fictionId: Int, allowSaved: Boolean = true): PlaybackBook? {
         val live = fictionChapters(fictionId, allowSaved = false)
         val (fiction, raw) = live ?: if (allowSaved) savedChapters(fictionId) ?: return null else return null
+        val library = if (live == null) savedLibrary() else lastLibrary
         return PlaybackBook(
             fiction,
             raw,
             localPositions(offline = live == null),
-            lastLibrary?.continueListening?.firstOrNull { it.resolvedFictionId == fictionId },
+            library?.continueListening?.firstOrNull { it.resolvedFictionId == fictionId },
             offline = live == null,
         )
     }
