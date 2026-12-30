@@ -330,7 +330,7 @@ fun withNarration(
  * Null when nothing about the narration is changing. Otherwise it names the two halves that a
  * picker silently implies are one: the chapters that exist keep the audio they were made with, and
  * the choice applies to whatever is converted next. Re-doing the rest is "Re-narrate every chapter"
- * under MORE on the book's screen — hours of TTS, and deliberately a separate decision.
+ * in the book menu — hours of TTS, and deliberately a separate decision.
  */
 fun voiceChangeConsequence(fiction: FictionSummary, voice: String?, rate: String?): String? {
     val patch = fictionNarrationPatch(fiction, voice, rate) ?: return null
@@ -346,12 +346,9 @@ fun voiceChangeConsequence(fiction: FictionSummary, voice: String?, rate: String
             "The ${fiction.doneChapters} chapters already converted keep the audio they were made " +
                 "with — nothing is re-narrated."
     }
-    // "MORE" is the button's own label on the book's screen. This used to say "under Maintain",
-    // which is what that sheet was called before #160 and is not written anywhere a person can
-    // find it now.
-    return "$existing $what used for whatever the server converts next. To change what already " +
-        "exists, open MORE on the book's screen and choose Re-narrate every chapter: that is every " +
-        "chapter again."
+    return "$existing $what used for whatever the server converts next. " +
+        "To replace all existing audio, open the three-dot menu beside the book title " +
+        "and choose Re-narrate every chapter."
 }
 
 /**
@@ -364,9 +361,9 @@ fun voiceChangeConsequence(fiction: FictionSummary, voice: String?, rate: String
 fun addFictionVoiceLabel(isLoaded: Boolean, chosen: String?, defaultVoice: String?): String {
     val picked = chosen?.trim()?.takeIf { it.isNotEmpty() }
     return when {
-        !isLoaded -> "LOADING VOICES"
-        picked != null -> "VOICE · ${shortVoiceName(picked, null).uppercase()}"
-        defaultVoice != null -> "VOICE · ${shortVoiceName(defaultVoice, null).uppercase()} (DEFAULT)"
-        else -> "VOICE · SERVER DEFAULT"
+        !isLoaded -> "Loading voices…"
+        picked != null -> "Voice · ${shortVoiceName(picked, null)}"
+        !defaultVoice.isNullOrBlank() -> "Voice · ${shortVoiceName(defaultVoice.trim(), null)} (default)"
+        else -> "Voice · Server default"
     }
 }

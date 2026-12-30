@@ -68,8 +68,8 @@ class VoicePickerFavouritesTest {
         // nothing selected, for a book that was about to be narrated by one of the rows in it.
         render(current = null, defaultVoice = sonia)
 
-        compose.onNode(hasText("Sonia") and hasText("DEFAULT")).assertIsSelected()
-        compose.onNode(hasText("Ryan") and hasText("DEFAULT")).assertDoesNotExist()
+        compose.onNode(hasText("Sonia") and hasText("Default")).assertIsSelected()
+        compose.onNode(hasText("Ryan") and hasText("Default")).assertDoesNotExist()
     }
 
     @Test
@@ -77,22 +77,22 @@ class VoicePickerFavouritesTest {
         render(current = ryan, defaultVoice = sonia)
 
         compose.onNodeWithText("Ryan").assertIsSelected()
-        compose.onNode(hasText("Sonia") and hasText("DEFAULT")).assertExists()
+        compose.onNode(hasText("Sonia") and hasText("Default")).assertExists()
     }
 
     @Test
     fun `a server that does not say which voice is the default tags nothing`() {
         render(current = ryan, defaultVoice = null)
 
-        compose.onNodeWithText("DEFAULT", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Default", substring = true).assertDoesNotExist()
     }
 
     @Test
     fun `starred voices are repeated at the top`() {
         render(favourites = listOf(brian))
 
-        compose.onNodeWithText("FAVOURITES").assertExists()
-        compose.onNodeWithText("ALL VOICES").assertExists()
+        compose.onNodeWithText("Favourites").assertExists()
+        compose.onNodeWithText("All voices").assertExists()
         // en-US is collapsed, so the only Brian on screen is the one in the favourites section.
         compose.onNodeWithText("Brian").assertExists()
         compose.onNodeWithContentDescription("Favourite Brian").assertIsOn()
@@ -103,8 +103,8 @@ class VoicePickerFavouritesTest {
     fun `an empty favourites section says how to fill it`() {
         render(favourites = emptyList())
 
-        compose.onNodeWithText("FAVOURITES").assertExists()
-        compose.onNodeWithText("TAP THE STAR ON A VOICE TO KEEP IT HERE.").assertExists()
+        compose.onNodeWithText("Favourites").assertExists()
+        compose.onNodeWithText("Tap the star on a voice to keep it here.").assertExists()
     }
 
     @Test
@@ -138,8 +138,8 @@ class VoicePickerFavouritesTest {
         // exactly as it did.
         render(favourites = listOf(brian), onToggleFavourite = null)
 
-        compose.onNodeWithText("FAVOURITES").assertDoesNotExist()
-        compose.onNodeWithText("ALL VOICES").assertDoesNotExist()
+        compose.onNodeWithText("Favourites").assertDoesNotExist()
+        compose.onNodeWithText("All voices").assertDoesNotExist()
         compose.onNodeWithContentDescription("Favourite Sonia").assertDoesNotExist()
         compose.onNodeWithText("Sonia").assertExists()
     }
@@ -148,7 +148,7 @@ class VoicePickerFavouritesTest {
     fun `a star that did not stick says so in the section it belongs to`() {
         render(favouritesError = "Could not save that favourite. Check the connection and try again.")
 
-        compose.onNodeWithText("COULD NOT SAVE THAT FAVOURITE. CHECK THE CONNECTION AND TRY AGAIN.")
+        compose.onNodeWithText("Could not save that favourite. Check the connection and try again.")
             .assertExists()
     }
 }

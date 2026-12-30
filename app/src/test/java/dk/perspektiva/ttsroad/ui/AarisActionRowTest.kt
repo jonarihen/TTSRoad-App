@@ -45,7 +45,7 @@ class AarisActionRowTest {
 
         compose.onNodeWithText("Regenerate feed link").assertIsDisplayed()
         // MetaText uppercases, so the subtitle is matched as it actually renders.
-        compose.onNodeWithText("EVERYONE SUBSCRIBED HAS TO RE-SUBSCRIBE").assertIsDisplayed()
+        compose.onNodeWithText("Everyone subscribed has to re-subscribe").assertIsDisplayed()
     }
 
     @Test

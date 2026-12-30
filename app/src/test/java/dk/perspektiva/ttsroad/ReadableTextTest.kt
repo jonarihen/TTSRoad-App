@@ -2,6 +2,7 @@ package dk.perspektiva.ttsroad
 
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -14,15 +15,14 @@ import androidx.test.core.app.ApplicationProvider
 import dk.perspektiva.ttsroad.data.PlaybackPreferences
 import dk.perspektiva.ttsroad.data.PlaybackPrefs
 import dk.perspektiva.ttsroad.data.readableTextDefault
-import kotlinx.coroutines.runBlocking
 import dk.perspektiva.ttsroad.nav.AppRoot
 import dk.perspektiva.ttsroad.ui.AarisTag
+import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.SectionHeader
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
-import dk.perspektiva.ttsroad.ui.spokenMetaText
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -61,16 +61,16 @@ class ReadableTextTest {
     }
 
     @Test
-    fun `by default labels keep the AARIS mono capitals`() {
+    fun `labels preserve the original wording and use the sans body type`() {
         compose.setContent {
             TtsRoadTheme {
                 MetaText(text = "Server address")
             }
         }
 
-        val style = compose.onNodeWithText("SERVER ADDRESS").textLayout().layoutInput.style
-        assertEquals(FontFamily.Monospace, style.fontFamily)
-        assertEquals(11.sp, style.fontSize)
+        val style = compose.onNodeWithText("Server address").textLayout().layoutInput.style
+        assertNotEquals(FontFamily.Monospace, style.fontFamily)
+        assertEquals(13.sp, style.fontSize)
     }
 
     @Test
@@ -94,7 +94,7 @@ class ReadableTextTest {
             TtsRoadTheme(readableText = true) {
                 androidx.compose.foundation.layout.Column {
                     AarisTag(text = "Ongoing")
-                    SectionHeader(kicker = "01", title = "Session")
+                    SectionHeader(title = "Session")
                     PrimaryNavigationBar(selected = AppRoot.Home, onSelect = {})
                 }
             }
@@ -110,9 +110,11 @@ class ReadableTextTest {
     }
 
     @Test
-    fun `a readable kicker is spoken as written, without its mark`() {
-        assertEquals("Now playing", spokenMetaText("// Now playing", uppercase = false))
-        assertEquals("NOW PLAYING", spokenMetaText("// Now playing"))
+    fun `headings retain names and acronyms when readable text is on`() {
+        compose.setContent {
+            TtsRoadTheme(readableText = true) { MetaHeading(text = "HTTP / URLs") }
+        }
+        compose.onNodeWithText("HTTP / URLs").assertIsDisplayed()
     }
 
     @Test
@@ -138,7 +140,7 @@ class ReadableTextTest {
     }
 
     @Test
-    fun `the switch label is readable even while the rest is capitals`() {
+    fun `the switch remains easy to read before the preference is enabled`() {
         compose.setContent {
             TtsRoadTheme {
                 androidx.compose.foundation.layout.Column {
@@ -148,8 +150,8 @@ class ReadableTextTest {
             }
         }
 
-        compose.onNodeWithText("Readable text").assertExists()
-        compose.onNodeWithText("OTHER LABEL").assertExists()
+        assertTrue(compose.onNodeWithText("Readable text", useUnmergedTree = true).textLayout().layoutInput.style.fontSize.value >= 14f)
+        compose.onNodeWithText("Other label").assertExists()
     }
 
     @Test

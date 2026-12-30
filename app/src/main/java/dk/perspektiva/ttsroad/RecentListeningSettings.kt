@@ -28,6 +28,7 @@ import dk.perspektiva.ttsroad.player.formatListeningSpan
 import dk.perspektiva.ttsroad.player.recentListeningSummary
 import dk.perspektiva.ttsroad.ui.AarisCard
 import dk.perspektiva.ttsroad.ui.AarisColor
+import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.MetaText
 import java.time.Instant
 import java.time.ZoneId
@@ -69,7 +70,7 @@ internal fun RecentListeningSettings(historyStore: PlaybackHistoryStore) {
 internal fun RecentListeningCard(summary: RecentListeningSummary, now: Long) {
     val context = LocalContext.current
 
-    MetaText(text = "// On this device", color = AarisColor.Accent)
+    MetaHeading(text = "On this device", color = AarisColor.Accent)
     AarisCard {
         Column(
             modifier = Modifier
@@ -80,8 +81,7 @@ internal fun RecentListeningCard(summary: RecentListeningSummary, now: Long) {
             if (!summary.hasHistory) {
                 MetaText(text = "Nothing recorded yet")
                 MetaText(
-                    text = "This fills in as you play. It is worked out on the phone from the " +
-                        "playback log, so it needs nothing from the server and works offline.",
+                    text = "This phone tracks your listening time as you play, even offline.",
                     color = AarisColor.Dim,
                 )
                 return@Column
@@ -115,13 +115,13 @@ internal fun RecentListeningCard(summary: RecentListeningSummary, now: Long) {
                 }
                 val hidden = summary.todayFictions.size - MaxFictionRows
                 if (hidden > 0) {
-                    MetaText(text = "and $hidden more", color = AarisColor.Dim)
+                    MetaText(text = if (hidden == 1) "1 more book" else "$hidden more books", color = AarisColor.Dim)
                 }
             }
 
             HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
 
-            MetaText(text = "In the kept log")
+            MetaText(text = "Recent history")
             Text(
                 text = formatListeningSpan(summary.retainedMs / 1000.0),
                 style = MaterialTheme.typography.titleMedium,
@@ -137,13 +137,13 @@ internal fun RecentListeningCard(summary: RecentListeningSummary, now: Long) {
 /** Rows before the list stops being a list and starts being a screen of its own. */
 private const val MaxFictionRows = 4
 
-/** "4 chapters · 2 books · 3 sittings", with the zero case saying so in words. */
+/** "4 chapters · 2 books · 3 sessions", with the zero case saying so in words. */
 internal fun todayBreakdown(summary: RecentListeningSummary): String {
-    if (summary.todayChapters == 0) return "No playback recorded today yet"
+    if (summary.todayChapters == 0) return "No listening recorded today"
     return listOf(
         listeningPlural(summary.todayChapters, "chapter"),
         listeningPlural(summary.todayFictions.size, "book"),
-        listeningPlural(summary.todaySittings, "sitting"),
+        listeningPlural(summary.todaySittings, "session"),
     ).joinToString(" · ")
 }
 
@@ -156,19 +156,16 @@ internal fun todayBreakdown(summary: RecentListeningSummary): String {
  */
 internal fun keptLogExplanation(summary: RecentListeningSummary): String {
     val window = if (summary.atCapacity) {
-        "The log is full at $HistorySnapshotCapacity positions, so anything older has already " +
-            "been dropped. This is a recent window, " +
-            "not an all-time total; the account figures below are."
+        "This phone has reached its limit of $HistorySnapshotCapacity playback positions. " +
+            "Older entries have been removed."
     } else {
-        "The log keeps the last three days of listening and drops the oldest as it fills. " +
-            "This is a recent window, not an " +
-            "all-time total; the account figures below are."
+        "This phone keeps up to three days of listening history. " +
+            "New entries replace the oldest when the history is full."
     }
-    return "$window Time counts only while the audio was moving, so pauses and a chapter left " +
-        "running on the nightstand add nothing."
+    return "$window Only time spent playing audio counts toward this recent total."
 }
 
-/** "since 21:14", "since 21:14 yesterday", or "since 21:14 on 10 Mar". */
+/** "Since 21:14", "Since 21:14 yesterday", or "Since 21:14 on 10 Mar". */
 internal fun listeningWindowLabel(
     context: Context,
     oldestAt: Long,
@@ -179,11 +176,11 @@ internal fun listeningWindowLabel(
     val oldestDay = Instant.ofEpochMilli(oldestAt).atZone(zone).toLocalDate()
     val currentDay = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     return when (oldestDay) {
-        currentDay -> "since $time"
-        currentDay.minusDays(1) -> "since $time yesterday"
+        currentDay -> "Since $time"
+        currentDay.minusDays(1) -> "Since $time yesterday"
         else -> {
             val date = android.text.format.DateFormat.getDateFormat(context).format(Date(oldestAt))
-            "since $time on $date"
+            "Since $time on $date"
         }
     }
 }

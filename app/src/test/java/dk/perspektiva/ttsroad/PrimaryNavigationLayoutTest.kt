@@ -1,6 +1,7 @@
 package dk.perspektiva.ttsroad
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
@@ -12,8 +13,9 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -29,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The stable chrome and compact-height coexistence introduced by #161. */
 @RunWith(RobolectricTestRunner::class)
@@ -49,12 +52,54 @@ class PrimaryNavigationLayoutTest {
             }
         }
 
-        for (label in listOf("HOME", "BROWSE", "LISTENING", "SETTINGS")) {
+        for (label in listOf("Home", "Browse", "Listening", "Settings")) {
             compose.onNodeWithText(label).assertIsDisplayed()
         }
-        compose.onNodeWithText("BROWSE").assertIsSelected()
-        compose.onNodeWithText("LISTENING").performClick()
+        compose.onNodeWithText("Browse").assertIsSelected()
+        compose.onNodeWithText("Listening").performClick()
         assertEquals(AppRoot.Listening, selected)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w640dp-h320dp-land-mdpi", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `a short landscape screen keeps every tab in reach beside the top bar at large font`() {
+        var selected by mutableStateOf(AppRoot.Browse)
+        compose.setContent {
+            TtsRoadTheme(readableText = true) {
+                Row {
+                    PrimaryNavigationRail(
+                        selected = selected,
+                        onSelect = { selected = it },
+                        badges = mapOf(AppRoot.Listening to 250),
+                    )
+                    AppTopBar(
+                        title = "TTSRoad",
+                        canGoBack = false,
+                        onBack = {},
+                        onOpenNewChapters = {},
+                        trailing = { Text("Pause") },
+                    )
+                }
+            }
+        }
+
+        var bottom = 0f
+        for (root in AppRoot.entries) {
+            val tab = compose.onNodeWithText(root.label).assertIsDisplayed().assertWidthIsEqualTo(80.dp)
+            // Check clipped bounds at mdpi so even the last tab is tappable without scrolling.
+            val bounds = tab.fetchSemanticsNode().boundsInRoot
+            assertTrue(root.label, bounds.top >= bottom && bounds.height >= 48f)
+            bottom = bounds.bottom
+        }
+        compose.onNodeWithText("Browse").assertIsSelected()
+        compose.onNodeWithTag("nav-badge", useUnmergedTree = true).assertIsDisplayed().assertTextEquals("99+")
+        compose.onNodeWithContentDescription("250 new chapters ready").performClick()
+        compose.onNodeWithText("Listening").assertIsSelected()
+
+        val bell = compose.onNodeWithContentDescription("New chapters").fetchSemanticsNode().boundsInRoot
+        val pause = compose.onNodeWithText("Pause").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("The mini player follows the bell", pause.left >= bell.right)
     }
 
     @Test
@@ -74,9 +119,9 @@ class PrimaryNavigationLayoutTest {
         }
 
         val mini = compose.onNodeWithText("MINI PLAYER").fetchSemanticsNode().boundsInRoot
-        val home = compose.onNodeWithText("HOME").fetchSemanticsNode().boundsInRoot
+        val home = compose.onNodeWithText("Home").fetchSemanticsNode().boundsInRoot
         assertTrue("mini player must be above primary navigation", mini.bottom <= home.top)
-        compose.onNodeWithText("SETTINGS").assertIsDisplayed()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
     }
 
     @Test
@@ -88,11 +133,35 @@ class PrimaryNavigationLayoutTest {
             }
         }
 
-        compose.onNodeWithText("ASHES").assertIsDisplayed()
-        compose.onNodeWithText("BACK").performClick()
+        compose.onNodeWithText("Ashes").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
         assertEquals(1, backs)
-        compose.onNodeWithText("PLAYER").assertDoesNotExist()
-        compose.onNodeWithText("SETTINGS").assertDoesNotExist()
+        compose.onNodeWithText("Player").assertDoesNotExist()
+        compose.onNodeWithText("Settings").assertDoesNotExist()
+    }
+
+    @Test
+    fun `Home opens updates with one tap and hides the bell on an unsupported server`() {
+        var opened = 0
+        var capable by mutableStateOf(true)
+        compose.setContent {
+            TtsRoadTheme {
+                AppTopBar(
+                    title = "TTSRoad",
+                    home = true,
+                    canGoBack = false,
+                    onBack = {},
+                    readyChapters = 1,
+                    onOpenNewChapters = if (capable) ({ opened++ }) else null,
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("1 new chapter ready")
+            .assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(1, opened)
+        compose.runOnIdle { capable = false }
+        compose.onNodeWithContentDescription("1 new chapter ready").assertDoesNotExist()
+        compose.onNodeWithContentDescription("New chapters").assertDoesNotExist()
     }
 
     @Test
@@ -165,7 +234,10 @@ class PrimaryNavigationLayoutTest {
 
         // Converting chapters stay counted until they can be played, but apart from the playable
         // ones, so the row does not promise three things to listen to when there is one (#346).
-        compose.onNodeWithText("New chapters (1 ready · 2 waiting)").assertExists()
+        val updates = compose.onNodeWithText("New chapters").assertIsDisplayed()
+        val player = compose.onNodeWithText("Player")
+        assertTrue(updates.fetchSemanticsNode().boundsInRoot.bottom <= player.fetchSemanticsNode().boundsInRoot.top)
+        compose.onNodeWithText("1 ready · 2 waiting").assertIsDisplayed()
     }
 
     @Test
@@ -181,25 +253,25 @@ class PrimaryNavigationLayoutTest {
 
         compose.runOnIdle { badges = mapOf(AppRoot.Listening to 2) }
         compose.onNodeWithTag("nav-badge", useUnmergedTree = true).assertIsDisplayed()
-            .assertTextEquals("2 new")
+            .assertTextEquals("2")
         compose.onNodeWithContentDescription("2 new chapters ready").assertExists()
         // The label still fits beside it on a narrow phone.
-        compose.onNodeWithText("LISTENING").assertIsDisplayed()
+        compose.onNodeWithText("Listening").assertIsDisplayed()
 
         compose.runOnIdle { badges = mapOf(AppRoot.Listening to 250) }
-        compose.onNodeWithTag("nav-badge", useUnmergedTree = true).assertTextEquals("99+ new")
+        compose.onNodeWithTag("nav-badge", useUnmergedTree = true).assertTextEquals("99+")
     }
 
     @Test
-    fun `new chapters row title separates ready from waiting`() {
-        assertEquals("New chapters", newChaptersRowTitle(unread = 0, ready = 0))
-        assertEquals("New chapters (2 ready)", newChaptersRowTitle(unread = 2, ready = 2))
-        assertEquals("New chapters (3 waiting)", newChaptersRowTitle(unread = 3, ready = 0))
-        assertEquals("New chapters (1 ready · 2 waiting)", newChaptersRowTitle(unread = 3, ready = 1))
+    fun `the chapter summary separates ready from waiting`() {
+        assertEquals("", chapterCountSummary(unread = 0, ready = 0))
+        assertEquals("2 ready", chapterCountSummary(unread = 2, ready = 2))
+        assertEquals("3 waiting", chapterCountSummary(unread = 3, ready = 0))
+        assertEquals("1 ready · 2 waiting", chapterCountSummary(unread = 3, ready = 1))
         // Never more ready than open.
-        assertEquals("New chapters (1 ready)", newChaptersRowTitle(unread = 1, ready = 4))
+        assertEquals("1 ready", chapterCountSummary(unread = 1, ready = 4))
         // Beyond the server's 200-row page the counts still come through whole.
-        assertEquals("New chapters (240 ready · 110 waiting)", newChaptersRowTitle(unread = 350, ready = 240))
+        assertEquals("240 ready · 110 waiting", chapterCountSummary(unread = 350, ready = 240))
     }
 
     @Test
@@ -262,6 +334,6 @@ class PrimaryNavigationLayoutTest {
             }
         }
 
-        compose.onNodeWithText("HOME").assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("Home").assertHeightIsAtLeast(48.dp)
     }
 }

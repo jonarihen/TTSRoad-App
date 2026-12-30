@@ -53,7 +53,7 @@ class UpdateDialogLayoutTest {
         // and the text inside it is taller than the cap. Both are measured here, against the real
         // dialog rather than a hand-built stand-in that could pass without the production code.
         show((1..60).joinToString("\n") { "- change number $it" })
-        compose.onNodeWithText("WHAT CHANGED IN DETAIL").performClick()
+        compose.onNodeWithText("What changed in detail").performClick()
 
         val container = compose.onNodeWithTag("update-notes").getUnclippedBoundsInRoot()
         val containerHeight = container.bottom - container.top
@@ -75,17 +75,17 @@ class UpdateDialogLayoutTest {
     @Test
     fun `the install action stays on screen while the notes scroll`() {
         // The notes are bounded so the dialog cannot grow past the viewport and push its own
-        // buttons off. A reader who cannot reach DOWNLOAD cannot act on any of this.
+        // buttons off. A reader who cannot reach Download & install cannot act on any of this.
         show((1..60).joinToString("\n") { "- change number $it" })
 
-        compose.onNodeWithText("DOWNLOAD & INSTALL").assertIsDisplayed()
-        compose.onNodeWithText("LATER").assertIsDisplayed()
+        compose.onNodeWithText("Download & install").assertIsDisplayed()
+        compose.onNodeWithText("Later").assertIsDisplayed()
     }
 
     @Test
     fun `markdown markers never reach the screen`() {
         show("## Added\n- **Recently listened** ordering\n- Fixed `EPUB` downloads")
-        compose.onNodeWithText("WHAT CHANGED IN DETAIL").performClick()
+        compose.onNodeWithText("What changed in detail").performClick()
 
         compose.onNodeWithText("Added", substring = true).assertIsDisplayed()
         compose.onNodeWithText("**", substring = true).assertDoesNotExist()
@@ -98,7 +98,7 @@ class UpdateDialogLayoutTest {
 
         compose.onNodeWithTag("update-notes").assertIsDisplayed()
         // MetaText draws the version uppercased, which is what the semantics tree reports.
-        compose.onNodeWithText("VERSION 0.17.0", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("DOWNLOAD & INSTALL").assertIsDisplayed()
+        compose.onNodeWithText("Version 0.17.0", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Download & install").assertIsDisplayed()
     }
 }

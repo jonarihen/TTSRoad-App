@@ -1,6 +1,5 @@
 package dk.perspektiva.ttsroad
 
-import dk.perspektiva.ttsroad.ui.labelCase
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +18,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
@@ -57,18 +55,17 @@ internal fun UpdateOverlay(
             !state.announce -> Unit
             explainingInstall -> AlertDialog(
                 onDismissRequest = { explainingInstall = false },
-                shape = RectangleShape,
                 containerColor = AarisColor.BgRaise,
-                title = { Text(labelCase("Allow updates"), style = MaterialTheme.typography.titleLarge) },
+                title = { Text("Allow updates", style = MaterialTheme.typography.titleLarge) },
                 text = { Text(InstallPermissionExplanation, style = MaterialTheme.typography.bodyMedium) },
                 confirmButton = {
-                    Button(onClick = { onDownload(state.release) }, shape = RectangleShape) {
-                        Text(labelCase("Continue"))
+                    Button(onClick = { onDownload(state.release) }) {
+                        Text("Continue")
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { explainingInstall = false }, shape = RectangleShape) {
-                        Text(labelCase("Back"))
+                    TextButton(onClick = { explainingInstall = false }) {
+                        Text("Back")
                     }
                 },
             )
@@ -85,7 +82,7 @@ internal fun UpdateOverlay(
         is UpdateState.Downloading -> AlertDialog(
             onDismissRequest = {},
             containerColor = AarisColor.BgRaise,
-            title = { Text(labelCase("Downloading update"), style = MaterialTheme.typography.titleLarge) },
+            title = { Text("Downloading update", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LinearProgressIndicator(
@@ -99,7 +96,7 @@ internal fun UpdateOverlay(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = onDismiss) { Text(labelCase("Cancel")) }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
             },
         )
 
@@ -107,12 +104,11 @@ internal fun UpdateOverlay(
         // closed, and a line in Settings is not where anyone would look for why nothing happened.
         is UpdateState.Rejected -> AlertDialog(
             onDismissRequest = onDismiss,
-            shape = RectangleShape,
             containerColor = AarisColor.BgRaise,
-            title = { Text(labelCase("Update not installed"), style = MaterialTheme.typography.titleLarge) },
+            title = { Text("Update not installed", style = MaterialTheme.typography.titleLarge) },
             text = { Text(state.message, style = MaterialTheme.typography.bodyMedium) },
             confirmButton = {
-                Button(onClick = onDismiss, shape = RectangleShape) { Text("OK") }
+                Button(onClick = onDismiss) { Text("OK") }
             },
         )
 
@@ -140,7 +136,7 @@ private fun UpdateAvailableDialog(
     AlertDialog(
         onDismissRequest = onLater,
         containerColor = AarisColor.BgRaise,
-        title = { Text(labelCase("Update available"), style = MaterialTheme.typography.titleLarge) },
+        title = { Text("Update available", style = MaterialTheme.typography.titleLarge) },
         text = {
             // Bounded and scrollable rather than truncated. Release notes are the only thing
             // in this dialog that says what the install actually changes, and `take(400)` cut
@@ -163,8 +159,8 @@ private fun UpdateAvailableDialog(
                         textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    TextButton(onClick = { showDetails = !showDetails }, shape = RectangleShape) {
-                        Text(if (showDetails) labelCase("Hide details") else labelCase("What changed in detail"))
+                    TextButton(onClick = { showDetails = !showDetails }) {
+                        Text(if (showDetails) "Hide details" else "What changed in detail")
                     }
                 }
                 if (showDetails && notes.details.isNotBlank()) {
@@ -181,14 +177,14 @@ private fun UpdateAvailableDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onDownload, shape = RectangleShape) {
-                Text(labelCase("Download & install"))
+            Button(onClick = onDownload) {
+                Text("Download & install")
             }
         },
         dismissButton = {
             // Two children of the dialog's flowing button row, so they wrap on a narrow phone.
-            TextButton(onClick = onSkip, shape = RectangleShape) { Text(labelCase("Skip this version")) }
-            TextButton(onClick = onLater, shape = RectangleShape) { Text(labelCase("Later")) }
+            TextButton(onClick = onSkip) { Text("Skip this version") }
+            TextButton(onClick = onLater) { Text("Later") }
         },
     )
 }

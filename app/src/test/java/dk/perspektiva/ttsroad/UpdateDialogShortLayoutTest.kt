@@ -39,8 +39,8 @@ class UpdateDialogShortLayoutTest {
             }
         }
 
-        compose.onNodeWithText("DOWNLOAD & INSTALL").assertIsDisplayed()
-        compose.onNodeWithText("LATER").assertIsDisplayed()
+        compose.onNodeWithText("Download & install").assertIsDisplayed()
+        compose.onNodeWithText("Later").assertIsDisplayed()
         val notes = compose.onNodeWithTag("update-notes").getUnclippedBoundsInRoot()
         val notesHeight = notes.bottom - notes.top
         assertTrue(

@@ -2,16 +2,22 @@ package dk.perspektiva.ttsroad
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dk.perspektiva.ttsroad.core.ServiceLocator
@@ -29,7 +35,7 @@ import dk.perspektiva.ttsroad.player.PlaybackController
 import dk.perspektiva.ttsroad.player.formatListeningSpan
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.MetaText
-import dk.perspektiva.ttsroad.ui.labelCase
+import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 
 /** A paused book may have a different pace from the one currently playing. */
 @Composable
@@ -109,27 +115,35 @@ internal fun HomeOfflineListening(
     if (plan == null) {
         if (rows == null && !hasDownloads && current == null) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                MetaText(state.error ?: "No offline audio ahead", color = AarisColor.Muted)
-                OutlinedButton(
+                state.error?.let { MetaText(it, color = AarisColor.Danger) }
+                OfflineDownloadAction(
+                    label = "Download from ${chapter.offlineLabel}",
                     onClick = {
                         cache.ensureChapters(id)
                         requested = true
                     },
                     enabled = !state.isRefreshing && !requested,
-                    shape = RectangleShape,
-                ) { Text(labelCase("Download from ${chapter.offlineLabel}")) }
+                )
             }
         }
         return
     }
     val position = player.positionMs.takeIf { current == plan.start.resolvedChapterId }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        MetaText(plan.description(speed, position), color = AarisColor.Muted)
-        if (plan.batch.isNotEmpty()) {
-            OutlinedButton(
-                onClick = { downloads.download(plan.batch, serverUrl) },
-                shape = RectangleShape,
-            ) { Text(labelCase(plan.downloadLabel)) }
+        if (plan.available.isNotEmpty() || plan.gapState != ChapterDownloadState.None) {
+            MetaText(plan.description(speed, position), color = AarisColor.Muted)
         }
+        if (plan.batch.isNotEmpty()) {
+            OfflineDownloadAction(label = plan.downloadLabel, onClick = { downloads.download(plan.batch, serverUrl) })
+        }
+    }
+}
+
+@Composable
+private fun OfflineDownloadAction(label: String, onClick: () -> Unit, enabled: Boolean = true) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
+        Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label)
     }
 }

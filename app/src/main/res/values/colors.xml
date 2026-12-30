@@ -1,7 +1,5 @@
 <resources>
-    <!-- AARIS canonical base background -->
-
-    <color name="ttsroad_bg">#0E1014</color>
-    <color name="ttsroad_splash">#0E1014</color>
-    <color name="ttsroad_accent">#FF5A1F</color>
+    <color name="ttsroad_bg">#0D1320</color>
+    <color name="ttsroad_splash">#0D1320</color>
+    <color name="ttsroad_accent">#79E0C4</color>
 </resources>

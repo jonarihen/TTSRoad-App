@@ -70,8 +70,8 @@ const val MaxReaderLineHeight: Float = 2.4f
 
 /** Reader background and text colours. Mapped to actual colours in the ui layer. */
 enum class ReaderTheme(val label: String) {
-    /** The app's own AARIS dark. What a fresh install reads with. */
-    Console(label = "Console"),
+    /** The app's default midnight palette. */
+    Console(label = "Midnight"),
 
     /** Warm light, for reading in daylight where the dark theme washes out. */
     Paper(label = "Paper"),

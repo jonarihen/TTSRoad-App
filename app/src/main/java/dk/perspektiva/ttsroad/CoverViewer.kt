@@ -30,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -53,7 +52,6 @@ import dk.perspektiva.ttsroad.data.readPickedCover
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
-import dk.perspektiva.ttsroad.ui.labelCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -365,10 +363,9 @@ internal fun CoverViewerContent(
             )
             TextButton(
                 onClick = onDismiss,
-                shape = RectangleShape,
                 modifier = Modifier.heightIn(min = MinTouchTargetSize),
             ) {
-                Text(labelCase("Close"))
+                Text("Close")
             }
         }
         BoxWithConstraints(
@@ -442,10 +439,9 @@ internal fun CoverViewerContent(
                 OutlinedButton(
                     onClick = onChangeCover,
                     enabled = !isUploading,
-                    shape = RectangleShape,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(labelCase(coverChangeLabel(isUploading = isUploading, hasCover = model != null)))
+                    Text(coverChangeLabel(isUploading = isUploading, hasCover = model != null))
                 }
                 MetaText(
                     text = "JPEG, PNG, WEBP or GIF, up to 10 MB. It replaces the cover everywhere, " +

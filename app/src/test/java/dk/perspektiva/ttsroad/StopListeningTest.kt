@@ -77,7 +77,7 @@ class StopListeningTest {
         form()
         compose.onNodeWithTag("ending-note").performTextInput("  The pacing died. ")
 
-        compose.onNodeWithText("DNF IT").assertExists()
+        compose.onNodeWithText("DNF it").assertExists()
         compose.onNodeWithTag("ending-submit").select()
 
         assertEquals(
@@ -94,7 +94,7 @@ class StopListeningTest {
         compose.onNodeWithText(RemoveFromServerLabel).assertDoesNotExist()
 
         compose.onNodeWithText(StopForEveryoneLabel).select()
-        compose.onNodeWithText("DNF AND STOP DOWNLOADS").assertExists()
+        compose.onNodeWithText("DNF and stop downloads").assertExists()
         compose.onNodeWithTag("ending-submit").select()
 
         assertEquals(FictionEndingRequest(stopForEveryone = true), sent.single().request)
@@ -107,13 +107,13 @@ class StopListeningTest {
         compose.onNodeWithText(StopForEveryoneLabel).assertDoesNotExist()
         compose.onNodeWithText(RemoveFromServerLabel).assertIsOff().select()
 
-        compose.onNodeWithText("NEVER AGAIN: DELETE IT").assertExists()
+        compose.onNodeWithText("Never again: delete it").assertExists()
         compose.onNodeWithTag("ending-submit").select()
 
         // Nothing sent yet: the dialog asks first.
         assertTrue(sent.isEmpty())
         compose.onNodeWithText("Delete for everyone?").assertExists()
-        compose.onNodeWithText("DELETE FOR EVERYONE").performClick()
+        compose.onNodeWithText("Delete for everyone").performClick()
 
         assertEquals(
             EndingChoice(BookEnding.NeverAgain, FictionEndingRequest(removeFromServer = true), "Never again: delete it"),
@@ -149,7 +149,7 @@ class StopListeningTest {
             "Never again. You stopped this book on 17 Dec 2026. It is marked never to be recommended again.",
         ).assertExists()
         compose.onNodeWithText("Why: Too long for me.").assertExists()
-        compose.onNodeWithText("PICK BACK UP").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Pick back up").assertHeightIsAtLeast(48.dp).performClick()
 
         // Not offered, so not sent: resuming downloads is an admin's switch.
         assertEquals(listOf(false), picked)
@@ -172,9 +172,9 @@ class StopListeningTest {
         }
 
         compose.onNodeWithText("DNF. You stopped this book.").assertExists()
-        compose.onNodeWithText("PICK BACK UP").performClick()
+        compose.onNodeWithText("Pick back up").performClick()
         compose.onNodeWithText("Also resume downloading new chapters for everyone").select()
-        compose.onNodeWithText("PICK BACK UP").performClick()
+        compose.onNodeWithText("Pick back up").performClick()
 
         assertEquals(listOf(true, false), picked)
     }

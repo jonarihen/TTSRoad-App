@@ -48,7 +48,7 @@ fun downloadedBytes(downloads: Collection<ChapterDownload>): Long =
  * all — it is the absence of a cap, and saying so is the point.
  */
 fun streamingCacheChoiceLabel(bytes: Long): String = when {
-    bytes == StreamingCacheUnlimited -> "NO LIMIT"
+    bytes == StreamingCacheUnlimited -> "No limit"
     bytes >= 1024L * 1024L * 1024L -> "${bytes / (1024L * 1024L * 1024L)} GB"
     else -> "${bytes / (1024L * 1024L)} MB"
 }

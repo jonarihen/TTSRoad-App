@@ -85,7 +85,7 @@ class WrappedScreenTest {
         render(recap = null, error = "Your year could not be loaded.", onRetry = { retried++ })
 
         compose.onNodeWithText("Your year could not be loaded.", ignoreCase = true).assertExists()
-        compose.onNodeWithText("RETRY").performClick()
+        compose.onNodeWithText("Retry").performClick()
 
         assertEquals(1, retried)
     }
@@ -97,7 +97,7 @@ class WrappedScreenTest {
 
         compose.onNodeWithText("That year could not be loaded.", ignoreCase = true).assertExists()
         compose.onNodeWithContentDescription("Card 1 of 14: Wrapped 2026").assertExists()
-        compose.onNodeWithText("RETRY").performClick()
+        compose.onNodeWithText("Retry").performClick()
 
         assertEquals(1, retried)
     }
@@ -171,7 +171,7 @@ class WrappedScreenTest {
         compose.onNodeWithTag("wrapped-next").assertIsNotEnabled()
         compose.onNodeWithText("5 chapters marked as played in bulk this year (1h 15m) are not counted.").assertExists()
 
-        compose.onNodeWithText("WATCH AGAIN").performScrollTo().performClick()
+        compose.onNodeWithText("Watch again").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Card 1 of 14: Wrapped 2026").assertExists()
     }
 
@@ -179,13 +179,13 @@ class WrappedScreenTest {
     fun `show all cards lays the year out as one page`() {
         render(recap = full)
 
-        compose.onNodeWithText("SHOW ALL CARDS").performScrollTo().performClick()
+        compose.onNodeWithText("Show all cards").performScrollTo().performClick()
 
         for (kind in WrappedCardKind.entries) {
             compose.onNodeWithTag("wrapped-card-${kind.name}").assertExists()
         }
         compose.onNodeWithTag("wrapped-next").assertDoesNotExist()
-        compose.onNodeWithText("ONE CARD AT A TIME").assertExists()
+        compose.onNodeWithText("One card at a time").assertExists()
     }
 
     @Test

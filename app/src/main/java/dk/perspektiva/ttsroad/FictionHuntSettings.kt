@@ -27,7 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -44,7 +43,6 @@ import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.ErrorLine
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
-import dk.perspektiva.ttsroad.ui.labelCase
 import java.io.FileNotFoundException
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -240,12 +238,11 @@ internal fun FictionHuntSection(
             OutlinedButton(
                 onClick = onSave,
                 enabled = !busy,
-                shape = RectangleShape,
                 modifier = Modifier
                     .heightIn(min = MinTouchTargetSize)
                     .testTag(FictionHuntSaveTag),
             ) {
-                Text(labelCase("Save JSON"))
+                Text("Save JSON")
             }
             MetaText(
                 text = "Leaving things out is not anonymising: the books and where they come from " +

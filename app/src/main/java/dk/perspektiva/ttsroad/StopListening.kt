@@ -35,7 +35,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -61,7 +60,6 @@ import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.SectionHeader
-import dk.perspektiva.ttsroad.ui.labelCase
 
 /*
  * Stopping a book, on its own screen (#573): the Stop listening sheet, reached from MORE, the banner
@@ -145,7 +143,7 @@ internal fun StopListeningForm(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SectionHeader(kicker = "STOP", title = "Stop listening")
+        SectionHeader(title = "Stop listening")
         MetaText(text = fictionTitle, color = AarisColor.Ink, maxLines = 2)
 
         Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -210,13 +208,12 @@ internal fun StopListeningForm(
                 onClick = onCancel,
                 modifier = Modifier.heightIn(min = MinTouchTargetSize),
             ) {
-                Text(labelCase("Cancel"))
+                Text("Cancel")
             }
             Spacer(modifier = Modifier.width(8.dp))
             Button(
                 onClick = { if (choice.destructive) confirmRemove = true else onSubmit(choice) },
                 enabled = !busy,
-                shape = RectangleShape,
                 colors = if (choice.destructive) {
                     ButtonDefaults.buttonColors(containerColor = AarisColor.Danger)
                 } else {
@@ -226,7 +223,7 @@ internal fun StopListeningForm(
                     .heightIn(min = MinTouchTargetSize)
                     .testTag("ending-submit"),
             ) {
-                Text(labelCase(if (busy) "Working" else choice.label))
+                Text(if (busy) "Working" else choice.label)
             }
         }
     }
@@ -235,7 +232,7 @@ internal fun StopListeningForm(
         ConfirmDialog(
             title = "Delete for everyone?",
             body = deleteForEveryoneWarning(fictionTitle),
-            confirmLabel = labelCase("Delete for everyone"),
+            confirmLabel = "Delete for everyone",
             onDismiss = { confirmRemove = false },
             onConfirm = {
                 confirmRemove = false
@@ -319,10 +316,9 @@ internal fun StoppedBookBanner(
         OutlinedButton(
             onClick = { onPickUp(offerResumeDownloads && resumeDownloads) },
             enabled = !busy,
-            shape = RectangleShape,
             modifier = Modifier.heightIn(min = MinTouchTargetSize),
         ) {
-            Text(labelCase(if (busy) "Working" else "Pick back up"))
+            Text(if (busy) "Working" else "Pick back up")
         }
     }
 }

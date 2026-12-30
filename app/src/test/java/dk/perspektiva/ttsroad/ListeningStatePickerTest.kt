@@ -86,7 +86,7 @@ class ListeningStatePickerTest {
         val repo = TtsRoadRepository(FakeSessionStore(session))
         enqueue("""{"api_version":1,"capabilities":{"listening_state_backup":true},"limits":{}}""")
         runBlocking { assertTrue(repo.refreshCurrentCapabilities().listeningStateBackup) }
-        if (button == "SAVE A COPY") enqueue("""{"api_version":1,"document":$original}""")
+        if (button == "Save a copy") enqueue("""{"api_version":1,"document":$original}""")
         val tester = StateRestorationTester(compose)
         tester.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
@@ -123,7 +123,7 @@ class ListeningStatePickerTest {
 
     @Test
     fun `a shorter backup replaces the entire file even when wt is refused`() {
-        openPicker("SAVE A COPY")
+        openPicker("Save a copy")
         val file = temp.newFile().apply { writeText("a".repeat(300)) }
         deliver(file, "Saved.")
         assertEquals(original, file.readText())
@@ -133,7 +133,7 @@ class ListeningStatePickerTest {
 
     @Test
     fun `recreation resumes the picker and revalidates the backup before writing`() {
-        val tester = openPicker("SAVE A COPY")
+        val tester = openPicker("Save a copy")
         assertEquals(2, server.requestCount)
         enqueue("""{"document":$original}""")
         tester.emulateSavedInstanceStateRestore()
@@ -145,7 +145,7 @@ class ListeningStatePickerTest {
 
     @Test
     fun `restore delivers a web file after recreation and reports the merge`() {
-        val tester = openPicker("RESTORE")
+        val tester = openPicker("Restore")
         enqueue("""{"status":"ok","report":{"bookmarks":2}}""")
         tester.emulateSavedInstanceStateRestore()
         deliver(temp.newFile().apply { writeText(original) }, "2 bookmarks")
@@ -155,7 +155,7 @@ class ListeningStatePickerTest {
 
     @Test
     fun `cancelling never writes or claims success`() {
-        openPicker("SAVE A COPY")
+        openPicker("Save a copy")
         compose.runOnUiThread { registry.dispatchResult(registry.code, null as Uri?) }
         compose.waitForIdle()
         compose.onNodeWithText("Saved.", ignoreCase = true).assertDoesNotExist()

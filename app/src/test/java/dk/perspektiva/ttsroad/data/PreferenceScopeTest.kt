@@ -54,20 +54,18 @@ class PreferenceScopeTest {
     fun `the device player keys never claim to follow the account`() {
         // These are deliberately local on both native clients. The old copy said only "kept across
         // restarts and reboots", which left the reader of it free to assume either answer.
-        assertTrue(PreferenceScope.DevicePlayer, PreferenceScope.DevicePlayer.contains("this phone"))
-        assertTrue(
-            PreferenceScope.DevicePlayer,
-            PreferenceScope.DevicePlayer.contains("not on your account"),
-        )
+        val note = PreferenceScope.DevicePlayer
+        assertTrue(note, note.contains("this phone only"))
+        assertTrue(note, !note.contains("account", ignoreCase = true))
     }
 
     @Test
     fun `an account-backed setting reports the server's actual ability`() {
-        assertTrue(PreferenceScope.account(syncsWithAccount = true).contains("account"))
-        assertTrue(PreferenceScope.account(syncsWithAccount = false).contains("this phone"))
-        assertNotEquals(
-            PreferenceScope.account(syncsWithAccount = true),
-            PreferenceScope.account(syncsWithAccount = false),
-        )
+        val synced = PreferenceScope.account(syncsWithAccount = true)
+        val local = PreferenceScope.account(syncsWithAccount = false)
+        assertTrue(synced, synced.contains("Syncs with your account"))
+        assertTrue(local, local.contains("this phone only"))
+        assertTrue(local, local.contains("server"))
+        assertNotEquals(synced, local)
     }
 }

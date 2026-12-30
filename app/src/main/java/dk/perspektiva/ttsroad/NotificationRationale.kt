@@ -1,12 +1,10 @@
 package dk.perspektiva.ttsroad
 
-import dk.perspektiva.ttsroad.ui.labelCase
 import android.content.Context
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.core.content.edit
 
 /**
@@ -34,21 +32,20 @@ internal object NotificationRationalePrefs {
 }
 
 internal const val NotificationRationaleText =
-    "Allow notifications so you can pause and skip from the lock screen and the notification shade, " +
-        "and hear when new chapters are ready. You can change this later in Settings > Notifications."
+    "Allow notifications to pause or skip from your lock screen or notification panel and " +
+        "get alerts when new chapters are ready. You can change this later in Settings > Notifications."
 
 @Composable
 internal fun NotificationRationaleDialog(onAllow: () -> Unit, onNotNow: () -> Unit) {
     AlertDialog(
         onDismissRequest = onNotNow,
-        shape = RectangleShape,
         title = { Text("Playback controls and new chapters") },
         text = { Text(NotificationRationaleText) },
         confirmButton = {
-            TextButton(onClick = onAllow, shape = RectangleShape) { Text(labelCase("Continue")) }
+            TextButton(onClick = onAllow) { Text("Continue") }
         },
         dismissButton = {
-            TextButton(onClick = onNotNow, shape = RectangleShape) { Text(labelCase("Not now")) }
+            TextButton(onClick = onNotNow) { Text("Not now") }
         },
     )
 }

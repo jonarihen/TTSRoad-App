@@ -1,9 +1,17 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -23,6 +31,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.AudioInfo
+import dk.perspektiva.ttsroad.data.ChapterFilter
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionNotificationSettings
 import dk.perspektiva.ttsroad.data.FictionSummary
@@ -32,6 +41,9 @@ import dk.perspektiva.ttsroad.data.NotificationModeOff
 import dk.perspektiva.ttsroad.data.PlaybackInfo
 import dk.perspektiva.ttsroad.data.PollScope
 import dk.perspektiva.ttsroad.download.FictionDownloadSummary
+import dk.perspektiva.ttsroad.download.offlineListening
+import dk.perspektiva.ttsroad.player.FictionListeningSummary
+import dk.perspektiva.ttsroad.ui.SectionHeader
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,6 +52,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * The fiction header after #160, which is the screen the "too many buttons" complaint was really
@@ -135,27 +148,110 @@ class FictionHeaderLayoutTest {
         render()
 
         // Resume rather than Play: the only chapter has a saved position.
-        compose.onNodeWithText("RESUME").assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertIsDisplayed()
     }
 
     @Test
-    fun `follow, download and more sit on one line instead of three bands`() {
+    fun `following and downloads share one line and book actions sit by the author`() {
         render()
+        val follow = compose.onNodeWithText("Following").getUnclippedBoundsInRoot()
+        val download = compose.onNodeWithText("Download").getUnclippedBoundsInRoot()
+        val menu = compose.onNodeWithContentDescription("More actions for Ashes of the Sun")
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        val author = compose.onNodeWithText("A. Wong").getUnclippedBoundsInRoot()
+        val resume = compose.onNodeWithText("Resume").getUnclippedBoundsInRoot()
+        assertEquals(follow.top, download.top)
+        assertTrue("The menu is beside the author", menu.left >= author.right && menu.top <= author.bottom)
+        assertTrue("The menu is above playback", menu.bottom <= resume.top)
+    }
 
-        val tops = listOf("FOLLOWING", "DOWNLOAD", "MORE")
-            .map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
-
-        // All three on the same row: at 320 dp these three short labels fit, and the whole point of
-        // #160 is that they stopped being three full-width bands stacked down the page.
-        assertEquals(1, tops.map { it.toInt() }.toSet().size)
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h892dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `with all three book actions the first chapter fits above navigation on a 412 dp phone`() {
+        val book = fiction.copy(
+            title = "The Clockwork Forest",
+            author = "Nadia Winn",
+            totalChapters = 45,
+            doneChapters = 45,
+        )
+        val target = chapters.first().copy(
+            id = 42,
+            displayNumber = 42.0,
+            title = "Chapter 42 · Beneath the canopy",
+            audioDuration = 90.0,
+            playback = PlaybackInfo(positionSeconds = 56.0),
+        )
+        val first = target.copy(
+            id = 1,
+            displayNumber = 1.0,
+            title = "Chapter 1 · Into the quiet",
+            playback = PlaybackInfo(isPlayed = true),
+        )
+        val playlist = listOf(first, target)
+        compose.setContent {
+            TtsRoadTheme {
+                // Leave the same room as the device's system bars, app bars and list padding.
+                // Scrollable content measures to its real height, even if it overflows the screen.
+                Column(
+                    Modifier.fillMaxSize()
+                        .padding(start = 16.dp, end = 16.dp, top = 96.dp, bottom = 88.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    FictionDetailHeader(
+                        fiction = book,
+                        chapters = playlist,
+                        onPlay = {},
+                        onSetFollowing = {},
+                        onNotificationSettings = {},
+                        notificationSettings = armed.copy(mode = NotificationModeEvery),
+                        onDownloadNext = {},
+                        offline = offlineListening(playlist, emptyMap()),
+                        onMore = {},
+                        listeningSummary = FictionListeningSummary(
+                            playable = 45, played = 41, unplayed = 4,
+                            remainingSeconds = 304.0, hasRemaining = true,
+                        ),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    SectionHeader(title = "Chapters")
+                    Spacer(Modifier.height(8.dp))
+                    ChapterListControls(
+                        filter = ChapterFilter.All,
+                        ascending = true,
+                        showJumpToCurrent = false,
+                        query = "",
+                        onQuery = {},
+                        onFilter = {},
+                        onToggleSort = {},
+                        onJumpToCurrent = {},
+                    )
+                    ChapterRow(
+                        chapter = first,
+                        fiction = book,
+                        onPlay = {},
+                        onLongPress = {},
+                        onMarkPlayed = {},
+                        onOpenReader = {},
+                        onToggleDownload = {},
+                    )
+                }
+            }
+        }
+        val controls = listOf("Following", "Every chapter", "Download from 42")
+            .map { compose.onNodeWithText(it).assertIsDisplayed().getUnclippedBoundsInRoot() }
+        assertEquals("Primary book actions must fit in one row", 1, controls.map { it.top }.distinct().size)
+        val bottom = compose.onNodeWithContentDescription("Mark unplayed")
+            .assertIsDisplayed().getUnclippedBoundsInRoot().bottom
+        assertTrue("The first chapter ends at $bottom, below the navigation bar", bottom <= 804.dp)
     }
 
     @Test
     fun `the secondary row sits below the primary, not beside it`() {
         render()
 
-        val resume = compose.onNodeWithText("RESUME").fetchSemanticsNode().boundsInRoot
-        val follow = compose.onNodeWithText("FOLLOWING").fetchSemanticsNode().boundsInRoot
+        val resume = compose.onNodeWithText("Resume").fetchSemanticsNode().boundsInRoot
+        val follow = compose.onNodeWithText("Following").fetchSemanticsNode().boundsInRoot
 
         assertTrue("RESUME must be above the secondary row", resume.bottom <= follow.top)
     }
@@ -169,8 +265,8 @@ class FictionHeaderLayoutTest {
         )
 
         compose.onNodeWithTag("fiction-notification-status").assertDoesNotExist()
-        compose.onNodeWithText("FOLLOW").assertIsDisplayed()
-        compose.onNodeWithText("RESUME").assertIsDisplayed()
+        compose.onNodeWithText("Follow").assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertIsDisplayed()
     }
 
     @Test
@@ -178,8 +274,8 @@ class FictionHeaderLayoutTest {
         render(notificationSettings = armed, onNotificationSettings = null)
 
         compose.onNodeWithTag("fiction-notification-status").assertDoesNotExist()
-        compose.onNodeWithText("FOLLOWING").assertIsDisplayed()
-        compose.onNodeWithText("RESUME").assertIsDisplayed()
+        compose.onNodeWithText("Following").assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertIsDisplayed()
     }
 
     @Test
@@ -208,11 +304,11 @@ class FictionHeaderLayoutTest {
             }
         }
         val cases = listOf(
-            armed to "ARMED",
-            armed.copy(backlogArmed = false) to "WAITING",
-            armed.copy(mode = NotificationModeOff) to "OFF",
-            armed.copy(mode = NotificationModeEvery) to "EVERY CHAPTER",
-            null to "STATUS UNAVAILABLE",
+            armed to "Armed",
+            armed.copy(backlogArmed = false) to "Waiting",
+            armed.copy(mode = NotificationModeOff) to "Off",
+            armed.copy(mode = NotificationModeEvery) to "Every chapter",
+            null to "Status unavailable",
         )
 
         for (scale in listOf(1f, 1.5f)) {
@@ -229,9 +325,13 @@ class FictionHeaderLayoutTest {
                     "$label must fit the narrow viewport at $scale font scale",
                     bounds.left >= 0.dp && bounds.right <= 320.dp,
                 )
-                val resume = compose.onNodeWithText("RESUME").assertIsDisplayed().getUnclippedBoundsInRoot()
+                val resume = compose.onNodeWithText("Resume").assertIsDisplayed().getUnclippedBoundsInRoot()
                 assertTrue("RESUME must stay above $label", resume.bottom <= bounds.top)
-                for (secondary in listOf("FOLLOWING", "DOWNLOAD", "MORE")) {
+                val menu = compose.onNodeWithContentDescription("More actions for Ashes of the Sun")
+                    .assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+                    .getUnclippedBoundsInRoot()
+                assertTrue("Menu overlaps Resume or leaves the screen", menu.bottom <= resume.top && menu.right <= 320.dp)
+                for (secondary in listOf("Following", "Download")) {
                     val secondaryBounds = compose.onNodeWithText(secondary)
                         .assertIsDisplayed().getUnclippedBoundsInRoot()
                     assertTrue("$secondary must stay below RESUME", resume.bottom <= secondaryBounds.top)
@@ -245,8 +345,8 @@ class FictionHeaderLayoutTest {
                             bounds.bottom <= secondaryBounds.top || secondaryBounds.bottom <= bounds.top,
                     )
                 }
-                if (scale == 1f && label == "ARMED") {
-                    val following = compose.onNodeWithText("FOLLOWING").getUnclippedBoundsInRoot()
+                if (scale == 1f && label == "Armed") {
+                    val following = compose.onNodeWithText("Following").getUnclippedBoundsInRoot()
                     assertTrue("ARMED belongs next to FOLLOWING", following.right <= bounds.left)
                     assertTrue(
                         "ARMED and FOLLOWING share a row",
@@ -280,13 +380,13 @@ class FictionHeaderLayoutTest {
         }
 
         compose.onNodeWithTag("fiction-notification-status")
-            .assertIsDisplayed().assertIsEnabled().assertTextEquals("CHECKING").performClick()
+            .assertIsDisplayed().assertIsEnabled().assertTextEquals("Checking").performClick()
         compose.runOnIdle {
             settings = armed
             stale = true
         }
         compose.onNodeWithTag("fiction-notification-status")
-            .assertIsDisplayed().assertIsEnabled().assertTextEquals("ARMED", "LAST KNOWN").performClick()
+            .assertIsDisplayed().assertIsEnabled().assertTextEquals("Armed", "Last known").performClick()
         assertEquals(2, opened)
     }
 
@@ -314,15 +414,64 @@ class FictionHeaderLayoutTest {
         }
 
         // Still RESUME, not PLAY: the book is started even though the chapter is not.
-        compose.onNodeWithText("RESUME").performClick()
+        compose.onNodeWithText("Resume").performClick()
 
         assertEquals(36, played?.resolvedChapterId)
     }
 
     @Test
+    fun `the preview and resume action follow the same live chapter`() {
+        val current = ChapterSummary(
+            id = 11,
+            fictionId = fiction.id,
+            title = "The Hearth",
+            displayNumber = 2.0,
+            audio = AudioInfo(url = "https://example.test/2.mp3"),
+            audioDuration = 600.0,
+        )
+        val book = chapters + current
+        var opened: ChapterSummary? = null
+        compose.setContent {
+            TtsRoadTheme {
+                FictionDetailHeader(
+                    fiction = fiction,
+                    chapters = book,
+                    offline = offlineListening(book, emptyMap(), startChapterId = current.id),
+                    livePositionMs = 95_000L,
+                    onPlay = { opened = it },
+                )
+            }
+        }
+        compose.onNodeWithText("The Hearth").assertIsDisplayed()
+        compose.onNodeWithText("Chapter 2  ·  1:35 of 10:00").assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(current.id, opened?.resolvedChapterId)
+    }
+
+    @Test
+    fun `the book disclosure keeps synopsis and download totals easily reachable`() {
+        compose.setContent {
+            TtsRoadTheme {
+                FictionDetailHeader(
+                    fiction = fiction.copy(description = "A journey through the deep woods."),
+                    chapters = chapters,
+                    onPlay = {},
+                    onDownloadNext = {},
+                    downloadSummary = FictionDownloadSummary(downloaded = 4, remaining = 12),
+                )
+            }
+        }
+        compose.onNodeWithText("A journey through the deep woods.").assertDoesNotExist()
+        compose.onNodeWithText("About this book").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("A journey through the deep woods.").assertIsDisplayed()
+        compose.onNodeWithText("4 offline  ·  12 not downloaded").assertIsDisplayed()
+        compose.onNodeWithText("About this book").performClick()
+        compose.onNodeWithText("A journey through the deep woods.").assertDoesNotExist()
+    }
+
+    @Test
     fun `the cover opens on its own when tapped`() {
-        // #564: the one picture of the book on this screen is drawn 120 dp wide, which is enough
-        // to recognise it by and not enough to see who is on it.
+        // #564: the portrait opens a full-size cover when the book offers one.
         var opened = 0
         compose.setContent {
             TtsRoadTheme {
@@ -365,8 +514,8 @@ class FictionHeaderLayoutTest {
             TtsRoadTheme { FictionDetailHeader(fiction = fiction, chapters = chapters, onPlay = { played = it }) }
         }
 
-        compose.onNodeWithText("RESUME").assertDoesNotExist()
-        compose.onNodeWithText("PLAY").performClick()
+        compose.onNodeWithText("Resume").assertDoesNotExist()
+        compose.onNodeWithText("Play").performClick()
 
         assertEquals(2, played?.resolvedChapterId)
     }
@@ -378,25 +527,44 @@ class FictionHeaderLayoutTest {
         // The six that moved into the sheet. A header that grows any of these back is the
         // regression this test exists for.
         for (gone in listOf(
-            "CHECK FOR NEW CHAPTERS",
-            "SHARE PODCAST FEED",
-            "REGENERATE FEED LINK",
-            "EDIT DETAILS",
-            "DELETE BOOK",
-            "MAINTENANCE",
+            "Check for new chapters",
+            "Share podcast feed",
+            "Regenerate feed link",
+            "Edit details",
+            "Delete book",
+            "Maintenance",
         )) {
             compose.onNodeWithText(gone).assertDoesNotExist()
         }
     }
 
     @Test
-    fun `the door reports being opened`() {
+    fun `the book menu opens from its named icon`() {
         var opened = 0
         render(onMore = { opened++ })
 
-        compose.onNodeWithText("MORE").performClick()
+        compose.onNodeWithContentDescription("More actions for Ashes of the Sun").performClick()
 
         assertEquals(1, opened)
+    }
+
+    @Test
+    fun `a book being maintained keeps its menu visible and disabled`() {
+        compose.setContent {
+            TtsRoadTheme {
+                FictionDetailHeader(
+                    fiction = fiction,
+                    chapters = chapters,
+                    onPlay = {},
+                    onMore = {},
+                    isMaintaining = true,
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("More actions for Ashes of the Sun")
+            .assertIsDisplayed().assertIsNotEnabled()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("Resume").assertIsEnabled()
     }
 
     @Test
@@ -405,14 +573,14 @@ class FictionHeaderLayoutTest {
 
         // The caller passes null when there is nothing to requeue; this is the other half — the
         // header must not draw a retry for a fiction reporting no failures.
-        compose.onNodeWithText("RETRY 0 FAILED").assertDoesNotExist()
+        compose.onNodeWithText("Retry 0 failed").assertDoesNotExist()
     }
 
     @Test
     fun `a failure earns a control, which is why it is allowed on the header at all`() {
         render(errorChapters = 3, onRetryFailed = {})
 
-        compose.onNodeWithText("RETRY 3 FAILED").assertIsDisplayed()
+        compose.onNodeWithText("Retry 3 failed").assertIsDisplayed()
     }
 
     @Test
@@ -421,8 +589,8 @@ class FictionHeaderLayoutTest {
         // caller passes null and the header must not offer a button onto an empty sheet.
         render(canFollow = false, canDownload = false, hasMore = false)
 
-        compose.onNodeWithText("MORE").assertDoesNotExist()
-        compose.onNodeWithText("RESUME").assertIsDisplayed()
+        compose.onNodeWithContentDescription("More actions for Ashes of the Sun").assertDoesNotExist()
+        compose.onNodeWithText("Resume").assertIsDisplayed()
     }
 
     @Test
@@ -444,7 +612,7 @@ class FictionHeaderLayoutTest {
         compose.onNodeWithText("Check for new chapters").assertIsDisplayed()
         compose.onNodeWithText("Fetch chapters").assertIsDisplayed()
         compose.onNodeWithText("Share podcast feed").assertIsDisplayed()
-        compose.onNodeWithText("// Admin").assertDoesNotExist()
+        compose.onNodeWithText("Admin").assertDoesNotExist()
         for (adminOnly in listOf(
             "Fetch all chapters",
             "Re-apply chapter filter",
@@ -459,6 +627,36 @@ class FictionHeaderLayoutTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 1.5f)
+    fun `the full book menu scrolls to the last action with large text`() {
+        var requested = 0
+        compose.setContent {
+            TtsRoadTheme {
+                FictionMaintenanceSheet(
+                    fiction = fiction,
+                    isBusy = false,
+                    onDismiss = {},
+                    onPoll = {},
+                    onChoosePollScope = {},
+                    onExportEbook = {},
+                    onNotificationSettings = {},
+                    onStopListening = {},
+                    onEdit = {},
+                    onApplyFilter = {},
+                    onRetag = {},
+                    onReconvertAll = {},
+                    onRotateFeed = {},
+                    onDelete = { requested++ },
+                )
+            }
+        }
+        compose.onNodeWithText("This book").assertIsDisplayed()
+        compose.onNodeWithText("Admin").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Delete book").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, requested)
+    }
+
+    @Test
     fun `fetch chapters sheet offers presets and blocks invalid custom count`() {
         var selected: PollScope? = null
         compose.setContent {
@@ -470,10 +668,10 @@ class FictionHeaderLayoutTest {
         compose.onNodeWithText("All chapters").assertIsDisplayed()
         compose.onNodeWithText("100").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Custom chapter count").performScrollTo().performTextReplacement("0")
-        compose.onNodeWithText("FETCH LAST").assertIsNotEnabled()
+        compose.onNodeWithText("Fetch last").assertIsNotEnabled()
         compose.onNodeWithText("Custom chapter count").performTextReplacement("50")
         compose.onNodeWithText("First").performClick()
-        compose.onNodeWithText("FETCH FIRST").performClick()
+        compose.onNodeWithText("Fetch first").performClick()
         assertEquals(PollScope.First(50), selected)
     }
 
@@ -491,7 +689,7 @@ class FictionHeaderLayoutTest {
         }
 
         compose.onNodeWithText("Download EPUB").assertExists()
-        compose.onNodeWithText("// Admin").assertDoesNotExist()
+        compose.onNodeWithText("Admin").assertDoesNotExist()
     }
 
     @Test
@@ -508,7 +706,7 @@ class FictionHeaderLayoutTest {
             }
         }
 
-        compose.onNodeWithText("// This book").assertDoesNotExist()
+        compose.onNodeWithText("This book").assertDoesNotExist()
         compose.onNodeWithText("Share podcast feed").assertDoesNotExist()
     }
 }

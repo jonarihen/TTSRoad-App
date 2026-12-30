@@ -1,7 +1,9 @@
 package dk.perspektiva.ttsroad.player
 
 import android.content.Context
+import android.os.Bundle
 import android.os.Looper
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
@@ -15,7 +17,11 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dk.perspektiva.ttsroad.core.ServiceLocator
+import dk.perspektiva.ttsroad.data.AudioInfo
+import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
+import dk.perspektiva.ttsroad.data.LoginResponse
+import dk.perspektiva.ttsroad.data.MobileUser
 import dk.perspektiva.ttsroad.media.QueuedFictionEdit
 import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
 import java.time.Duration
@@ -96,6 +102,17 @@ private class ReadAlongSessionPlayer : SimpleBasePlayer(Looper.getMainLooper()) 
         ready = playWhenReady
         return Futures.immediateVoidFuture()
     }
+
+    override fun handleSetMediaItems(
+        mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long,
+    ): ListenableFuture<*> {
+        entries = mediaItems.map { FakePlayer.item(it.mediaId, extras = it.mediaMetadata.extras) }
+        index = startIndex.coerceAtLeast(0)
+        position = startPositionMs.coerceAtLeast(0L)
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
         speed = playbackParameters.speed
@@ -459,6 +476,160 @@ class PlaybackControllerConnectionTest {
             val after = controller.readAlongSample()!!
             assertEquals(before.positionMs - 12L, after.positionMs)
             assertTrue(after.discontinuityGeneration > before.discontinuityGeneration)
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun `a newer same-chapter observation sends Home Resume through the service`() = runTest {
+        val tokens = ServiceLocator.tokenStore(context)
+        tokens.saveLogin("https://example.test/", LoginResponse(token = "test", user = MobileUser(1, "Listener")))
+        val extras = Bundle().apply {
+            putInt("fiction_id", 7)
+            putInt("chapter_id", 10)
+        }
+        player.entries = listOf(FakePlayer.item("chapter:10", extras = extras))
+        player.position = 24_500L
+        player.publish()
+        val requests = mutableListOf<String>()
+        session.release()
+        session = MediaSession.Builder(context, player).setCallback(object : MediaSession.Callback {
+            override fun onSetMediaItems(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                requests += mediaItems.single().mediaId
+                // The service can know an even fresher position than the refreshed Home card.
+                return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(mediaItems, 0, 17_000L))
+            }
+        }).build()
+        val controller = connectedController()
+        try {
+            controller.togglePlayPause()
+            shadowOf(Looper.getMainLooper()).idle()
+            val pauseTime = requireNotNull(controller.state.value.pausedPositionAtMs)
+            val card = ChapterSummary(
+                id = 10, fictionId = 7, resumeSeconds = 15.0, lastListenedAt = iso8601Utc(pauseTime + 1),
+                audio = AudioInfo(url = "https://example.test/10.mp3"), audioDuration = 60.0,
+            )
+            player.speed = 1.5f
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(pauseTime, controller.state.value.pausedPositionAtMs)
+            assertFalse(controller.state.value.canResumePaused(card))
+            controller.play(card)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf("chapter:10"), requests)
+            assertEquals(17_000L, player.currentPosition)
+            assertTrue(player.isPlaying)
+        } finally {
+            controller.release()
+            tokens.clearToken()
+        }
+    }
+
+    @Test
+    fun `only a fresh local seek dates a paused position after connecting or yielding to another device`() = runTest {
+        player.ready = false
+        player.publish()
+        val controller = connectedController()
+        try {
+            assertNull(controller.state.value.pausedPositionAtMs)
+            controller.seekTo(0L)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(0L, controller.state.value.positionMs)
+            assertNotNull(controller.state.value.pausedPositionAtMs)
+
+            controller.togglePlayPause()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNull(controller.state.value.pausedPositionAtMs)
+            player.pause()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(controller.state.value.pausedForResume)
+            assertNull(controller.state.value.pausedPositionAtMs)
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun `Home resumes a paused chapter at its exact position and preserves the queue during buffering`() = runTest {
+        val tokens = ServiceLocator.tokenStore(context)
+        tokens.saveLogin("https://example.test/", LoginResponse(token = "test", user = MobileUser(1, "Listener")))
+        val extras = Bundle().apply {
+            putInt("fiction_id", 7)
+            putInt("chapter_id", 10)
+        }
+        player.entries = listOf(FakePlayer.item("chapter:10", extras = extras), player.entries.last())
+        player.ready = false
+        player.position = 58_499L
+        player.publish()
+        val controller = connectedController()
+        try {
+            val chapter = ChapterSummary(
+                id = 10, fictionId = 7, title = "The road", resumeSeconds = 15.0,
+                audio = AudioInfo(url = "https://example.test/10.mp3"), audioDuration = 60.0,
+            )
+            assertTrue(controller.state.value.pausedForResume)
+            controller.play(chapter)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(player.isPlaying)
+            assertFalse(controller.state.value.pausedForResume)
+            assertEquals(58_499L, player.currentPosition)
+
+            player.playback = Player.STATE_BUFFERING
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            controller.play(chapter)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(controller.state.value.waitingForAudio)
+            assertEquals(58_499L, player.currentPosition)
+            assertEquals(listOf("chapter:10", "chapter:11"), controller.state.value.queue.map { it.mediaId })
+        } finally {
+            controller.release()
+            tokens.clearToken()
+        }
+    }
+
+    @Test
+    fun `pause while buffering cancels autoplay and play can request it again`() = runTest {
+        val controller = connectedController()
+        try {
+            player.playback = Player.STATE_BUFFERING
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(controller.state.value.isPlaying)
+            assertTrue(controller.state.value.waitingForAudio)
+            assertTrue(controller.state.value.canPause)
+
+            controller.togglePlayPause()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(player.playWhenReady)
+            assertFalse(controller.state.value.canPause)
+            assertTrue(controller.state.value.pausedForResume)
+            player.playback = Player.STATE_READY
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(player.isPlaying)
+
+            controller.togglePlayPause()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(player.isPlaying)
+            assertFalse(controller.state.value.waitingForAudio)
+            assertTrue(controller.state.value.canPause)
+
+            player.playback = Player.STATE_ENDED
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(controller.state.value.canPause)
+            assertFalse(controller.state.value.pausedForResume)
+            controller.pause()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(controller.state.value.pausedForResume)
         } finally {
             controller.release()
         }

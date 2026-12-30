@@ -7,7 +7,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import dk.perspektiva.ttsroad.ui.MetaText
+import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.SectionHeader
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Assert.assertEquals
@@ -32,15 +32,15 @@ class SpokenSemanticsTest {
             TtsRoadTheme {
                 Column {
                     AppTopBar(title = "Ashes", canGoBack = false, onBack = {})
-                    SectionHeader(kicker = "01", title = "Session")
-                    MetaText(text = "// Sign in")
+                    SectionHeader(title = "Session")
+                    MetaHeading(text = "Sign in")
                 }
             }
         }
 
         compose.onAllNodes(isHeading).assertCountEquals(3)
-        compose.onNodeWithText("ASHES").assert(isHeading)
-        compose.onNodeWithText("SESSION").assert(isHeading)
+        compose.onNodeWithText("Ashes").assert(isHeading)
+        compose.onNodeWithText("Session").assert(isHeading)
     }
 
     @Test

@@ -6,10 +6,9 @@ import androidx.compose.ui.test.onNodeWithText
 import dk.perspektiva.ttsroad.player.PlayerUiState
 import dk.perspektiva.ttsroad.player.SleepTimerState
 import dk.perspektiva.ttsroad.ui.AarisColor
+import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
-import dk.perspektiva.ttsroad.ui.spokenMetaText
-import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,12 +25,12 @@ class DecorativeSemanticsTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
-    fun `a kicker is spoken without its slashes`() {
+    fun `headings contain only their visible words`() {
         compose.setContent {
-            TtsRoadTheme { MetaText(text = "// Now playing", color = AarisColor.Accent) }
+            TtsRoadTheme { MetaHeading(text = "Now playing", color = AarisColor.Accent) }
         }
 
-        compose.onNodeWithText("NOW PLAYING", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Now playing", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText("// NOW PLAYING", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("//", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
@@ -42,13 +41,15 @@ class DecorativeSemanticsTest {
             TtsRoadTheme { MetaText(text = "12:03 left") }
         }
 
-        compose.onNodeWithText("12:03 LEFT", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("12:03 left", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
-    fun `spoken meta text drops only a leading kicker mark`() {
-        assertEquals("NOW PLAYING", spokenMetaText("// Now playing"))
-        assertEquals("A/B // C", spokenMetaText("a/b // c"))
+    fun `punctuation in a real title is preserved exactly`() {
+        compose.setContent {
+            TtsRoadTheme { MetaText(text = "// a/b // c") }
+        }
+        compose.onNodeWithText("// a/b // c").assertIsDisplayed()
     }
 
     @Test

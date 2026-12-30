@@ -1,6 +1,5 @@
 package dk.perspektiva.ttsroad
 
-import dk.perspektiva.ttsroad.ui.labelCase
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -38,11 +38,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -269,9 +268,16 @@ internal fun FictionNotificationSettingsSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            SectionHeader(kicker = "NOTICE", title = "Chapter notifications")
+            SectionHeader(title = "Chapter notifications")
             MetaText("Saved status")
-            MetaText(notificationModeSummary(settings), color = AarisColor.Ink)
+            MetaText(
+                text = when (fictionNotificationStatus(settings)) {
+                    FictionNotificationStatus.Off -> "Notifications off"
+                    FictionNotificationStatus.Every -> "All chapters"
+                    else -> notificationModeSummary(settings)
+                },
+                color = AarisColor.Ink,
+            )
             Text(notificationStatusDescription(settings), color = AarisColor.Muted)
             settings?.remainingSeconds?.let(::remainingBacklogLabel)?.let {
                 Text(it, color = AarisColor.Accent)
@@ -287,9 +293,9 @@ internal fun FictionNotificationSettingsSheet(
                 OutlinedButton(
                     onClick = { scope.launch { state.refresh() } },
                     enabled = !state.loading && !state.saving,
-                    shape = RectangleShape,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("fiction-notification-retry"),
-                ) { Text(labelCase("Retry")) }
+                ) { Text("Retry") }
             }
             AarisChoiceRow(
                 options = listOf(NotificationModeEvery, NotificationModeOff, NotificationModeBacklog),
@@ -316,6 +322,7 @@ internal fun FictionNotificationSettingsSheet(
                     value = hours,
                     onValueChange = { draft = draft?.copy(hours = it) },
                     label = { Text("Custom hours") },
+                    shape = RoundedCornerShape(16.dp),
                     supportingText = {
                         Text(if (hours.isNotBlank() && validHours == null) "Enter a number over 0 and up to 1000" else "0 < hours ≤ 1000")
                     },
@@ -352,9 +359,9 @@ internal fun FictionNotificationSettingsSheet(
                     }
                 },
                 enabled = canSave,
-                shape = RectangleShape,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("fiction-notification-save"),
-            ) { Text(if (state.saving) labelCase("Saving…") else labelCase("Save")) }
+            ) { Text(if (state.saving) "Saving…" else "Save") }
         }
     }
 }
@@ -368,15 +375,14 @@ internal fun FictionNotificationStatusButton(
 ) {
     val status = fictionNotificationStatus(settings)
     val label = when (status) {
-        FictionNotificationStatus.Armed -> "ARMED"
-        FictionNotificationStatus.Waiting -> "WAITING"
-        FictionNotificationStatus.Off -> "OFF"
-        FictionNotificationStatus.Every -> "EVERY CHAPTER"
-        FictionNotificationStatus.Unknown -> if (loading && settings == null) "CHECKING" else "STATUS UNAVAILABLE"
+        FictionNotificationStatus.Armed -> "Armed"
+        FictionNotificationStatus.Waiting -> "Waiting"
+        FictionNotificationStatus.Off -> "Off"
+        FictionNotificationStatus.Every -> "Every chapter"
+        FictionNotificationStatus.Unknown -> if (loading && settings == null) "Checking" else "Status unavailable"
     }
     val color = when (status) {
-        FictionNotificationStatus.Armed -> AarisColor.Danger
-        FictionNotificationStatus.Every -> AarisColor.Accent
+        FictionNotificationStatus.Armed, FictionNotificationStatus.Every -> AarisColor.Accent
         else -> AarisColor.Muted
     }
     val icon = when (settings?.mode) {
@@ -385,10 +391,10 @@ internal fun FictionNotificationStatusButton(
         NotificationModeOff -> ImageVector.vectorResource(R.drawable.ic_notifications_off_outlined)
         else -> ImageVector.vectorResource(R.drawable.ic_notifications_none_outlined)
     }
-    OutlinedButton(
+    Button(
         onClick = onClick,
-        shape = RectangleShape,
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = color),
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = AarisColor.BgRaise, contentColor = color),
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         modifier = Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -403,7 +409,7 @@ internal fun FictionNotificationStatusButton(
         Spacer(Modifier.width(6.dp))
         Column {
             Text(label)
-            if (stale) Text(labelCase("Last known"), style = MaterialTheme.typography.labelSmall)
+            if (stale) Text("Last known", style = MaterialTheme.typography.labelSmall)
         }
     }
 }

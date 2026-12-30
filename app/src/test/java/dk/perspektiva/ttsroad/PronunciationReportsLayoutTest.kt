@@ -84,8 +84,7 @@ class PronunciationReportsLayoutTest {
         // the second and nothing else — and that second is the entire value of the report.
         compose.onNodeWithText("Word not captured").assertIsDisplayed()
         compose.onNodeWithText("1:01").assertIsDisplayed()
-        // MetaText renders the AARIS mono caps, which is what the semantics tree carries.
-        compose.onNodeWithText("QUIETER").assertIsDisplayed()
+        compose.onNodeWithText("Quieter").assertIsDisplayed()
     }
 
     @Test
@@ -94,23 +93,23 @@ class PronunciationReportsLayoutTest {
 
         compose.onNodeWithText("Kaelith").assertIsDisplayed()
         compose.onNodeWithText("4:43").assertIsDisplayed()
-        compose.onNodeWithText("CH 4").assertIsDisplayed()
+        compose.onNodeWithText("Ch. 4").assertIsDisplayed()
     }
 
     @Test
     fun `the list counts what it is showing`() {
         renderReports(listOf(withWord, withoutWord))
 
-        compose.onNodeWithText("§ PR").assertIsDisplayed()
-        compose.onNodeWithText("2 REPORTS").assertIsDisplayed()
+        compose.onNodeWithText("§ PR").assertDoesNotExist()
+        compose.onNodeWithText("2 reports").assertIsDisplayed()
     }
 
     @Test
     fun `open reports are the default view and the filter says so`() {
         renderReports(listOf(withWord))
 
-        compose.onNodeWithText("OPEN").assertIsSelected()
-        compose.onNodeWithText("ALL").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Open").assertIsSelected()
+        compose.onNodeWithText("All").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -120,7 +119,7 @@ class PronunciationReportsLayoutTest {
         var asked: Boolean? = null
         renderReports(listOf(withWord), onSetIncludeResolved = { asked = it })
 
-        compose.onNodeWithText("ALL").performScrollTo().performClick()
+        compose.onNodeWithText("All").performScrollTo().performClick()
 
         assertEquals(true, asked)
     }
@@ -129,15 +128,15 @@ class PronunciationReportsLayoutTest {
     fun `a resolved report says so, because that is why it stopped being wrong`() {
         renderReports(listOf(withWord.copy(resolved = true)), includeResolved = true)
 
-        compose.onNodeWithText("RESOLVED").assertIsDisplayed()
+        compose.onNodeWithText("Resolved").assertIsDisplayed()
     }
 
     @Test
     fun `an empty list explains where reports come from`() {
         renderReports(emptyList())
 
-        compose.onNodeWithText("§ PR").assertIsDisplayed()
-        compose.onNodeWithText("NOTHING REPORTED").assertIsDisplayed()
+        compose.onNodeWithText("§ PR").assertDoesNotExist()
+        compose.onNodeWithText("Nothing reported").assertIsDisplayed()
     }
 
     @Test
@@ -145,7 +144,7 @@ class PronunciationReportsLayoutTest {
         var deleted: PronunciationReport? = null
         renderReports(listOf(withWord), onDelete = { deleted = it })
 
-        compose.onNodeWithText("DELETE").performScrollTo().performClick()
+        compose.onNodeWithText("Delete").performScrollTo().performClick()
 
         assertEquals(withWord, deleted)
     }
@@ -158,7 +157,7 @@ class PronunciationReportsLayoutTest {
     fun `a delete already in flight offers no second one`() {
         renderReports(listOf(withWord), isBusy = true)
 
-        compose.onNodeWithText("DELETE").assertDoesNotExist()
+        compose.onNodeWithText("Delete").assertDoesNotExist()
     }
 
     private fun renderReports(

@@ -48,8 +48,8 @@ class UpdateDialogBehaviourTest {
     @Test
     fun `later and skip are separate answers`() {
         show(UpdateState.Available(release))
-        compose.onNodeWithText("SKIP THIS VERSION").assertIsDisplayed().performClick()
-        compose.onNodeWithText("LATER").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Skip this version").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Later").assertIsDisplayed().performClick()
         assertEquals(listOf("skip 0.17.0", "later"), events)
     }
 
@@ -58,7 +58,7 @@ class UpdateDialogBehaviourTest {
         show(UpdateState.Available(release))
         compose.onNodeWithText("Playback is steadier.").assertIsDisplayed()
         compose.onNodeWithText("Shared OkHttpClient", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("WHAT CHANGED IN DETAIL").performClick()
+        compose.onNodeWithText("What changed in detail").performClick()
         compose.onNodeWithText("Shared OkHttpClient", substring = true).assertIsDisplayed()
     }
 
@@ -67,40 +67,40 @@ class UpdateDialogBehaviourTest {
         show(UpdateState.Available(release.copy(notes = "### Fixed\n- Keystore rebind (#12)")))
         compose.onNodeWithText(PlainUpdateSummary).assertIsDisplayed()
         compose.onNodeWithText("Keystore rebind", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("WHAT CHANGED IN DETAIL").performClick()
+        compose.onNodeWithText("What changed in detail").performClick()
         compose.onNodeWithText("Keystore rebind", substring = true).assertIsDisplayed()
     }
 
     @Test
     fun `an unannounced release opens nothing`() {
         show(UpdateState.Available(release, announce = false))
-        compose.onNodeWithText("UPDATE AVAILABLE").assertDoesNotExist()
+        compose.onNodeWithText("Update available").assertDoesNotExist()
     }
 
     @Test
     fun `with install permission granted the download starts straight away`() {
         show(UpdateState.Available(release), canInstall = true)
-        compose.onNodeWithText("DOWNLOAD & INSTALL").performClick()
+        compose.onNodeWithText("Download & install").performClick()
         assertEquals(listOf("download 0.17.0"), events)
     }
 
     @Test
     fun `without install permission the app explains before Android asks`() {
         show(UpdateState.Available(release), canInstall = false)
-        compose.onNodeWithText("DOWNLOAD & INSTALL").performClick()
+        compose.onNodeWithText("Download & install").performClick()
         assertEquals(emptyList<String>(), events)
         compose.onNodeWithText(InstallPermissionExplanation).assertIsDisplayed()
 
-        compose.onNodeWithText("BACK").performClick()
-        compose.onNodeWithText("DOWNLOAD & INSTALL").performClick()
-        compose.onNodeWithText("CONTINUE").performClick()
+        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText("Download & install").performClick()
+        compose.onNodeWithText("Continue").performClick()
         assertEquals(listOf("download 0.17.0"), events)
     }
 
     @Test
     fun `a rejected update is explained in a dialog`() {
         show(UpdateState.Rejected("signed with a different key"))
-        compose.onNodeWithText("UPDATE NOT INSTALLED").assertIsDisplayed()
+        compose.onNodeWithText("Update not installed").assertIsDisplayed()
         compose.onNodeWithText("signed with a different key").assertIsDisplayed()
         compose.onNodeWithText("OK").performClick()
         assertEquals(listOf("dismiss"), events)

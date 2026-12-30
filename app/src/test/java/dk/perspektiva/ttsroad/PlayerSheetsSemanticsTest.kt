@@ -4,28 +4,30 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertContentDescriptionEquals
-import androidx.compose.ui.test.assertHeightIsAtLeast
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertWidthIsAtLeast
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.player.PlayerUiState
 import dk.perspektiva.ttsroad.player.SleepTimerState
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
@@ -100,7 +102,8 @@ class PlayerSheetsSemanticsTest {
             }
         }
 
-        val row = compose.onNodeWithText("ONLY FOR THIS BOOK", substring = true)
+        val row = compose.onNodeWithText("Only for this book")
+        compose.onNodeWithText("Save 1.5× for this book without changing your usual speed.").assertIsDisplayed()
         assertEquals(Role.Switch, row.role())
         row.assertIsOff()
         row.performClick()
@@ -116,7 +119,34 @@ class PlayerSheetsSemanticsTest {
             }
         }
 
-        compose.onNodeWithText("ONLY FOR THIS BOOK", substring = true).assertIsOn()
+        compose.onNodeWithText("Only for this book").assertIsOn()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 1.5f)
+    fun `a custom speed stays selected alongside all presets on a narrow phone`() {
+        var chosen: Float? = null
+        compose.setContent {
+            TtsRoadTheme { PlayerSpeedOptions(1.35f) { chosen = it } }
+        }
+        compose.onNodeWithText("1.35×").assertIsSelected().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("0.5×").assertIsDisplayed().assertIsNotSelected()
+        compose.onNodeWithText("3×").assertIsDisplayed().performClick()
+        assertEquals(3f, chosen)
+    }
+
+    @Test
+    fun `the current chapter reports its queue position and pending audio`() {
+        var picked = false
+        compose.setContent {
+            TtsRoadTheme {
+                PlayerChapterChoice(index = 41, title = "The gate", status = "Buffering") { picked = true }
+            }
+        }
+        compose.onNodeWithText("42").assertIsSelected()
+        compose.onNodeWithText("Buffering").assertIsDisplayed()
+        compose.onNodeWithText("The gate").assertHeightIsAtLeast(48.dp).performClick()
+        assertTrue(picked)
     }
 
     @Test
@@ -221,7 +251,21 @@ class PlayerSheetsSemanticsTest {
         // With text in the field the placeholder is gone, so the label is what is left to name it.
         val field = compose.onNode(hasSetTextAction())
         val text = field.fetchSemanticsNode().config[SemanticsProperties.Text].joinToString(" ") { it.text }
-        assertTrue("field reads \"$text\"", text.contains("FELL ASLEEP AT"))
+        assertTrue("field reads \"$text\"", text.contains("Fell asleep at"))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun `a jump can be submitted from the keyboard or the button at large font size`() {
+        var jumps = 0
+        compose.setContent {
+            TtsRoadTheme {
+                Column { JumpBackSleepTimeField("2349", {}, null) { jumps++ } }
+            }
+        }
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.onNodeWithText("Jump").assertIsDisplayed().performClick()
+        assertEquals(2, jumps)
     }
 
     @Test
@@ -239,7 +283,7 @@ class PlayerSheetsSemanticsTest {
             }
         }
 
-        assertEquals(LiveRegionMode.Polite, compose.onNodeWithText("USE 24H TIME", substring = true).liveRegion())
+        assertEquals(LiveRegionMode.Polite, compose.onNodeWithText("Use 24h time", substring = true).liveRegion())
     }
 
     @Test
@@ -248,7 +292,7 @@ class PlayerSheetsSemanticsTest {
             TtsRoadTheme { AnnouncedError(text = "Could not load that chapter") }
         }
 
-        assertEquals(LiveRegionMode.Polite, compose.onNodeWithText("COULD NOT LOAD THAT CHAPTER").liveRegion())
+        assertEquals(LiveRegionMode.Polite, compose.onNodeWithText("Could not load that chapter").liveRegion())
     }
 
     @Test

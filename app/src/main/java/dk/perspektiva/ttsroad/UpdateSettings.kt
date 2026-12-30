@@ -63,7 +63,7 @@ internal fun AutoUpdateCheckSettingContent(initiallyEnabled: Boolean, onEnabledC
             SettingsItem(label = "Check for updates on launch", value = if (enabled) "On" else "Off")
             MetaText(
                 text = "Asks GitHub for a newer release each time the app starts. When off, the app " +
-                    "only checks when you tap CHECK FOR UPDATES.",
+                    "only checks when you tap Check for updates.",
                 color = AarisColor.Dim,
             )
         }

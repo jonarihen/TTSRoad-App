@@ -3,12 +3,12 @@ package dk.perspektiva.ttsroad
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -16,10 +16,13 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
+import dk.perspektiva.ttsroad.data.HighlightGranularity
 import dk.perspektiva.ttsroad.data.PlaybackInfo
+import dk.perspektiva.ttsroad.data.ReaderPrefs
 import dk.perspektiva.ttsroad.player.PlayerUiState
 import dk.perspektiva.ttsroad.player.QueueItem
 import dk.perspektiva.ttsroad.player.SleepTimerState
@@ -31,6 +34,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * #104: several high-frequency controls made their touch area exactly as small as their glyph.
@@ -212,7 +216,7 @@ class TouchTargetTest {
         // The three settings at the foot are TextButtons, which Material stops at 40 dp. Width is
         // not asserted: a label sets it well past 48 dp, and forcing a minimum would only pad
         // short labels.
-        for (label in listOf("SPEED 1×", "SLEEP", "SKIP SILENCE")) {
+        for (label in listOf("Speed 1×", "Sleep", "Skip silence")) {
             compose.onNodeWithText(label).assertHeightIsAtLeast(MinimumTarget)
         }
     }
@@ -233,9 +237,34 @@ class TouchTargetTest {
             }
         }
 
-        compose.onNodeWithText("OFF").assertIsAtLeastATouchTarget()
+        compose.onNodeWithText("Off").assertIsAtLeastATouchTarget()
         // Selection was signalled by colour alone, which a screen reader cannot read out.
-        compose.onNodeWithText("NIGHT").assertIsSelected()
+        compose.onNodeWithText("Night").assertIsSelected()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h480dp", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `the last reader highlight option is reachable on a short phone at large text`() {
+        var chosen: HighlightGranularity? = null
+        compose.setContent {
+            TtsRoadTheme(readableText = true) {
+                ReaderSettingsSheet(
+                    prefs = ReaderPrefs(),
+                    onDismiss = {},
+                    syncsWithAccount = true,
+                    onFontScale = {},
+                    onLineHeight = {},
+                    onTheme = {},
+                    onHighlight = { chosen = it },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Follow along").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Off").performScrollTo().assertIsDisplayed()
+            .assertIsAtLeastATouchTarget().performClick()
+        assertEquals(HighlightGranularity.Off, chosen)
     }
 
     private fun SemanticsNodeInteraction.assertIsAtLeastATouchTarget() = this

@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Every AARIS foreground has to stay readable on every AARIS surface.
+ * The text and controls must stay legible on every surface in both palettes.
  *
  * This exists because the palette drifted below the floor once already and nothing noticed: `Dim`
  * shipped at 2.19:1 on the hover surface, and `Danger` — error text — at 4.27:1. Both are the kind

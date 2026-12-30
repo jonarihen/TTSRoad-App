@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -16,12 +15,12 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
 import androidx.glance.action.Action
-import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
@@ -160,11 +159,11 @@ private fun PlaybackBody(view: WidgetView.Playback, cover: Bitmap?, skips: SkipB
         Column(modifier = GlanceModifier.defaultWeight()) {
             view.fictionTitle?.let { fiction ->
                 Text(
-                    text = fiction.uppercase(),
+                    text = fiction,
                     maxLines = 1,
                     style = TextStyle(
                         color = ColorProvider(AarisColor.Dim),
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     ),
                 )
@@ -174,7 +173,7 @@ private fun PlaybackBody(view: WidgetView.Playback, cover: Bitmap?, skips: SkipB
                 text = view.chapterTitle,
                 maxLines = if (compact) 1 else 2,
                 style = TextStyle(
-                    color = ColorProvider(Color.White),
+                    color = ColorProvider(AarisColor.Ink),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                 ),
@@ -187,7 +186,7 @@ private fun PlaybackBody(view: WidgetView.Playback, cover: Bitmap?, skips: SkipB
                     // as a fact.
                     text = if (view.wentQuiet) "Last heard" else view.remainingLabel.orEmpty(),
                     maxLines = 1,
-                    style = TextStyle(color = ColorProvider(AarisColor.Dim), fontSize = 11.sp),
+                    style = TextStyle(color = ColorProvider(AarisColor.Dim), fontSize = 12.sp),
                 )
             }
         }
@@ -252,7 +251,7 @@ private fun TransportButton(
         text = text,
         onClick = action,
         style = TextStyle(
-            color = ColorProvider(if (accent) Color.Black else Color.White),
+            color = ColorProvider(if (accent) AarisColor.Bg else AarisColor.Ink),
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
         ),

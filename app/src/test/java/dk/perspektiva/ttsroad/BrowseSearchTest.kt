@@ -2,14 +2,18 @@ package dk.perspektiva.ttsroad
 
 import android.app.Application
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dk.perspektiva.ttsroad.core.ServiceLocator
 import dk.perspektiva.ttsroad.data.BrowseScope
@@ -33,6 +37,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp", application = Application::class)
@@ -44,8 +49,9 @@ class BrowseSearchTest {
     private val sent = CountDownLatch(1)
     private val release = CountDownLatch(1)
     private val replied = CountDownLatch(1)
-    private val runLabel = "Search chapters and text on the server"
+    private val runLabel = "Search chapter titles and text"
     @Volatile private var status = 200
+    @Volatile private var fullCatalogue = false
 
     @Before
     fun setUp() {
@@ -54,8 +60,19 @@ class BrowseSearchTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val url = requireNotNull(request.requestUrl)
                 val body = when (url.encodedPath) {
-                    "/api/mobile/capabilities" -> """{"capabilities":{"search":true}}"""
-                    "/api/mobile/library" -> """{"fictions":[{"id":7,"title":"Test Book"}]}"""
+                    "/api/mobile/capabilities" -> if (fullCatalogue) {
+                        """{"capabilities":{"search":true,"follows":true,"fiction_management":true,"epub_upload":true,"import_scan":true}}"""
+                    } else {
+                        """{"capabilities":{"search":true}}"""
+                    }
+                    "/api/mobile/library" -> if (fullCatalogue) {
+                        """{"scope":"all","following_ids":[7],"fictions":[
+                            {"id":7,"title":"River Song","following":true,"tags":["Travel"],"source_type":"epub"},
+                            {"id":8,"title":"Moonrise","following":false,"tags":["Space"],"source_type":"royalroad"}
+                        ]}"""
+                    } else {
+                        """{"fictions":[{"id":7,"title":"Test Book"}]}"""
+                    }
                     "/api/mobile/search" -> {
                         if (url.queryParameter("q") != "cedar") return MockResponse().setResponseCode(400)
                         sent.countDown()
@@ -103,7 +120,11 @@ class BrowseSearchTest {
                 FictionsScreen(PaddingValues(), repo, onOpenFiction = {}, onOpenReader = {})
             }
         }
-        waitForButton()
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(runLabel).assertDoesNotExist()
+        compose.onNodeWithText("Test Book").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextReplacement("cedar")
         compose.onNodeWithText(runLabel, ignoreCase = true).performClick()
         compose.waitUntil(10_000) { sent.count == 0L }
@@ -118,6 +139,46 @@ class BrowseSearchTest {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText(runLabel, ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", application = Application::class)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `search filters and two books fit before scrolling even with all import tools available`() {
+        fullCatalogue = true
+        login(1)
+        val repo = ServiceLocator.repository(context)
+        assertTrue(runBlocking { repo.refreshCurrentCapabilities().epubUpload })
+        compose.runOnIdle { ServiceLocator.libraryCache(context).clear() }
+        compose.setContent {
+            TtsRoadTheme {
+                FictionsScreen(
+                    padding = PaddingValues(top = 64.dp, bottom = 72.dp),
+                    repository = repo,
+                    isAdmin = true,
+                    onOpenFiction = {},
+                    onOpenReader = {},
+                )
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        compose.onNodeWithContentDescription("Add book").assertIsDisplayed()
+        compose.onNodeWithText("Choose EPUB").assertDoesNotExist()
+        compose.onNodeWithTag("epub-strip-repeated").assertDoesNotExist()
+        compose.onNodeWithText(runLabel).assertDoesNotExist()
+        compose.onNodeWithText("Following  1").assertIsDisplayed()
+        compose.onNodeWithTag("tags-filter-open").assertIsDisplayed()
+        compose.onNodeWithTag("source-filter-open").assertIsDisplayed()
+        for (book in listOf("River Song", "Moonrise")) {
+            compose.onNodeWithText(book, useUnmergedTree = true).assertIsDisplayed()
+        }
+        compose.onNode(hasSetTextAction()).performTextReplacement("river")
+        compose.onNodeWithText("Moonrise").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Clear search").performClick()
+        compose.onNodeWithText("Moonrise", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -176,16 +237,17 @@ class BrowseSearchTest {
         compose.setContent {
             TtsRoadTheme {
                 TagFilterSheet(
-                    listOf("Adventure", "Mystery", "Fantasy"), setOf("adventure"),
+                    mapOf("adventure" to "Adventure", "mystery" to "Mystery", "fantasy" to "Fantasy"),
+                    setOf("adventure"),
                     onToggle = { picked = it }, onClear = {}, onDismiss = {},
                 )
             }
         }
         compose.onNode(hasSetTextAction()).performTextReplacement("SteR")
-        compose.onNodeWithText("ADVENTURE").assertDoesNotExist()
-        compose.onNodeWithText("MYSTERY").performScrollTo().performClick()
-        assertEquals("Mystery", picked)
+        compose.onNodeWithText("Adventure").assertDoesNotExist()
+        compose.onNodeWithText("Mystery").performScrollTo().performClick()
+        assertEquals("mystery", picked)
         compose.onNode(hasSetTextAction()).performTextReplacement("nothing")
-        compose.onNodeWithText("NO MATCHING TAGS").assertExists()
+        compose.onNodeWithText("No matching tags").assertExists()
     }
 }

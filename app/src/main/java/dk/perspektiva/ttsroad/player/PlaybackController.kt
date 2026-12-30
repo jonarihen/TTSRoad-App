@@ -1,11 +1,11 @@
 package dk.perspektiva.ttsroad.player
 
-import androidx.annotation.VisibleForTesting
 import android.content.ComponentName
 import android.content.Context
-import android.os.Looper
 import android.os.Bundle
+import android.os.Looper
 import androidx.annotation.MainThread
+import androidx.annotation.VisibleForTesting
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -18,19 +18,21 @@ import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSpeedPreferences
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.PlaybackPreferences
-import dk.perspektiva.ttsroad.data.TokenStore
 import dk.perspektiva.ttsroad.data.SessionState
-import dk.perspektiva.ttsroad.media.SessionBoundQueue
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import dk.perspektiva.ttsroad.data.TokenStore
+import dk.perspektiva.ttsroad.data.parseServerInstant as parseListeningInstant
 import dk.perspektiva.ttsroad.data.sanitizeSpeed
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackCommand
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackMessage
 import dk.perspektiva.ttsroad.media.QueuedFictionEdit
+import dk.perspektiva.ttsroad.media.SessionBoundQueue
+import dk.perspektiva.ttsroad.media.TtsRoadMediaIds
 import dk.perspektiva.ttsroad.media.TtsRoadMediaItems
-import dk.perspektiva.ttsroad.media.withOfflineGap
 import dk.perspektiva.ttsroad.media.TtsRoadMediaService
 import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
+import dk.perspektiva.ttsroad.media.withOfflineGap
+import java.time.Instant
+import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -38,7 +40,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,7 +84,28 @@ data class PlayerUiState(
     val errorDetails: String? = null,
     /** The next chapter after a deliberate stop at a missing download. */
     val offlineGapChapterId: Int? = null,
-)
+    /** Playback was requested and will begin automatically when the audio is ready. */
+    val waitingForAudio: Boolean = false,
+    /** A prepared chapter paused in place, distinct from an ended or failed queue. */
+    val pausedForResume: Boolean = false,
+    /** Wall clock of an explicit local pause or seek. Merely connecting to a queue cannot date it. */
+    val pausedPositionAtMs: Long? = null,
+) {
+    val canPause: Boolean get() = isPlaying || waitingForAudio
+    internal val currentMediaId: String? get() = queue.getOrNull(currentIndex)?.mediaId
+
+    /** A later observation on another device wins even when the listener rewound there. */
+    internal fun canResumePaused(chapter: ChapterSummary): Boolean {
+        if (!pausedForResume || fictionId != chapter.resolvedFictionId ||
+            currentMediaId != TtsRoadMediaIds.chapter(chapter.resolvedChapterId)
+        ) return false
+        val savedAt = parseListeningInstant(chapter.resolvedLastListenedAt) ?: return true
+        if (pausedPositionAtMs != null && savedAt <= Instant.ofEpochMilli(pausedPositionAtMs)) return true
+        // The service can stamp the very same pause just after the controller. Keep its exact
+        // position (including the end of a chapter) instead of applying the replay threshold.
+        return abs(chapter.resolvedPositionSeconds * 1000 - positionMs) < 0.5
+    }
+}
 
 /**
  * Thin wrapper around a Media3 [MediaController] that connects to [TtsRoadMediaService].
@@ -126,12 +151,15 @@ class PlaybackController internal constructor(
     private val queueSnapshot = QueueSnapshot()
 
     private val listener = object : Player.Listener {
+        private var seekAtMs: Long? = null
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
             readAlongDiscontinuityGeneration++
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) seekAtMs = System.currentTimeMillis()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -145,7 +173,8 @@ class PlaybackController internal constructor(
         override fun onEvents(player: Player, events: Player.Events) {
             queueSnapshot.onEvents(events)
             updateTicker(player)
-            publishState(player)
+            publishState(player, seekAtMs)
+            seekAtMs = null
         }
     }
 
@@ -232,8 +261,19 @@ class PlaybackController internal constructor(
         val controller = controllerOrNull() ?: return
         currentCoroutineContext().ensureActive()
         if (!tokenStore.current().isSameSession(owner)) return
-        // Opening the already playing chapter should not seek back to the last 15-second tick.
-        if (controller.isPlaying && controller.currentMediaItem?.mediaId == item.mediaId) return
+        // A tap can race a new playback event. Check again here before replacing a live queue.
+        val current = controller.currentMediaItem
+        if (current != null && current.mediaId == item.mediaId) {
+            if (controller.isPlaying || controller.waitingForAudio) return
+            if (controller.pausedForResume && chapter.resolvedFictionId > 0 &&
+                current.mediaMetadata.extras?.getInt("fiction_id") == chapter.resolvedFictionId &&
+                _state.value.canResumePaused(chapter)
+            ) {
+                controller.play()
+                publishState(controller)
+                return
+            }
+        }
         // Continue is a request to resume. The service may already have a newer position
         // than this Home card. A bookmark or a historical jump still passes an explicit seek.
         queueSnapshot.invalidate()
@@ -310,14 +350,18 @@ class PlaybackController internal constructor(
 
     fun togglePlayPause() {
         val controller = controller ?: return
-        if (controller.isPlaying) controller.pause() else controller.play()
+        if (controller.isPlaying || controller.waitingForAudio) return pause()
+        controller.play()
         publishState(controller)
     }
 
     fun pause() {
         val controller = controller ?: return
+        // A service pause can mean another device took over. Only our own command is a local
+        // listening observation here. The service records pauses from other controls on the shelf.
+        val observedAt = if (controller.playWhenReady) System.currentTimeMillis() else null
         controller.pause()
-        publishState(controller)
+        publishState(controller, observedAt)
     }
 
     /** Test probe: null exactly when no controller is installed. */
@@ -502,7 +546,7 @@ class PlaybackController internal constructor(
                 tickerJob = scope.launch {
                     while (isActive) {
                         delay(1000)
-                        controller?.let(::publishState)
+                        controller?.let { publishState(it) }
                     }
                 }
             }
@@ -512,8 +556,15 @@ class PlaybackController internal constructor(
         }
     }
 
-    private fun publishState(player: Player) {
-        _state.value = playerUiStateOf(player, queueSnapshot.queueOf(player))
+    private fun publishState(player: Player, observedAt: Long? = null) {
+        val previous = _state.value
+        val next = playerUiStateOf(player, queueSnapshot.queueOf(player))
+        _state.value = if (next.pausedForResume) {
+            val retained = previous.pausedPositionAtMs?.takeIf {
+                previous.currentMediaId == next.currentMediaId && previous.fictionId == next.fictionId
+            }
+            next.copy(pausedPositionAtMs = observedAt ?: retained)
+        } else next
     }
 }
 

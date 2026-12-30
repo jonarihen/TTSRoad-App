@@ -8,7 +8,7 @@ A native Android client for a private, self-hosted [TTSRoad](https://github.com/
 server — the backend that turns web serials into text-to-speech audiobooks.
 
 [![CI](https://github.com/jonarihen/TTSRoad-App/actions/workflows/ci.yml/badge.svg)](https://github.com/jonarihen/TTSRoad-App/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/jonarihen/TTSRoad-App?label=release&color=e8590c)](https://github.com/jonarihen/TTSRoad-App/releases/latest)
+[![Release](https://img.shields.io/github/v/release/jonarihen/TTSRoad-App?label=release&color=267663)](https://github.com/jonarihen/TTSRoad-App/releases/latest)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-4c6ef5)](LICENSE)
 
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3.10-7f52ff?logo=kotlin&logoColor=white)
@@ -65,10 +65,10 @@ priorities here are not the usual ones:
 
 | | |
 |---|---|
-| **New chapters** | Open Listening → New chapters to see one card per book. Find a title, show only playable books, or open a card for its chapters. Play new starts with the earliest playable update in story order. |
+| **New chapters** | Tap the bell on Home or the first card in Listening to see updates grouped by book. Find a title, show only playable books, or open a card for its chapters. Play new starts with the earliest playable update in story order. |
 | **Offline listening** | Home and the book page show how much consecutive audio is ready at your speed, where it ends and which chapter to download next. A cold start can resume through the downloaded run without skipping a missing chapter. |
 | **Downloads** | Download a chapter or the next batch from the first gap. Transfers use Wi-Fi by default. Downloaded read-along text also opens offline. |
-| **Stopped books** | Open DNF or Never again on Home to see your notes and pick a book back up. Requires a server advertising `library_endings` (1.15.1+). |
+| **Stopped books** | Open Did not finish or Never again on Home to see your notes and pick a book back up. Requires a server advertising `library_endings` (1.15.1+). |
 | **Portable backups** | Settings → Library & sharing saves positions, bookmarks and Hunt data to a private JSON file you choose. Restoring merges with newer progress on the server. |
 | **Keep chapters ahead** | Optionally keep the next 3/5/10/20 chapters downloaded as you listen. It cleans up behind you and never touches what you downloaded yourself. |
 | **Bookmarks** | The same records the web client shows — including from the car and the notification. |
@@ -90,9 +90,16 @@ priorities here are not the usual ones:
 
 ## Design
 
-The UI ports the web console's **AARIS** design language: dark, zero corner radius anywhere, an
-orange accent, and mono uppercase labels. New surfaces use `AarisColor`, `MetaText`, `AarisTag`,
-`AarisCard`, `ThinProgress` and `shape = RectangleShape` rather than Material defaults.
+The phone app pairs a midnight blue background with warm white titles and sea-glass controls.
+The open book in the app icon doubles as an audio waveform. The same mark appears at launch,
+on sign-in and at the top of Home. Night mode uses true black and softer text.
+
+Books keep their artwork from shelf to player. If a cover is missing or fails to load, the app
+draws a landscape locally from the title. Listening progress and audio availability are separate.
+Each bar shows how much of a chapter or book you've heard. On short, wide screens the tabs
+move to the side to leave room for the book list and playback controls.
+
+[Compare the Android screens](docs/listening-experience.md)
 
 ## Architecture
 
@@ -105,7 +112,7 @@ media/     TtsRoadMediaService (MediaLibraryService) — owns the only ExoPlayer
 player/    PlaybackController, progress sync, history, sleep timer
 download/  Media3 DownloadManager, cache keys, auto-download planning
 nav/       Hand-rolled back stack (AppScreen sealed interface)
-ui/        AARIS theme and reader palette
+ui/        Phone theme, shared controls and reader palette
 update/    GitHub Releases self-updater
 ```
 

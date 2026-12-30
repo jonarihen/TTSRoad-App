@@ -52,8 +52,8 @@ import dk.perspektiva.ttsroad.data.toggledVoiceFavourite
 import dk.perspektiva.ttsroad.data.voiceGroups
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.AarisTag
+import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.MetaText
-import dk.perspektiva.ttsroad.ui.labelCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -247,11 +247,11 @@ internal fun VoicePickerContent(
             .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        MetaText(text = "// Choose voice", color = AarisColor.Accent)
+        MetaHeading(text = "Choose voice", color = AarisColor.Accent)
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            label = { Text(labelCase("Search name or locale")) },
+            label = { Text("Search name or locale") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -277,7 +277,7 @@ internal fun VoicePickerContent(
                             modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            MetaText(text = "// Favourites", color = AarisColor.Accent)
+                            MetaHeading(text = "Favourites", color = AarisColor.Accent)
                             if (starred.isEmpty()) {
                                 MetaText(
                                     text = "Tap the star on a voice to keep it here.",
@@ -303,8 +303,8 @@ internal fun VoicePickerContent(
                         )
                     }
                     item(key = "voice-all-heading") {
-                        MetaText(
-                            text = "// All voices",
+                        MetaHeading(
+                            text = "All voices",
                             color = AarisColor.Accent,
                             modifier = Modifier.padding(top = 16.dp),
                         )

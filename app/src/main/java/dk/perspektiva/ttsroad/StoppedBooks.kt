@@ -26,7 +26,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.core.userMessage
 import dk.perspektiva.ttsroad.data.BookEnding
@@ -41,7 +40,6 @@ import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.SectionHeader
-import dk.perspektiva.ttsroad.ui.labelCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -117,10 +115,10 @@ internal fun StoppedBooksSheet(
         containerColor = AarisColor.BgRaise,
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            SectionHeader("04", ending.title, actionLabel = "Close", onAction = onDismiss)
+            SectionHeader(ending.title, actionLabel = "Close", onAction = onDismiss)
             error?.let {
                 Text(it, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = { reload++ }, enabled = !busy) { Text(labelCase("Retry")) }
+                TextButton(onClick = { reload++ }, enabled = !busy) { Text("Retry") }
             }
             data?.let { shelves ->
                 val books = shelves.books(ending)
@@ -167,10 +165,10 @@ internal fun StoppedBookCard(book: StoppedBook, busy: Boolean, onOpen: (Int) -> 
             } else {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { onPickUp(id) }, enabled = !busy, shape = RectangleShape,
+                        onClick = { onPickUp(id) }, enabled = !busy,
                         modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                    ) { Text(labelCase("Pick back up")) }
-                    TextButton(onClick = { onOpen(id) }, enabled = !busy) { Text(labelCase("Open book")) }
+                    ) { Text("Pick back up") }
+                    TextButton(onClick = { onOpen(id) }, enabled = !busy) { Text("Open book") }
                 }
             }
         }

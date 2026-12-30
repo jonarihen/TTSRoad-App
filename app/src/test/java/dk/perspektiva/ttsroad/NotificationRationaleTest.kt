@@ -47,10 +47,11 @@ class NotificationRationaleTest {
             }
         }
 
+        compose.onNodeWithText("Playback controls and new chapters").assertExists()
         compose.onNodeWithText(NotificationRationaleText).assertExists()
-        compose.onNodeWithText("NOT NOW").performClick()
+        compose.onNodeWithText("Not now").performClick()
         assertEquals(0 to 1, allowed to declined)
-        compose.onNodeWithText("CONTINUE").performClick()
+        compose.onNodeWithText("Continue").performClick()
         assertEquals(1 to 1, allowed to declined)
     }
 }

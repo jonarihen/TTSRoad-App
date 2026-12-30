@@ -1,6 +1,5 @@
 package dk.perspektiva.ttsroad
 
-import dk.perspektiva.ttsroad.ui.labelCase
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,17 +7,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -30,7 +31,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,10 +51,10 @@ import dk.perspektiva.ttsroad.ui.AarisChoiceRow
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.AarisTag
 import dk.perspektiva.ttsroad.ui.MetaText
-import dk.perspektiva.ttsroad.ui.copyToClipboard
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.SectionHeader
 import dk.perspektiva.ttsroad.ui.ThinProgress
+import dk.perspektiva.ttsroad.ui.copyToClipboard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -133,12 +133,12 @@ internal fun ServerLogsScreen(
     ) {
         serverLogsUnavailableNote(capabilities, session.isAdmin)?.let { note ->
             // Two silences that are not interchangeable — see the note itself for which is which.
-            SectionHeader(kicker = "LOG", title = "Not available")
+            SectionHeader(title = "Not available")
             EmptyCard(note)
             return@Column
         }
 
-        SectionHeader(kicker = "FLT", title = "Filter")
+        SectionHeader(title = "Filter")
         AarisCard {
             Column(
                 modifier = Modifier
@@ -152,7 +152,7 @@ internal fun ServerLogsScreen(
                 AarisChoiceRow(
                     options = LogLevelChoices,
                     selected = level,
-                    label = { it ?: "ALL" },
+                    label = { it ?: "All" },
                     onSelect = { state.applyFilters(it, fictionId, fictionLabel) },
                 )
                 if (fictionId != null) {
@@ -163,9 +163,8 @@ internal fun ServerLogsScreen(
                     OutlinedButton(
                         onClick = { state.applyFilters(level, null, null) },
                         modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                        shape = RectangleShape,
                     ) {
-                        Text(labelCase("Show every book"))
+                        Text("Show every book")
                     }
                 } else {
                     MetaText(
@@ -183,10 +182,9 @@ internal fun ServerLogsScreen(
             // A refresh over rows already on screen is a hairline above them, not a blank pane.
             rows.isNotEmpty() -> {
                 if (isLoading) {
-                    ThinProgress(fraction = 1f, modifier = Modifier.fillMaxWidth(), height = 2.dp)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                 }
                 SectionHeader(
-                    kicker = "LOG",
                     title = if (rows.size == 1) "1 line" else "${rows.size} lines",
                 )
                 // Every loaded line, addresses removed, to the share sheet — which also offers Copy (#506).
@@ -196,8 +194,7 @@ internal fun ServerLogsScreen(
                         shareText(context, text, "TTSRoad server log")
                     },
                     modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                    shape = RectangleShape,
-                ) { Text(labelCase("Share these lines")) }
+                ) { Text("Share these lines") }
                 AarisCard {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         rows.forEachIndexed { index, row ->
@@ -219,9 +216,8 @@ internal fun ServerLogsScreen(
                         onClick = state::loadMore,
                         enabled = !isLoadingMore && !isLoading,
                         modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                        shape = RectangleShape,
                     ) {
-                        Text(if (isLoadingMore) labelCase("Loading…") else labelCase("Older lines"))
+                        Text(if (isLoadingMore) "Loading…" else "Older lines")
                     }
                 } else {
                     MetaText(text = "That is the whole log.", color = AarisColor.Muted)
@@ -243,9 +239,8 @@ internal fun ServerLogsScreen(
             onClick = state::refresh,
             enabled = !isLoading && !isLoadingMore,
             modifier = Modifier.heightIn(min = MinTouchTargetSize),
-            shape = RectangleShape,
         ) {
-            Text(labelCase("Refresh"))
+            Text("Refresh")
         }
     }
 }
@@ -415,16 +410,14 @@ private fun ServerLogListItem(
         TextButton(
             onClick = { copyToClipboard(context, "Server log line", serverLogLineText(row, serverAddresses)) },
             modifier = Modifier.heightIn(min = MinTouchTargetSize),
-            shape = RectangleShape,
-        ) { Text(labelCase("Copy line")) }
+        ) { Text("Copy line") }
         val fiction = row.fictionId
         if (fiction != null) {
             OutlinedButton(
                 onClick = { onFilterFiction(fiction, row.source) },
                 modifier = Modifier.heightIn(min = MinTouchTargetSize),
-                shape = RectangleShape,
             ) {
-                Text(row.source ?: "BOOK $fiction")
+                Text(row.source ?: "Book $fiction")
             }
         } else if (row.source != null) {
             MetaText(text = row.source, color = AarisColor.Dim)

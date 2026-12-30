@@ -220,7 +220,7 @@ calls `updateAll`. Three rules:
   composition — the launcher is handed pixels, not a URL, and that loader is what keeps the bearer
   token off Royal Road/CDN origins.
 
-**Most UI is one very large file.** `MainActivity.kt` is ~11k lines and holds ~90 screens and
+**Most UI is one very large file.** `MainActivity.kt` is ~9.6k lines and holds ~65 screens and
 components as private composables. **Do not read it whole — it will exhaust your context before you
 have done any work.** Find the composable with `grep -n "fun TheName" MainActivity.kt`, then read
 that range; `docs/MainActivity-map.md` lists every composable with its line number. Line numbers
@@ -229,7 +229,8 @@ drift with edits, so grep to confirm rather than trusting the map's numbers.
 Screens that grew their own file live at the package root next to it (`NewChaptersScreen.kt`,
 `ListeningStatsScreen.kt`, `ServerLogsScreen.kt`, `AccountSecuritySettings.kt`,
 `ServerStorageSettings.kt`, `RecentListeningSettings.kt`, `FictionHuntSettings.kt`, `VoicePicker.kt`,
-`CoverViewer.kt`, `PlayerArtwork.kt`, `WrappedScreen.kt`, `StopListening.kt`). Extracting a screen
+`CoverViewer.kt`, `PlayerArtwork.kt`, `WrappedScreen.kt`, `StopListening.kt`). Home, Browse,
+sign-in and the player also have focused files listed in `docs/MainActivity-map.md`. Extracting a screen
 from `MainActivity.kt` into one of those is welcome when you are already editing it; keep the
 composable private unless the tests need it, in which case `internal`.
 
@@ -238,12 +239,15 @@ Navigation uses the `AppScreen` sealed interface in `nav/AppNavigation.kt`. The 
 Add each new screen to the saver and its round-trip test. `RestoreBook` reloads the fiction by ID
 before registering pending file and photo pickers. Each screen keeps its own `mutableStateOf` for
 data, loading and errors and a local `refresh()`.
-`RefreshablePane` renders the pull-to-refresh, inline error and progress bar around the result.
+`RefreshablePane` renders pull-to-refresh feedback and inline errors around the result.
 
-**Theme.** `ui/TtsRoadTheme` ports the web console's AARIS design language: dark, zero corner
-radius everywhere, orange accent, mono uppercase labels. Use `AarisColor`, `MetaText`, `AarisTag`,
-`AarisCard`, `ThinProgress` and `shape = RectangleShape` on buttons rather than Material defaults,
-or the new UI will not match.
+**Theme.** `ui/TtsRoadTheme` supplies the midnight and true-black palettes, warm white text,
+sea-glass primary actions, serif headings, system sans labels and rounded shapes. Preserve the case
+of names and use sentence case for actions. Use `AarisColor`, `MetaHeading`, `MetaText`, `AarisTag`
+and `AarisCard` for the shared styles. Use `ThinProgress` for a known fraction and an indeterminate
+Material indicator for pending work. Cover images go through `CoverFill` or `BookArtwork` so they
+share a locally drawn fallback. Keep touch targets at least 48 dp and test narrow layouts with
+large text.
 
 **Self-updater.** `update/UpdateManager` polls GitHub Releases of `jonarihen/TTSRoad-App` once per
 launch, downloads the attached APK to `cacheDir`, and hands it to the package installer via the

@@ -17,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.core.ServiceLocator
@@ -31,7 +30,6 @@ import dk.perspektiva.ttsroad.ui.AarisCard
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.ErrorLine
 import dk.perspektiva.ttsroad.ui.MetaText
-import dk.perspektiva.ttsroad.ui.labelCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -136,9 +134,8 @@ internal fun ListeningStateSettings(repository: TtsRoadRepository, session: Sess
                 OutlinedButton(
                     onClick = ::startSave,
                     enabled = !isBackupBusy,
-                    shape = RectangleShape,
                 ) {
-                    Text(labelCase("Save a copy"))
+                    Text("Save a copy")
                 }
                 OutlinedButton(
                     // Not restricted to application/json: a file manager that stored the
@@ -146,9 +143,8 @@ internal fun ListeningStateSettings(repository: TtsRoadRepository, session: Sess
                     // the parse below is what actually decides whether a file is one.
                     onClick = { restoreListeningState.launch(arrayOf("*/*")) },
                     enabled = !isBackupBusy,
-                    shape = RectangleShape,
                 ) {
-                    Text(labelCase("Restore"))
+                    Text("Restore")
                 }
             }
             MetaText(

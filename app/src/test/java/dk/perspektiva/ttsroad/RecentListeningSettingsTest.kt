@@ -70,7 +70,7 @@ class RecentListeningSettingsTest {
             TtsRoadTheme { RecentListeningCard(summary = RecentListeningSummary(), now = now) }
         }
 
-        compose.onNodeWithText("NOTHING RECORDED YET").assertIsDisplayed()
+        compose.onNodeWithText("Nothing recorded yet").assertIsDisplayed()
     }
 
     @Test
@@ -78,11 +78,11 @@ class RecentListeningSettingsTest {
         compose.setContent { TtsRoadTheme { RecentListeningCard(summary = summary(), now = now) } }
 
         compose.onNodeWithText("1h 12m").assertIsDisplayed()
-        compose.onNodeWithText("4 CHAPTERS · 2 BOOKS · 3 SITTINGS").assertIsDisplayed()
-        compose.onNodeWithText("WORM").assertIsDisplayed()
-        compose.onNodeWithText("48M").assertIsDisplayed()
-        compose.onNodeWithText("PALE").assertIsDisplayed()
-        compose.onNodeWithText("24M").assertIsDisplayed()
+        compose.onNodeWithText("4 chapters · 2 books · 3 sessions").assertIsDisplayed()
+        compose.onNodeWithText("Worm").assertIsDisplayed()
+        compose.onNodeWithText("48m").assertIsDisplayed()
+        compose.onNodeWithText("Pale").assertIsDisplayed()
+        compose.onNodeWithText("24m").assertIsDisplayed()
         // The window total, alongside today's — the number that makes the honesty line meaningful.
         compose.onNodeWithText("3h 40m").assertIsDisplayed()
     }
@@ -99,12 +99,12 @@ class RecentListeningSettingsTest {
             TtsRoadTheme { RecentListeningCard(summary = summary(fictions = listOf(long)), now = now) }
         }
 
-        val duration = compose.onNodeWithText("48M")
+        val duration = compose.onNodeWithText("48m")
         duration.assertIsDisplayed()
         // The title takes the remaining width and ellipsises; the duration keeps its own.
         val durationBounds = duration.getUnclippedBoundsInRoot()
         assertTrue("duration ran past the viewport: ${durationBounds.right}", durationBounds.right <= 320.dp)
-        val titleBounds = compose.onNodeWithText(long.title!!.uppercase()).getUnclippedBoundsInRoot()
+        val titleBounds = compose.onNodeWithText(requireNotNull(long.title)).getUnclippedBoundsInRoot()
         assertTrue("the title overran the duration", titleBounds.right <= durationBounds.left)
     }
 
@@ -115,15 +115,15 @@ class RecentListeningSettingsTest {
             TtsRoadTheme { RecentListeningCard(summary = summary(fictions = many), now = now) }
         }
 
-        compose.onNodeWithText("BOOK 1").assertIsDisplayed()
-        compose.onNodeWithText("BOOK 4").assertIsDisplayed()
-        compose.onNodeWithText("AND 2 MORE").assertIsDisplayed()
+        compose.onNodeWithText("Book 1").assertIsDisplayed()
+        compose.onNodeWithText("Book 4").assertIsDisplayed()
+        compose.onNodeWithText("2 more books").assertIsDisplayed()
     }
 
     @Test
     fun `a day with nothing on it says so instead of listing books`() {
         assertEquals(
-            "No playback recorded today yet",
+            "No listening recorded today",
             todayBreakdown(summary(todayChapters = 0, todaySittings = 0, fictions = emptyList())),
         )
     }
@@ -136,7 +136,7 @@ class RecentListeningSettingsTest {
             fictions = listOf(FictionListeningTime(7, "Worm", 600_000L, 1)),
         )
 
-        assertEquals("1 chapter · 1 book · 1 sitting", todayBreakdown(single))
+        assertEquals("1 chapter · 1 book · 1 session", todayBreakdown(single))
     }
 
     @Test
@@ -144,16 +144,16 @@ class RecentListeningSettingsTest {
         val partial = keptLogExplanation(summary(atCapacity = false))
         val full = keptLogExplanation(summary(snapshots = HistorySnapshotCapacity, atCapacity = true))
 
-        assertTrue(partial.contains("not an all-time total"))
-        assertTrue(full.contains("not an all-time total"))
-        // A full log has already lost its far end, and a partly full one has not. Saying the same
-        // thing about both would misrepresent one of them.
-        assertTrue(full.contains("already been dropped"))
-        assertTrue(partial.contains("drops the oldest as it fills"))
+        assertTrue(full.contains("$HistorySnapshotCapacity playback positions"))
+        assertTrue(full.contains("Older entries have been removed"))
+        assertTrue(partial.contains("up to three days"))
+        assertTrue(partial.contains("replace the oldest when the history is full"))
         // Nothing here is a streak or a lifetime figure, and the copy must not imply either.
         for (text in listOf(partial, full)) {
+            assertTrue(text.contains("Only time spent playing audio counts toward this recent total"))
             assertTrue(!text.contains("streak", ignoreCase = true))
             assertTrue(!text.contains("all time", ignoreCase = true))
+            assertTrue(!text.contains("all-time", ignoreCase = true))
         }
     }
 
@@ -167,7 +167,7 @@ class RecentListeningSettingsTest {
 
         // Asserted on shape rather than on a rendered clock string: the time format follows the
         // device's locale and 24-hour setting, and this is not a test of either.
-        assertTrue(sameDay.startsWith("since "))
+        assertTrue(sameDay.startsWith("Since "))
         assertTrue(!sameDay.contains("yesterday"))
         assertTrue(previousDay.endsWith(" yesterday"))
         assertTrue(older.contains(" on "))

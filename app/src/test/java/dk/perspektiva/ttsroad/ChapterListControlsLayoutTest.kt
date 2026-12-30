@@ -7,9 +7,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -18,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.ChapterFilter
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,11 +51,20 @@ class ChapterListControlsLayoutTest {
             }
         }
 
-        val labels = listOf("All", "Unplayed", "Ready", "NEWEST", "JUMP TO CURRENT")
-        for (label in labels) {
-            val rect = compose.onNodeWithText(label).getUnclippedBoundsInRoot()
-            if (rect.right > 320.dp) {
-                throw RuntimeException("LABEL_OVERFLOW: $label right is ${rect.right}")
+        val labels = listOf("All", "Unplayed", "Ready", "Newest", "Jump to current")
+        val controls = labels.associateWith { label ->
+            compose.onNodeWithText(label).assertIsDisplayed()
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        }
+        for ((label, bounds) in controls) {
+            assertTrue("$label outside content", bounds.left >= 16.dp && bounds.right <= 304.dp)
+            for ((other, rect) in controls) {
+                if (label == other) continue
+                assertTrue(
+                    "$label overlaps $other",
+                    bounds.right <= rect.left || bounds.left >= rect.right ||
+                        bounds.bottom <= rect.top || bounds.top >= rect.bottom,
+                )
             }
         }
     }

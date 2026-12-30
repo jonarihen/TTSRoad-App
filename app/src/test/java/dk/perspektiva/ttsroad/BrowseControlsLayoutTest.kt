@@ -1,18 +1,33 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.BrowseScope
+import dk.perspektiva.ttsroad.data.FictionSort
 import dk.perspektiva.ttsroad.data.SourceOption
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Assert.assertEquals
@@ -22,6 +37,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * The controls that narrow the browse grid, on the narrow phone they have to survive.
@@ -51,12 +67,11 @@ class BrowseControlsLayoutTest {
             }
         }
 
-        // MetaText renders AARIS mono caps, which is what the semantics tree carries.
-        compose.onNodeWithText("FOLLOWING  12").assertIsDisplayed()
-        compose.onNodeWithText("ALL  240").assertIsDisplayed()
+        compose.onNodeWithText("Following  12").assertIsDisplayed()
+        compose.onNodeWithText("All  240").assertIsDisplayed()
         // The accent rule is colour alone, so selection has to reach TalkBack some other way.
-        compose.onNodeWithText("ALL  240").assertIsSelected()
-        compose.onNodeWithText("FOLLOWING  12").assertIsNotSelected()
+        compose.onNodeWithText("All  240").assertIsSelected()
+        compose.onNodeWithText("Following  12").assertIsNotSelected()
     }
 
     @Test
@@ -71,7 +86,7 @@ class BrowseControlsLayoutTest {
             }
         }
 
-        compose.onNodeWithText("FOLLOWING  1").assertHeightIsAtLeast(MinimumTarget)
+        compose.onNodeWithText("Following  1").assertHeightIsAtLeast(MinimumTarget)
     }
 
     /**
@@ -110,9 +125,65 @@ class BrowseControlsLayoutTest {
             }
         }
 
-        compose.onNodeWithText("FOLLOWING  12").performClick()
+        compose.onNodeWithText("Following  12").performClick()
 
         assertEquals(BrowseScope.Following, chosen)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `large text wraps scope counts and long sort names while filter actions remain reachable`() {
+        var opened = ""
+        compose.setContent {
+            TtsRoadTheme(readableText = true) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                    BrowseScopeTabs(
+                        selected = BrowseScope.All,
+                        counts = mapOf(BrowseScope.Following to 1234, BrowseScope.All to 1500),
+                        onSelect = {},
+                    )
+                    BrowseShelfTools(
+                        shown = 7,
+                        total = 1500,
+                        sort = FictionSort.NewChapters,
+                        onSort = { opened = "sort" },
+                        tags = setOf("Mystery", "Adventure"),
+                        onTags = { opened = "tags" },
+                        onClearTags = {},
+                        sources = setOf("Royal Road"),
+                        onSources = { opened = "source" },
+                        onClearSources = {},
+                        onReset = { opened = "reset" },
+                    )
+                }
+            }
+        }
+
+        for (text in listOf("Following  1234", FictionSort.NewChapters.label, "Tags 2", "Source 1")) {
+            val result = mutableListOf<TextLayoutResult>()
+            val action = compose.onNodeWithText(text, useUnmergedTree = true)
+                .performScrollTo().assertIsDisplayed().fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult]
+            assertTrue(action.action?.invoke(result) == true)
+            val layout = result.single()
+            assertTrue(
+                "$text has ${layout.lineCount} lines at ${layout.size}, paragraph " +
+                    "${layout.multiParagraph.width} x ${layout.multiParagraph.height}, " +
+                    "constraints ${layout.layoutInput.constraints}",
+                !layout.hasVisualOverflow,
+            )
+        }
+        for ((control, name) in listOf("Clear tags" to "Mystery", "Clear sources" to "Royal Road")) {
+            val clear = compose.onNodeWithContentDescription(control).performScrollTo().getUnclippedBoundsInRoot()
+            val tag = compose.onNodeWithText(name).getUnclippedBoundsInRoot()
+            assertTrue("$name must have its own row below $control", tag.top >= clear.bottom)
+        }
+        compose.onNodeWithTag("source-filter-open").performScrollTo().performClick()
+        assertEquals("source", opened)
+        compose.onNodeWithTag("tags-filter-open").performScrollTo().performClick()
+        assertEquals("tags", opened)
+        compose.onNodeWithText("Reset filters").performScrollTo().performClick()
+        assertEquals("reset", opened)
     }
 
     @Test
@@ -123,9 +194,9 @@ class BrowseControlsLayoutTest {
             }
         }
 
-        compose.onNodeWithText("TAGS").assertIsDisplayed()
+        compose.onNodeWithText("Tags").assertIsDisplayed()
         // Nothing to undo, so nothing offers to undo it.
-        compose.onNodeWithText("CLEAR").assertDoesNotExist()
+        compose.onNodeWithText("Clear").assertDoesNotExist()
     }
 
     @Test
@@ -136,19 +207,45 @@ class BrowseControlsLayoutTest {
         compose.setContent {
             TtsRoadTheme {
                 TagFilterBar(
-                    active = setOf("litrpg", "progression"),
+                    active = setOf("LitRPG", "Progression"),
                     onOpen = {},
                     onClear = { cleared++ },
                 )
             }
         }
 
-        compose.onNodeWithText("TAGS 2").assertIsDisplayed()
-        compose.onNodeWithText("LITRPG").assertIsDisplayed()
-        compose.onNodeWithText("PROGRESSION").assertIsDisplayed()
-        compose.onNodeWithText("CLEAR").performClick()
+        compose.onNodeWithText("Tags 2").assertIsDisplayed()
+        compose.onNodeWithText("LitRPG").assertIsDisplayed()
+        compose.onNodeWithText("Progression").assertIsDisplayed()
+        compose.onNodeWithText("Clear").performClick()
 
         assertEquals(1, cleared)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `selecting the first tag keeps the next one under the same finger`() {
+        var selection by mutableStateOf(emptySet<String>())
+        compose.setContent {
+            TtsRoadTheme(readableText = true) {
+                TagFilterSheet(
+                    tags = mapOf("litrpg" to "LitRPG", "romance" to "Romance", "adventure" to "Adventure"),
+                    selected = selection,
+                    onToggle = { selection = selection + it },
+                    onClear = { selection = emptySet() },
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Clear").assertIsNotEnabled()
+        val second = compose.onNodeWithText("Romance").performScrollTo()
+        val top = second.getUnclippedBoundsInRoot().top
+        compose.onNodeWithText("LitRPG").performClick()
+        compose.onNodeWithText("LitRPG").assertIsOn()
+        assertEquals(top, second.getUnclippedBoundsInRoot().top)
+        second.performClick()
+        assertEquals(setOf("litrpg", "romance"), selection)
     }
 
     @Test
@@ -158,7 +255,7 @@ class BrowseControlsLayoutTest {
         compose.setContent {
             TtsRoadTheme {
                 TagFilterSheet(
-                    tags = listOf("litrpg", "romance"),
+                    tags = mapOf("litrpg" to "LitRPG", "romance" to "Romance"),
                     selected = setOf("litrpg"),
                     onToggle = {},
                     onClear = {},
@@ -167,8 +264,8 @@ class BrowseControlsLayoutTest {
             }
         }
 
-        compose.onNodeWithText("LITRPG").assertIsOn()
-        compose.onNodeWithText("ROMANCE").assertIsOff()
+        compose.onNodeWithText("LitRPG").assertIsOn()
+        compose.onNodeWithText("Romance").assertIsOff()
     }
 
     @Test
@@ -177,7 +274,7 @@ class BrowseControlsLayoutTest {
         compose.setContent {
             TtsRoadTheme {
                 TagFilterSheet(
-                    tags = listOf("litrpg", "romance"),
+                    tags = mapOf("litrpg" to "LitRPG", "romance" to "Romance"),
                     selected = emptySet(),
                     onToggle = { toggled = it },
                     onClear = {},
@@ -186,10 +283,9 @@ class BrowseControlsLayoutTest {
             }
         }
 
-        compose.onNodeWithText("ROMANCE").assertHeightIsAtLeast(MinimumTarget)
-        compose.onNodeWithText("ROMANCE").performClick()
+        compose.onNodeWithText("LitRPG").assertHeightIsAtLeast(MinimumTarget).performClick()
 
-        assertEquals("romance", toggled)
+        assertEquals("litrpg", toggled)
     }
 
     @Test
@@ -206,9 +302,9 @@ class BrowseControlsLayoutTest {
         }
 
         compose.onNodeWithTag("source-filter-open").assertIsDisplayed().assertHeightIsAtLeast(MinimumTarget)
-        compose.onNodeWithText("ROYAL ROAD").assertIsDisplayed()
+        compose.onNodeWithText("Royal Road").assertIsDisplayed()
         compose.onNodeWithText("EPUB").assertIsDisplayed()
-        compose.onNodeWithText("CLEAR").performClick()
+        compose.onNodeWithText("Clear").performClick()
 
         assertEquals(1, cleared)
     }
@@ -230,7 +326,7 @@ class BrowseControlsLayoutTest {
             }
         }
 
-        compose.onNodeWithText("ROYAL ROAD").assertIsOn().assertHeightIsAtLeast(MinimumTarget)
+        compose.onNodeWithText("Royal Road").assertIsOn().assertHeightIsAtLeast(MinimumTarget)
         compose.onNodeWithText("EPUB").assertIsOff().performClick()
 
         assertEquals(epub, toggled)

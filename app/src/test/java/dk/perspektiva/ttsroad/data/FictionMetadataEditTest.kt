@@ -54,6 +54,21 @@ class FictionMetadataEditTest {
     }
 
     @Test
+    fun `unfinished fields appear in the discard prompt even without a sendable patch`() {
+        val partialRate = "+"
+        val patch = fictionNarrationPatch(fiction(), voice = null, rate = partialRate)
+        assertNull(patch)
+        assertEquals(
+            listOf("narration rate"),
+            changedFieldLabels(patch, invalidRate = voiceRateProblem(partialRate) != null),
+        )
+        assertEquals(
+            listOf("title", "author", "narration rate"),
+            changedFieldLabels(FictionUpdateRequest(author = "New"), clearedTitle = true, invalidRate = true),
+        )
+    }
+
+    @Test
     fun `a form nobody touched sends nothing at all`() {
         val fiction = fiction()
 

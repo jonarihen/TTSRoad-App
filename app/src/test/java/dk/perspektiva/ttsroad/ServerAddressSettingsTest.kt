@@ -32,12 +32,14 @@ class ServerAddressSettingsTest {
     private fun show(
         saved: List<String> = listOf("https://ts.example/"),
         answer: ServerAddressResult = ServerAddressResult.Done,
+        autoSwitchedFrom: String? = null,
     ) {
         compose.setContent {
             TtsRoadTheme {
                 androidx.compose.foundation.layout.Column {
                     ServerAddressCard(
                         inUse = "https://lan.example/",
+                        autoSwitchedFrom = autoSwitchedFrom,
                         saved = saved,
                         check = { address, action ->
                             checks += address to action
@@ -51,6 +53,14 @@ class ServerAddressSettingsTest {
     }
 
     @Test
+    fun `an automatic switch preserves the original address in its explanation`() {
+        show(saved = emptyList(), autoSwitchedFrom = "https://ts.example/MyServer/")
+
+        compose.onNodeWithText("Couldn’t reach https://ts.example/MyServer/", substring = true)
+            .assertIsDisplayed()
+    }
+
+    @Test
     fun `a saved address can be switched to and forgotten`() {
         show()
 
@@ -58,7 +68,7 @@ class ServerAddressSettingsTest {
         compose.onNodeWithContentDescription("Switch to https://ts.example/", substring = true).performClick()
         compose.waitForIdle()
         assertEquals(listOf("https://ts.example/" to ServerAddressAction.Use), checks)
-        compose.onNodeWithText(serverAddressDoneMessage(ServerAddressAction.Use), ignoreCase = true).assertExists()
+        compose.onNodeWithText(serverAddressDoneMessage(ServerAddressAction.Use)).assertExists()
 
         compose.onNodeWithContentDescription("Forget https://ts.example/", substring = true).performClick()
         compose.waitForIdle()
@@ -69,13 +79,13 @@ class ServerAddressSettingsTest {
     fun `a typed address is checked before it is saved, and a refusal is shown as given`() {
         show(saved = emptyList(), answer = ServerAddressResult.Refused("That address is a different server."))
 
-        compose.onNodeWithText("CHECK AND SAVE").assertIsNotEnabled()
-        compose.onNodeWithText("ANOTHER ADDRESS").performTextInput("https://ts.example")
-        compose.onNodeWithText("CHECK AND SAVE").performClick()
+        compose.onNodeWithText("Check and save").assertIsNotEnabled()
+        compose.onNodeWithText("Another address").performTextInput("https://ts.example")
+        compose.onNodeWithText("Check and save").performClick()
         compose.waitForIdle()
 
         assertEquals(listOf("https://ts.example" to ServerAddressAction.Remember), checks)
-        compose.onNodeWithText("That address is a different server.", ignoreCase = true).assertExists()
+        compose.onNodeWithText("That address is a different server.").assertExists()
     }
 
     @Test
