@@ -183,6 +183,13 @@ class LibraryCache(
         }
     }
 
+    // A cold start can fetch Home before the service sends its backlog. Re-read the
+    // authoritative Continue rows, including a newer position from another device.
+    // A car-only session should not start loading a phone shelf that nobody opened.
+    internal fun refreshAfterProgressSync() {
+        if (_library.value.hasContent || _library.value.isRefreshing) refreshLibrary()
+    }
+
     /** Refetch, keeping whatever is on screen until the new data arrives. */
     fun refreshLibrary() {
         libraryJob?.cancel()

@@ -234,7 +234,19 @@ class TtsRoadMediaService : MediaLibraryService() {
      */
     private fun flushOwnedProgress() {
         ownerProgressRetry?.cancel()
-        ownerProgressRetry = serviceScope.launch { progressSync.flushUntilCapabilitiesResolve() }
+        ownerProgressRetry = serviceScope.launch { syncSavedProgress() }
+    }
+
+    // Only session startup and reconnect reconcile the shelf here. The normal playback
+    // ticker updates the visible position in place without fetching Home every 15 seconds.
+    private suspend fun syncSavedProgress() {
+        val owner = tokenStore.current()
+        val result = progressSync.flushUntilCapabilitiesResolve()
+        if (result.drained && (result.sent > 0 || result.overriddenByServer.isNotEmpty()) &&
+            owner.isLoggedIn && owner.isSameSession(tokenStore.current())
+        ) {
+            ServiceLocator.libraryCache(applicationContext).refreshAfterProgressSync()
+        }
     }
 
     // onCustomCommand is not suspending, so the skip buttons on the notification, lockscreen
@@ -490,6 +502,9 @@ class TtsRoadMediaService : MediaLibraryService() {
                         ServiceLocator.libraryCache(applicationContext).refreshAfterReconnect()
                         // Next is available again, but an offline stop remains paused.
                         if (player.offlineStopMessage() != null) growingQueue.refresh()
+                        // The network can return with discovery already resolved. In that case
+                        // its StateFlow won't emit again to flush a pause recorded offline.
+                        syncSavedProgress()
                     }
                 }
             },

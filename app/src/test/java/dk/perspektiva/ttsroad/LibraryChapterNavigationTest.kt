@@ -7,6 +7,7 @@ import androidx.compose.ui.test.performClick
 import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
+import dk.perspektiva.ttsroad.data.PlaybackInfo
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -19,6 +20,26 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h640dp")
 class LibraryChapterNavigationTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun `a chapter at the end offers to play again without claiming zero seconds left`() {
+        val chapter = ChapterSummary(
+            id = 42, fictionId = 7, title = "The road",
+            audio = AudioInfo(url = "https://example.test/42.mp3"),
+            audioDuration = 90.0, audioDurationLabel = "1:30",
+            playback = PlaybackInfo(positionSeconds = 90.0, isPlayed = false, remainingLabel = "0:00"),
+        )
+        var played = false
+        compose.setContent {
+            TtsRoadTheme {
+                ContinueHero(chapter, FictionSummary(7, "Example"), onOpenFiction = {}, onResume = { played = true })
+            }
+        }
+        compose.onNodeWithText("PLAY").performClick()
+        compose.onNodeWithText("0:00 LEFT").assertDoesNotExist()
+        compose.onNodeWithText("1:30").assertExists()
+        assertEquals(true, played)
+    }
 
     @Test
     fun `home chapter entries open their fiction instead of starting playback`() {
