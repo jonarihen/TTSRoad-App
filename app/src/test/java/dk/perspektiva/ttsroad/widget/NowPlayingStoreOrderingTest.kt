@@ -114,6 +114,24 @@ class NowPlayingStoreOrderingTest {
     }
 
     @Test
+    fun `repeated stops preserve when the position was actually captured`() = runTest {
+        val store = NowPlayingStore(RecordingSnapshotPersistence())
+        store.publish(store.nextGeneration(), playing, stoppedAt = 1_000L)
+        store.publish(store.nextGeneration(), null, stoppedAt = 5_000L)
+        store.publish(store.nextGeneration(), null, stoppedAt = 8_000L)
+
+        val stopped = requireNotNull(store.read())
+        assertFalse(stopped.isPlaying)
+        assertEquals(8_000L, stopped.updatedAt)
+        assertEquals(playing.positionMs, stopped.positionMs)
+        assertEquals(playing.updatedAt, stopped.positionRecordedAt)
+
+        val resumed = playing.copy(positionMs = 24_500L, updatedAt = 9_000L)
+        store.publish(store.nextGeneration(), resumed, stoppedAt = 9_000L)
+        assertEquals(resumed, store.read())
+    }
+
+    @Test
     fun `an empty-queue publish that arrives after a sign-out does not resurrect the record`() = runTest {
         val persistence = RecordingSnapshotPersistence()
         val store = NowPlayingStore(persistence)

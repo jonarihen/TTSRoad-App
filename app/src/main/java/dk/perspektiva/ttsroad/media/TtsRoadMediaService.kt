@@ -55,6 +55,7 @@ import dk.perspektiva.ttsroad.data.forBook
 import dk.perspektiva.ttsroad.data.withUnsent
 import dk.perspektiva.ttsroad.data.withLocalListening
 import dk.perspektiva.ttsroad.data.withLatestPlaybackFrom
+import dk.perspektiva.ttsroad.data.withSavedLibrary
 import dk.perspektiva.ttsroad.player.localListeningPositions
 import dk.perspektiva.ttsroad.data.ChapterListStore
 import dk.perspektiva.ttsroad.data.LibrarySnapshotStore
@@ -1434,18 +1435,16 @@ class TtsRoadMediaService : MediaLibraryService() {
         return saved.fiction to saved.chapters.filter { it.audio != null && !it.excluded }
     }
 
-    /**
-     * The library on disk when this process has none yet: last time's rather than nothing, so the
-     * car can still browse and resume (#327). No cursor, so the next load that works is a full one.
-     */
+    /** Home can write a newer shelf while the car still has an older one in memory. */
     private suspend fun savedLibrary(): LibraryResponse? {
-        if (lastLibrary != null) return lastLibrary
         val session = librarySessionGeneration
         val keys = historyAccountKeys(tokenStore.current())
         val stored = withContext(Dispatchers.IO) { librarySnapshots.read(keys.firstOrNull(), keys) }
-        if (stored != null && sessionStillCurrent(session)) {
+        if (!sessionStillCurrent(session)) return null
+        val latest = lastLibrary.withSavedLibrary(stored?.library)
+        if (latest != lastLibrary) {
             searchCacheGeneration++
-            lastLibrary = stored.library
+            lastLibrary = latest
             lastLibraryCursor = null
         }
         return lastLibrary
@@ -1495,11 +1494,12 @@ class TtsRoadMediaService : MediaLibraryService() {
     private suspend fun playbackBook(fictionId: Int, allowSaved: Boolean = true): PlaybackBook? {
         val live = fictionChapters(fictionId, allowSaved = false)
         val (fiction, raw) = live ?: if (allowSaved) savedChapters(fictionId) ?: return null else return null
+        val library = if (live == null) savedLibrary() else lastLibrary
         return PlaybackBook(
             fiction,
             raw,
             localPositions(offline = live == null),
-            lastLibrary?.continueListening?.firstOrNull { it.resolvedFictionId == fictionId },
+            library?.continueListening?.firstOrNull { it.resolvedFictionId == fictionId },
             offline = live == null,
         )
     }

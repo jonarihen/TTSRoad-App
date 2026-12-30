@@ -19,17 +19,18 @@ internal fun localListeningPositions(
         UnsentPosition(it.chapterId, it.positionSeconds, it.isPlayed, it.clientUpdatedAt, it.fictionId)
     }
     if (note == null || note.ownerKey == null || note.ownerKey !in historyAccountKeys(session) ||
-        note.updatedAt <= 0 || note.chapterId <= 0 || note.fictionId <= 0
+        note.chapterId <= 0 || note.fictionId <= 0
     ) return positions
+    val recordedAt = note.positionRecordedAt ?: note.updatedAt
     val previous = positions.lastOrNull { it.fictionId == note.fictionId && it.chapterId == note.chapterId }
-    if (note.updatedAt <= (previous?.time ?: 0L)) return positions
+    if (recordedAt <= 0 || recordedAt <= (previous?.time ?: 0L)) return positions
     return positions + UnsentPosition(
         note.chapterId,
         note.positionMs.coerceAtLeast(0L) / 1000.0,
         // The widget records a position. Only the service knows whether auto-marking
         // was enabled, a sleep timer intervened or the listener explicitly marked it.
         previous?.played == true,
-        Instant.ofEpochMilli(note.updatedAt).toString(),
+        Instant.ofEpochMilli(recordedAt).toString(),
         note.fictionId,
         // With no pending decision, keep the chapter's last known played flag.
         preservePlayed = previous == null,

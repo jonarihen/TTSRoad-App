@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
@@ -89,7 +90,10 @@ class LibraryCacheDeltaTest {
             ),
         )
 
-    private fun cache(deltaSync: Boolean = true): LibraryCache = runBlocking {
+    private fun cache(
+        deltaSync: Boolean = true,
+        pending: List<UnsentPosition> = emptyList(),
+    ): LibraryCache = runBlocking {
         val repository = TtsRoadRepository(
             FakeSessionStore(
                 SessionState(serverUrl = server.url("/").toString(), token = "token"),
@@ -98,7 +102,7 @@ class LibraryCacheDeltaTest {
         enqueueCapabilities(deltaSync)
         repository.refreshCurrentCapabilities()
         server.takeRequest()
-        LibraryCache(repository)
+        LibraryCache(repository, unsentPositions = { pending })
     }
 
     /** Block until the launched refresh has written its result back. */
@@ -189,6 +193,46 @@ class LibraryCacheDeltaTest {
         assertEquals("/api/mobile/sync?updated_since=t1", nextRequest().path)
         assertEquals(1, server.requestCount - before)
         assertNull(settled.error)
+    }
+
+    @Test
+    fun `a rejected pending save restores the server's next chapter even when the sync index is unchanged`() {
+        val pending = mutableListOf(UnsentPosition(42, 75.0, false, "2026-12-29T05:30:00Z", 7))
+        val cache = cache(deltaSync = true, pending = pending)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                "/api/mobile/library" -> json(
+                    """
+                    {"scope":"followed","following_ids":[7],"fictions":[{"id":7,"title":"Book"}],
+                     "continue_listening":[{"chapter_id":43,"fiction_id":7,"resume_seconds":0.0,
+                         "audio":{"url":"https://example.test/43.mp3"}}],
+                     "recent_chapters":[{"chapter_id":42,"fiction_id":7,"audio":{"url":"https://example.test/42.mp3"}}],
+                     "server_time":"t1"}
+                    """.trimIndent(),
+                )
+                "/api/mobile/sync" -> json(
+                    """{"server_time":"t2","delta":true,"changed":{"library":false,"fictions":[],"playback":0,"bookmarks":0},
+                       "deleted":{"fictions":[],"chapters":[],"bookmarks":[]}}""",
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val before = cache.refreshLibraryAndSettle().value!!.continueListening.single()
+        assertEquals(42, before.resolvedChapterId)
+        assertEquals(75.0, before.startPositionSeconds, 0.0)
+        nextRequest()
+        val requests = server.requestCount
+
+        // The server rejected the older save, so dropping it locally produces no server change.
+        pending.clear()
+        cache.refreshAfterProgressSync()
+        val settled = cache.library.settled()
+        assertNull(settled.error)
+        assertEquals(43, settled.value!!.continueListening.single().resolvedChapterId)
+        assertEquals(1, server.requestCount - requests)
+        val refresh = nextRequest()
+        assertEquals("/api/mobile/library", refresh.requestUrl?.encodedPath)
+        assertNull(refresh.query("updated_since"))
     }
 
     @Test

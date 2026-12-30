@@ -187,7 +187,12 @@ class LibraryCache(
     // authoritative Continue rows, including a newer position from another device.
     // A car-only session should not start loading a phone shelf that nobody opened.
     internal fun refreshAfterProgressSync() {
-        if (_library.value.hasContent || _library.value.isRefreshing) refreshLibrary()
+        if (!_library.value.hasContent && !_library.value.isRefreshing) return
+        // A rejected save changes nothing in the server's sync index. Reusing the
+        // displayed shelf would keep its old local overlay even after it was dropped.
+        // Leave the cursor invalid on failure so the next retry also pulls the shelf.
+        libraryCursor = null
+        refreshLibrary()
     }
 
     /** Refetch, keeping whatever is on screen until the new data arrives. */
@@ -478,9 +483,14 @@ class LibraryCache(
                     // it is not fresh shown above it (#486).
                     val stored = readChapters(fictionId)
                         ?: return@fold current.failedWith(failure, "Could not load chapters")
+                    val library = _library.value.value.withSavedLibrary(readSnapshot()?.library)
+                    val card = library?.continueListening?.firstOrNull { it.resolvedFictionId == fictionId }
+                    val chapters = stored.response.chapters
+                        .withUnsent(unsentPositions(true).forBook(fictionId))
+                        .withNewerContinue(fictionId, card)
                     ensureActive()
                     book.compareAndSet(beforePull, stored.response.fiction)
-                    current.copy(value = stored.response.chapters.withUnsent(unsentPositions(true).forBook(fictionId)))
+                    current.copy(value = chapters)
                         .failedWith(failure, "Could not load chapters")
                         .let { it.copy(error = storedLibraryNotice(stored.savedAt, it.error)) }
                 },

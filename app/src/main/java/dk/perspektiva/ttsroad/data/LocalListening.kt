@@ -27,6 +27,17 @@ internal fun ChapterSummary.withLatestPlaybackFrom(other: ChapterSummary): Chapt
     return withRecordedPlayback(other.resolvedPositionSeconds, other.resolvedIsPlayed, other.resolvedLastListenedAt)
 }
 
+/** A library pull may have refreshed Continue since the offline chapter list was saved. */
+internal fun List<ChapterSummary>.withNewerContinue(fictionId: Int, card: ChapterSummary?): List<ChapterSummary> {
+    if (card == null || card.resolvedFictionId != fictionId) return this
+    val stamp = card.heardAt ?: return this
+    return map { row ->
+        if (row.resolvedChapterId == card.resolvedChapterId && stamp > (row.heardAt ?: Long.MIN_VALUE)) {
+            row.withLatestPlaybackFrom(card)
+        } else row
+    }
+}
+
 private fun ChapterSummary.withPosition(position: UnsentPosition): ChapterSummary {
     if (position.olderThan(this)) return this
     return withRecordedPlayback(

@@ -5,7 +5,7 @@ import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.UnsentPosition
 import dk.perspektiva.ttsroad.data.forBook
 import dk.perspektiva.ttsroad.data.parseServerInstant
-import dk.perspektiva.ttsroad.data.withLatestPlaybackFrom
+import dk.perspektiva.ttsroad.data.withNewerContinue
 import dk.perspektiva.ttsroad.data.withUnsent
 
 /** One view of the book for both Android Auto's browse rows and the queue they start. */
@@ -16,16 +16,9 @@ internal class PlaybackBook(
     private val memo: ChapterSummary?,
     val offline: Boolean,
 ) {
-    // The library snapshot and chapter list may have been saved on different visits.
-    // Copy only the position, preserving the chapter's current audio and metadata.
+    // A live list may have been explicitly reset to unplayed since the last library pull.
     val chapters = raw.withUnsent(positions.forBook(fiction.id)).let { rows ->
-        val card = memo?.takeIf { it.resolvedFictionId == fiction.id } ?: return@let rows
-        val stamp = card.heardAtMillis ?: return@let rows
-        rows.map { row ->
-            if (row.resolvedChapterId == card.resolvedChapterId && stamp > (row.heardAtMillis ?: Long.MIN_VALUE)) {
-                row.withLatestPlaybackFrom(card)
-            } else row
-        }
+        if (offline) rows.withNewerContinue(fiction.id, memo) else rows
     }
 
     // The last library pull can predate a pause or transition, including one on this phone

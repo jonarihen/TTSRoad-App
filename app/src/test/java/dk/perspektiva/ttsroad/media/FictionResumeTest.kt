@@ -73,6 +73,15 @@ class FictionResumeTest {
     }
 
     @Test
+    fun `a stale Continue must not undo marking a chapter unplayed on the server`() {
+        val memo = chapter(42, position = 24.5, heardAt = heard(1))
+        val fresh = chapter(42)
+        val book = PlaybackBook(FictionSummary(3, "Ashes"), listOf(fresh), emptyList(), memo, offline = false)
+        assertEquals(fresh, book.chapters.single())
+        assertEquals(0.0, requireNotNull(book.resume).startPositionSeconds, 0.0)
+    }
+
+    @Test
     fun `a newer server Continue still wins over an older queued position`() {
         val memo = chapter(42, position = 10.0, heardAt = heard(3))
         val book = PlaybackBook(

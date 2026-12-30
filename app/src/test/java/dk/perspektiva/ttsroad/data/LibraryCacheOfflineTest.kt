@@ -160,6 +160,44 @@ class LibraryCacheOfflineTest {
         }
     }
 
+    private fun saveEndedChapterAndNewerResume() {
+        val book = FictionSummary(7, "Example")
+        val ended = savedRow.copy(
+            playback = PlaybackInfo(900.0, isPlayed = true, lastListenedAt = "2026-12-29T04:30:00Z"),
+        )
+        val resume = ChapterSummary(
+            apiChapterId = 42, fictionId = 7, resumeSeconds = 24.5, lastListenedAt = "2026-12-29T05:30:00Z",
+        )
+        chapterLists.write("account-a", 7, false, ChaptersResponse(fiction = book, chapters = listOf(ended)))
+        snapshots.write("account-a", LibraryResponse(fictions = listOf(book), continueListening = listOf(resume)))
+    }
+
+    @Test
+    fun `opening a book offline before Home resumes from the newer saved card after a replay`() {
+        saveEndedChapterAndNewerResume()
+        val cache = cache()
+        server.shutdown()
+        val row = requireNotNull(cache.refreshChaptersAndSettle().value).single()
+        assertNull(cache.library.value.value)
+        assertEquals(24.5, row.startPositionSeconds, 0.0)
+        assertEquals(false, row.resolvedIsPlayed)
+        assertEquals("2026-12-29T05:30:00Z", row.resolvedLastListenedAt)
+        assertEquals(savedRow.audio, row.audio)
+    }
+
+    @Test
+    fun `opening a book offline before Home honors a pending rewind newer than the saved card`() {
+        saveEndedChapterAndNewerResume()
+        val rewind = UnsentPosition(42, 0.0, false, "2026-12-29T05:31:00Z", 7)
+        val cache = cache(pending = listOf(rewind))
+        server.shutdown()
+        val row = requireNotNull(cache.refreshChaptersAndSettle().value).single()
+        assertNull(cache.library.value.value)
+        assertEquals(0.0, row.resolvedPositionSeconds, 0.0)
+        assertEquals(false, row.resolvedIsPlayed)
+        assertEquals(rewind.recordedAt, row.resolvedLastListenedAt)
+    }
+
     @Test
     fun `a car-only download can resume from the phone after a cold start`() {
         val book = FictionSummary(7, "Example")

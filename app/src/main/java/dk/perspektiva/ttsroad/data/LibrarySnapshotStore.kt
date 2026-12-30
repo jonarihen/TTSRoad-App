@@ -26,6 +26,19 @@ data class StoredLibrary(
 )
 
 /**
+ * Home and the media service share a file but keep separate in-memory shelves.
+ * Adopt the whole newer shelf, including removals. When a server supplies no
+ * comparable cursor, the shared file is the last copy written by either reader.
+ */
+internal fun LibraryResponse?.withSavedLibrary(saved: LibraryResponse?): LibraryResponse? {
+    if (this == null) return saved
+    if (saved == null) return this
+    val currentTime = parseServerInstant(serverTime)
+    val savedTime = parseServerInstant(saved.serverTime)
+    return if (currentTime != null && savedTime != null && currentTime > savedTime) this else saved
+}
+
+/**
  * The library on disk, for a cold start with no network (#327).
  *
  * The library used to live in memory only, so a fresh process in an underground car park had
