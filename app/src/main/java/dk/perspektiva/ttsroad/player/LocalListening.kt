@@ -26,9 +26,12 @@ internal fun localListeningPositions(
     return positions + UnsentPosition(
         note.chapterId,
         note.positionMs.coerceAtLeast(0L) / 1000.0,
-        previous?.played == true || (note.durationMs > 0 && note.positionMs >= note.durationMs),
+        // The widget records a position. Only the service knows whether auto-marking
+        // was enabled, a sleep timer intervened or the listener explicitly marked it.
+        previous?.played == true,
         Instant.ofEpochMilli(note.updatedAt).toString(),
         note.fictionId,
-        fromNote = true,
+        // With no pending decision, keep the chapter's last known played flag.
+        preservePlayed = previous == null,
     )
 }

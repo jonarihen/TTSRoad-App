@@ -2077,7 +2077,6 @@ private fun FictionScreen(
                     updatedAt = java.time.Instant.now().toString(),
                 )
                 cache.applyFollowing(fiction.id, response.following)
-                cache.refreshLibrary()
                 huntMemoryRefresh++
                 // A stop for everyone changed the book itself: pull it so its pause shows.
                 if (choice.request.stopForEveryone) cache.refreshChapters(fiction.id, quiet = true)
@@ -2102,7 +2101,6 @@ private fun FictionScreen(
                 val response = repository.pickUpBook(fiction.id, resumeDownloads) ?: return@launch
                 huntMemory = null
                 cache.applyFollowing(fiction.id, response.following)
-                cache.refreshLibrary()
                 if (resumeDownloads) cache.refreshChapters(fiction.id, quiet = true)
                 maintenanceNote = pickUpDoneMessage(response)
             } catch (e: CancellationException) {

@@ -7,7 +7,7 @@ data class UnsentPosition(
     val played: Boolean,
     val recordedAt: String?,
     val fictionId: Int = 0,
-    val fromNote: Boolean = false,
+    val preservePlayed: Boolean = false,
 ) {
     internal val time = parseServerInstant(recordedAt)?.toEpochMilli()
 }
@@ -31,7 +31,7 @@ private fun ChapterSummary.withPosition(position: UnsentPosition): ChapterSummar
     if (position.olderThan(this)) return this
     return withRecordedPlayback(
         position.positionSeconds,
-        position.played || (position.fromNote && resolvedIsPlayed),
+        position.played || (position.preservePlayed && resolvedIsPlayed),
         position.recordedAt,
     )
 }
@@ -66,8 +66,14 @@ internal suspend fun LibraryResponse.withLocalListening(
     val latest = byBook.mapNotNull { (id, entries) ->
         id?.let { it to entries.sortedBy { entry -> entry.time }.last() }
     }.sortedBy { it.second.time }
+    // Chapter files and progress survive an unfollow or DNF. Only the server's shelf can
+    // grant a new Continue row. Older servers sent the full shelf without following_ids.
+    val shelf = if (scope == LibraryScopeFollowed && followingIds.isEmpty()) {
+        fictions.filter { it.following }.mapTo(mutableSetOf()) { it.id }
+    } else followingIds.toSet()
     for ((id, local) in latest) {
         val existing = current.find { it.resolvedFictionId == id }
+        if (existing == null && id !in shelf) continue
         if (local.olderThan(existing)) continue
         val same = existing?.takeIf { it.resolvedChapterId == local.chapterId }
         val rows = if (same == null || local.played) chapters(id) else emptyList()

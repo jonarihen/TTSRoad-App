@@ -269,7 +269,9 @@ Important fields:
   **Ordered most recently listened first**: one item per fiction with listening history, sorted by
   the `last_listened_at` of the chapter it resumes (or the fiction's latest listening activity when
   nothing is mid-chapter), newest first. Clients may take the first item as "the book to resume" —
-  the media service's playback resumption does exactly that.
+  the media service's playback resumption does exactly that. Since server 1.15.2, a pause in the
+  first five seconds or a rewind of a started, unfinished chapter to zero keeps its place. An
+  explicit mark-unplayed clears the chapter's listening timestamp.
 - `recent_chapters[]`: recent backend chapters, including status.
 
 **`last_chapter_at` is the one clock on a fiction that means "this book gained a chapter."** It is

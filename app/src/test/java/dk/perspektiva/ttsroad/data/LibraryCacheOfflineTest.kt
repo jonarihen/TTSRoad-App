@@ -123,6 +123,41 @@ class LibraryCacheOfflineTest {
     }
 
     @Test
+    fun `a stopped book stays off Home after a refresh and an offline restart with saved audio`() {
+        val book = FictionSummary(7, "Example")
+        chapterLists.write("account-a", 7, false, ChaptersResponse(fiction = book, chapters = listOf(savedRow)))
+        val pause = UnsentPosition(42, 75.0, false, "2026-12-29T05:30:00Z", 7)
+        val cache = cache(pending = listOf(pause))
+        server.enqueue(libraryJson())
+        assertEquals(42, cache.refreshAndSettle().value!!.continueListening.single().resolvedChapterId)
+
+        server.enqueue(MockResponse().setBody("""{"scope":"followed","following_ids":[],"fictions":[]}"""))
+        cache.applyFollowing(7, false)
+        assertTrue(cache.library.value.value!!.continueListening.isEmpty())
+        val settled = runBlocking { withTimeout(10_000) { cache.library.first { !it.isRefreshing } } }
+        assertNull(settled.error)
+        assertTrue(settled.value!!.continueListening.isEmpty())
+        cache.applyProgress(7, 42, 80.0, false, "2026-12-29T05:31:00Z", savedRow)
+        assertTrue(cache.library.value.value!!.continueListening.isEmpty())
+
+        val cold = cache(pending = listOf(pause.copy(preservePlayed = true)))
+        server.shutdown()
+        val offline = cold.refreshAndSettle()
+        assertTrue(offline.error.orEmpty().startsWith("Saved copy from "))
+        assertTrue(offline.value!!.continueListening.isEmpty())
+    }
+
+    @Test
+    fun `a legacy shelf still promotes a newly heard book but browsing it alone cannot`() = runBlocking {
+        val pause = UnsentPosition(42, 75.0, false, "2026-12-29T05:30:00Z", 7)
+        val library = LibraryResponse(fictions = listOf(FictionSummary(7, "Example")))
+        val home = library.withLocalListening(listOf(pause)) { listOf(savedRow) }
+        assertEquals(75.0, home.continueListening.single().startPositionSeconds, 0.0)
+        val browse = library.copy(scope = LibraryScopeAll)
+        assertEquals(browse, browse.withLocalListening(listOf(pause)) { error("Unfollowed book") })
+    }
+
+    @Test
     fun `a fresher remote position beats a queued local save even if it is lower`() = runBlocking {
         val late = UnsentPosition(42, 450.0, false, "2026-12-29T03:30:00Z", 7)
         val library = LibraryResponse(continueListening = listOf(savedRow))

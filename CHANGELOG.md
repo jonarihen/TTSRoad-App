@@ -42,8 +42,10 @@ Notable changes to the TTSRoad Android client.
 - Picking a file or photo can now return to the same screen after Android recreates the
   app. Pending actions stay with the signed-in account. (#570)
 - Continue listening and the chapter list use recent local progress, including a rewind
-  to zero. A newer position from another device takes precedence. Finished chapters in Up
-  Next replay from the beginning. Server 1.15.1 supplies recording hashes for Up Next too. (#589)
+  to zero. A newer position from another device takes precedence. Stopped books stay off
+  Continue, and offline playback respects the auto-mark played setting. Finished chapters
+  in Up Next replay from the beginning. Server 1.15.1 supplies recording hashes for Up Next
+  too. (#589)
 - Download starts in the book you are viewing even when another book is playing. When
   everything ahead is already downloaded, the button says so. (#589)
 - On narrow screens the book page puts chapter controls below the title when they would

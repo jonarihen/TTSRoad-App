@@ -322,7 +322,7 @@ class LibraryCache(
     }
 
     /**
-     * Reflect a follow change without refetching either list.
+     * Reflect a follow change immediately and refresh the saved shelf for offline starts.
      *
      * Both are updated: the fiction's row in browse has to show its new state, and the shelf has to
      * gain or lose it — otherwise following something from browse leaves the home screen wrong
@@ -351,11 +351,12 @@ class LibraryCache(
                 value = shelf.copy(
                     fictions = shelf.fictions.filterNot { it.id == fictionId },
                     followingIds = shelf.followingIds - fictionId,
+                    continueListening = shelf.continueListening.filterNot { it.resolvedFictionId == fictionId },
+                    recentChapters = shelf.recentChapters.filterNot { it.resolvedFictionId == fictionId },
                 ),
             )
-        } else if (shelf != null) {
-            refreshLibrary()
         }
+        refreshLibrary()
     }
 
     /**
