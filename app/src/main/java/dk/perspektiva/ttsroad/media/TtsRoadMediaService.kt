@@ -54,6 +54,7 @@ import dk.perspektiva.ttsroad.data.forBook
 import dk.perspektiva.ttsroad.data.withUnsent
 import dk.perspektiva.ttsroad.data.withLocalListening
 import dk.perspektiva.ttsroad.data.withLatestPlaybackFrom
+import dk.perspektiva.ttsroad.data.withRefreshedContents
 import dk.perspektiva.ttsroad.data.withSavedLibrary
 import dk.perspektiva.ttsroad.data.withoutFiction
 import dk.perspektiva.ttsroad.notificationSessionKey
@@ -1480,8 +1481,9 @@ class TtsRoadMediaService : MediaLibraryService() {
             if (loaded != lastLibrary) searchCacheGeneration++
             // Kept on disk for a cold start with no network (#327). Only when something other than
             // the cursor moved: a delta that changed nothing is not worth rewriting the file.
-            val changed = loaded.copy(serverTime = null) != lastLibrary?.copy(serverTime = null)
-            lastLibrary = loaded
+            val refreshed = lastLibrary.withRefreshedContents(loaded)
+            val changed = refreshed !== lastLibrary
+            lastLibrary = refreshed
             lastLibraryCursor = nextCursor
             if (changed) {
                 val key = historyAccountKey(tokenStore.current())

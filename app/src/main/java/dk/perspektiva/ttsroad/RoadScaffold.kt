@@ -3,6 +3,7 @@ package dk.perspektiva.ttsroad
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -39,6 +40,7 @@ internal fun RoadScaffold(
     readyChapters: Int,
     onOpenNewChapters: (() -> Unit)?,
     miniPlayer: (@Composable (inline: Boolean) -> Unit)?,
+    pendingShare: (@Composable () -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     BoxWithConstraints(
@@ -55,19 +57,22 @@ internal fun RoadScaffold(
                 modifier = Modifier.weight(1f),
                 containerColor = AarisColor.Bg,
                 topBar = {
-                    AppTopBar(
-                        title = title,
-                        home = home,
-                        canGoBack = canGoBack,
-                        onBack = onBack,
-                        readyChapters = readyChapters,
-                        onOpenNewChapters = onOpenNewChapters,
-                        trailing = if (rail && miniPlayer != null) {
-                            { Box(Modifier.width(playerWidth)) { miniPlayer(true) } }
-                        } else {
-                            null
-                        },
-                    )
+                    Column {
+                        AppTopBar(
+                            title = title,
+                            home = home,
+                            canGoBack = canGoBack,
+                            onBack = onBack,
+                            readyChapters = readyChapters,
+                            onOpenNewChapters = onOpenNewChapters,
+                            trailing = if (rail && miniPlayer != null) {
+                                { Box(Modifier.width(playerWidth)) { miniPlayer(true) } }
+                            } else {
+                                null
+                            },
+                        )
+                        pendingShare?.invoke()
+                    }
                 },
                 bottomBar = {
                     if (!rail) {

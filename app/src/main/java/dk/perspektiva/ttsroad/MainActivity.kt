@@ -170,7 +170,10 @@ import dk.perspektiva.ttsroad.core.userMessage
 import dk.perspektiva.ttsroad.data.addFictionVoiceLabel
 import dk.perspektiva.ttsroad.data.AudiobookExportRow
 import dk.perspektiva.ttsroad.data.AudiobookExportsResponse
+import dk.perspektiva.ttsroad.data.ChapterActionRefused
 import dk.perspektiva.ttsroad.data.ChapterFilter
+import dk.perspektiva.ttsroad.data.ChapterRepair
+import dk.perspektiva.ttsroad.data.repairFor
 import dk.perspektiva.ttsroad.data.ChapterStatus
 import dk.perspektiva.ttsroad.data.Bookmark
 import dk.perspektiva.ttsroad.data.CapabilityCatalog
@@ -206,7 +209,6 @@ import dk.perspektiva.ttsroad.data.formatDiscardBody
 import dk.perspektiva.ttsroad.data.renarrateConfirmation
 import dk.perspektiva.ttsroad.data.renarrateSubtitle
 import dk.perspektiva.ttsroad.data.renarrateWarning
-import dk.perspektiva.ttsroad.data.parseSyncLimit
 import dk.perspektiva.ttsroad.data.SyncDirection
 import dk.perspektiva.ttsroad.data.SyncMode
 import dk.perspektiva.ttsroad.data.VoiceCatalogue
@@ -344,6 +346,7 @@ import dk.perspektiva.ttsroad.player.jumpBackOptions
 import dk.perspektiva.ttsroad.player.excerptAt
 import dk.perspektiva.ttsroad.player.HistorySnapshot
 import dk.perspektiva.ttsroad.player.jumpBackTo
+import dk.perspektiva.ttsroad.player.reloadMoment
 import dk.perspektiva.ttsroad.player.breadcrumbSnapshot
 import dk.perspektiva.ttsroad.player.mergeBreadcrumbs
 import dk.perspektiva.ttsroad.player.SleepTimeMatch
@@ -384,6 +387,7 @@ import dk.perspektiva.ttsroad.update.UpdatePreferences
 import dk.perspektiva.ttsroad.update.UpdateState
 import dk.perspektiva.ttsroad.update.shouldAnnounceUpdate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -528,7 +532,7 @@ private fun TtsRoadApp(
     var notificationRationaleOpen by remember { mutableStateOf(false) }
 
     val session = resolvedSession(
-        sessionFlow = tokenStore.session,
+        sessionFlow = remember(tokenStore) { SharedFictionInbox.trackSessions(tokenStore.session) },
         onSignedIn = {
             // Ask what this server supports before the library renders, so optional affordances are
             // gated by the time there is anything to gate. Never throws; an older or unreachable
@@ -618,8 +622,12 @@ private fun TtsRoadApp(
     // A fiction shared in from the browser (#347): straight to Browse and the add sheet when this
     // account can add one, held through sign-in when nobody is signed in yet.
     val sharedLink by SharedFictionInbox.pending.collectAsStateWithLifecycle()
+    // A cold online share waits for the initial probe and opens as usual. A failed probe, or
+    // choosing a different destination meanwhile, leaves a visible action for explicit resumption.
+    val receivedAt = remember(sharedLink, session?.isLoggedIn) { backStack.last().saveKey }
     LaunchedEffect(
         sharedLink,
+        discoveryFinished && !notificationCapabilitiesResolved,
         session?.isLoggedIn,
         session?.isAdmin,
         notificationCapabilitiesResolved,
@@ -632,6 +640,8 @@ private fun TtsRoadApp(
             capabilitiesResolved = notificationCapabilitiesResolved,
             isAdmin = session?.isAdmin == true,
             canAddByUrl = notificationCapabilities.fictionManagement,
+            discoveryFinished = discoveryFinished,
+            interruptsTask = backStack.last().shareWouldInterrupt(receivedAt),
         )
         when (action) {
             SharedLinkAction.WaitForSignIn -> if (session != null) {
@@ -645,7 +655,9 @@ private fun TtsRoadApp(
                 Toast.makeText(context, SharedCannotAddMessage, Toast.LENGTH_LONG).show()
             }
 
-            SharedLinkAction.WaitForServer, SharedLinkAction.NotALink -> Unit
+            SharedLinkAction.DeferUntilResumed -> SharedFictionInbox.defer(url)
+            SharedLinkAction.WaitForServer -> Unit
+            SharedLinkAction.NotALink -> Unit
         }
     }
     val newChapters = rememberNewChapters(
@@ -867,6 +879,14 @@ internal fun MainScaffold(
                 onRootChange(root)
             }
         },
+        pendingShare = {
+            DeferredShareBanner(
+                resolved = scaffoldCapabilitiesResolved,
+                canAdd = session.isAdmin && scaffoldCapabilities.fictionManagement,
+                retry = { repository.refreshCurrentCapabilities(forceRefresh = true) },
+                onResume = { resume -> openDestination(resume) },
+            )
+        },
         // Only playable chapters, across all pages.
         readyChapters = newChapters.ready,
         onOpenNewChapters = if (screen == AppScreen.Library &&
@@ -917,6 +937,7 @@ internal fun MainScaffold(
                 AppScreen.Fictions -> FictionsScreen(
                     padding = padding,
                     repository = repository,
+                    importSession = session,
                     stoppedBrowse = stoppedBrowse,
                     // Presentation only. The server enforces admin on every one of these routes;
                     // hiding the control just stops offering a button that would 403.
@@ -930,6 +951,7 @@ internal fun MainScaffold(
                     session = session,
                     repository = repository,
                     playerState = playerState,
+                    onOpenFiction = { onScreenChange(AppScreen.Fiction(it)) },
                     onOpenPlayer = { onScreenChange(AppScreen.Player) },
                     onOpenBookmarks = { onScreenChange(AppScreen.Bookmarks) },
                     onOpenPronunciationReports = {
@@ -985,6 +1007,8 @@ internal fun MainScaffold(
                     skipIntervalMs = skipIntervalMs,
                     onOpenReader = { onScreenChange(it) },
                     onOpenQueue = { onScreenChange(AppScreen.Queue) },
+                    onOpenFiction = { onScreenChange(AppScreen.Fiction(it)) },
+                    onOpenHome = { onRootChange(AppRoot.Home) },
                     playedAfterJump = playedAfterJump,
                     onOpenBook = openPlayingBook,
                     onUnmarkOffer = { playedAfterJump = it },
@@ -1575,6 +1599,10 @@ private fun FictionScreen(
     }
     var confirmReconvert by remember(fiction.id) { mutableStateOf(false) }
     var confirmDeleteChapter by remember(fiction.id) { mutableStateOf<ChapterSummary?>(null) }
+    var chapterChange by remember(fiction.id) { mutableStateOf<ChapterChange?>(null) }
+    var chapterRefusal by rememberSaveable(fiction.id) { mutableStateOf<String?>(null) }
+    var showExcluded by rememberSaveable(fiction.id) { mutableStateOf(false) }
+    val canManageChapters = capabilities.chapterMaintenance && isAdmin
     // This book's podcast URL (#115). One small request, only on a server that can answer it, and
     // only worth making because the alternative is mailing the link to yourself from a laptop.
     var feedUrl by remember(fiction.id) { mutableStateOf<String?>(null) }
@@ -1642,7 +1670,11 @@ private fun FictionScreen(
                 .onFailure {
                     // Surfaced rather than swallowed: unlike the background freshness check, the
                     // user pressed a button for this and silence would read as success.
-                    error = it.userMessage("That did not work")
+                    when (it) {
+                        is CancellationException -> throw it
+                        is ChapterActionRefused -> chapterRefusal = it.message
+                        else -> error = it.userMessage("That did not work")
+                    }
                 }
             isMaintaining = false
             // The server works in the background, so the reload shows the *accepted* state — a
@@ -1761,7 +1793,8 @@ private fun FictionScreen(
         }
     }
 
-    val chapters = chapterState.value
+    // A server returning a stray excluded row cannot place it in a queue or a bulk mark.
+    val chapters = remember(chapterState.value) { chapterState.value?.filterNot { it.excluded } }
     when {
         chapters == null && chapterState.isInitialLoad -> LoadingPane(padding)
         chapters == null -> ErrorPane(
@@ -2035,6 +2068,9 @@ private fun FictionScreen(
                             query = chapterQuery,
                             onQuery = { chapterQuery = it },
                             onFilter = { scope.launch { accountPreferenceSync.setChapterFilter(it) } },
+                            onShowExcluded = if (canManageChapters && !isMaintaining) {
+                                { showExcluded = true }
+                            } else null,
                             onToggleSort = {
                                 scope.launch { chapterListPrefs.setSortAscending(!ascending) }
                             },
@@ -2104,7 +2140,10 @@ private fun FictionScreen(
                 }
             }
 
-            bulkTarget?.let { target ->
+            bulkTarget?.let { selected ->
+                val target = chapters.firstOrNull { it.resolvedChapterId == selected.resolvedChapterId }
+                    ?: return@let
+                val repair = target.repairFor(isAdmin).takeIf { capabilities.chapterMaintenance }
                 ChapterBulkSheet(
                     chapter = target,
                     previousIds = remember(chapters, target) {
@@ -2155,33 +2194,23 @@ private fun FictionScreen(
                         null
                     },
                     isBusy = isMaintaining || markingIds.isNotEmpty(),
-                    // Open to any account, exactly as the server has it: repairing one chapter
-                    // harms nobody, and the person staring at a failed row is usually the one who
-                    // wants it fixed.
-                    onRetry = if (capabilities.chapterMaintenance) {
+                    onRetry = repair?.let { action ->
                         {
                             bulkTarget = null
-                            maintain(describe = { "Queued for conversion." }) {
-                                repository.retryChapter(target.resolvedChapterId)
+                            when (action) {
+                                ChapterRepair.ReplaceAudio -> chapterChange = ChapterChange.Replace(target)
+                                ChapterRepair.RetryFailure -> maintain(describe = { "Queued for conversion." }) {
+                                    repository.retryFailedChapter(fiction.id, target.resolvedChapterId, session)
+                                }
                             }
                         }
-                    } else {
-                        null
                     },
-                    // Admin-gated, because a chapter is a shared object: excluding one changes
-                    // what every account's podcast feed contains.
-                    onSetExcluded = if (capabilities.chapterMaintenance && isAdmin) {
-                        { excluded ->
+                    onSetExcluded = if (canManageChapters && target.status != ChapterStatus.Processing) {
+                        { _ ->
                             bulkTarget = null
-                            maintain(
-                                describe = {
-                                    if (excluded) "Excluded from every feed." else "Back on the feeds."
-                                },
-                            ) { repository.setChapterExcluded(target.resolvedChapterId, excluded) }
+                            chapterChange = ChapterChange.Exclude(target)
                         }
-                    } else {
-                        null
-                    },
+                    } else null,
                     onDelete = if (capabilities.chapterMaintenance && isAdmin) {
                         {
                             bulkTarget = null
@@ -2189,6 +2218,45 @@ private fun FictionScreen(
                         }
                     } else {
                         null
+                    },
+                )
+            }
+
+            if (showExcluded && canManageChapters) {
+                ExcludedChaptersSheet(
+                    load = { repository.excludedChapters(fiction.id) },
+                    include = { id ->
+                        val result = repository.setChapterExcluded(id, excluded = false, owner = session)
+                        check(result?.excluded == false && (result.chapterId == null || result.chapterId == id)) {
+                            "The server did not confirm that the chapter was included."
+                        }
+                        cache.refreshChapters(fiction.id)
+                    },
+                    onDismiss = { showExcluded = false },
+                )
+            }
+
+            chapterRefusal?.let { message -> ChapterRefusalDialog(message) { chapterRefusal = null } }
+            chapterChange?.takeIf { isAdmin }?.let { change ->
+                ChapterChangeDialog(
+                    change = change,
+                    onDismiss = { chapterChange = null },
+                    onConfirm = {
+                        chapterChange = null
+                        when (change) {
+                            is ChapterChange.Replace -> maintain(describe = { "Queued for conversion." }) {
+                                repository.retryChapter(change.chapter.resolvedChapterId, session)
+                            }
+                            is ChapterChange.Exclude -> maintain(
+                                describe = { "Excluded for everyone. Restore it under Excluded chapters." },
+                            ) { repository.setChapterExcluded(change.chapter.resolvedChapterId, true, session) }
+                            is ChapterChange.Filter -> maintain(
+                                describe = { response ->
+                                    response.detail?.takeIf { it.isNotBlank() }
+                                        ?: "Excluded ${response.excludedCount ?: 0} chapters."
+                                },
+                            ) { repository.applyChapterFilter(fiction.id, session) }
+                        }
                     },
                 )
             }
@@ -2275,12 +2343,7 @@ private fun FictionScreen(
                     onApplyFilter = if (capabilities.fictionMaintenance && isAdmin) {
                         {
                             showMaintenance = false
-                            maintain(
-                                describe = { response ->
-                                    response.detail?.takeIf { it.isNotBlank() }
-                                        ?: "Excluded ${response.excludedCount ?: 0} chapters."
-                                },
-                            ) { repository.applyChapterFilter(fiction.id) }
+                            chapterChange = ChapterChange.Filter(shownFiction.title)
                         }
                     } else {
                         null
@@ -2295,8 +2358,6 @@ private fun FictionScreen(
                     } else {
                         null
                     },
-                    // The one action here that spends real time and outbound requests, so it is
-                    // the one that asks first. Everything else in this sheet is cheap or reversible.
                     onReconvertAll = if (capabilities.fictionMaintenance && isAdmin) {
                         {
                             showMaintenance = false
@@ -2534,6 +2595,7 @@ internal fun ChapterListControls(
     onFilter: (ChapterFilter) -> Unit,
     onToggleSort: () -> Unit,
     onJumpToCurrent: () -> Unit,
+    onShowExcluded: (() -> Unit)? = null,
 ) {
     OutlinedTextField(
         value = query,
@@ -2604,6 +2666,11 @@ internal fun ChapterListControls(
             )
             Text(if (ascending) "Oldest" else "Newest")
         }
+        onShowExcluded?.let { open ->
+            TextButton(onClick = open, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
+                Text("Excluded chapters")
+            }
+        }
     }
     if (showJumpToCurrent) {
         TextButton(onClick = onJumpToCurrent, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
@@ -2656,19 +2723,9 @@ internal fun ChapterBulkSheet(
     onMarkRange: (() -> Unit)? = null,
     /** Null on a server with no cross-library queue. `true` means "play it next". */
     onQueue: ((playNext: Boolean) -> Unit)? = null,
-    /**
-     * Convert this chapter again (#107).
-     *
-     * Not admin-gated, because the server's route is not: it repairs one chapter, harms nobody, and
-     * the account looking at a failed row is usually the one that wants it fixed.
-     */
+    /** Everyone can retry a failure. Only admins may ask to replace finished audio. */
     onRetry: (() -> Unit)? = null,
-    /**
-     * Take this chapter off every feed and player, or put it back. Admin only.
-     *
-     * A chapter is a shared object — excluding one changes what every account's podcast feed
-     * contains — which is why this is gated and [onRetry] is not.
-     */
+    /** Exclusion affects every listener. The admin confirms before changing it. */
     onSetExcluded: ((Boolean) -> Unit)? = null,
     /** Delete this chapter and its audio, for everyone. Admin only. */
     onDelete: (() -> Unit)? = null,
@@ -2750,7 +2807,7 @@ internal fun ChapterBulkSheet(
                 subtitle = if (chapter.hasError) {
                     "Queue it for another attempt"
                 } else {
-                    "Re-narrates it with the book's current voice and text rules"
+                    "Temporarily removes this chapter from playback for everyone"
                 },
                 enabled = !isBusy,
                 onClick = retry,
@@ -3367,6 +3424,8 @@ private fun PlayerScreen(
     onOpenReader: (AppScreen.Reader) -> Unit,
     onOpenQueue: () -> Unit,
     onOpenBook: (() -> Unit)?,
+    onOpenFiction: (FictionSummary) -> Unit,
+    onOpenHome: () -> Unit,
     playedAfterJump: List<SleepCompletion>,
     onUnmarkOffer: (List<SleepCompletion>) -> Unit,
 ) {
@@ -3380,12 +3439,14 @@ private fun PlayerScreen(
         ?.let { TtsRoadMediaIds.chapterId(it.mediaId) }
     val historyStore = remember { ServiceLocator.playbackHistory(context) }
     val history by historyStore.snapshots.collectAsStateWithLifecycle()
-    // Breadcrumbs the account recorded elsewhere — the browser, or another phone. Fetched when the
-    // sheet is opened rather than on every player composition: it is a request, and it is only ever
-    // read by that sheet. A failure leaves the local trail on its own, which is what this always was.
+    // A fresh device may have account history before it has recorded a local moment.
     var remoteBreadcrumbs by remember { mutableStateOf<List<HistorySnapshot>>(emptyList()) }
+    var historyLoading by remember { mutableStateOf(false) }
+    var historyError by remember { mutableStateOf<String?>(null) }
+    var historyRequest by remember { mutableIntStateOf(0) }
     val jumpBackOptions = remember(history, remoteBreadcrumbs) {
-        jumpBackOptions(mergeBreadcrumbs(history, remoteBreadcrumbs), System.currentTimeMillis())
+        val trail = mergeBreadcrumbs(history, remoteBreadcrumbs)
+        jumpBackOptions(trail, System.currentTimeMillis()).ifEmpty { listOfNotNull(trail.lastOrNull()) }
     }
     val sleepTimer = remember { ServiceLocator.sleepTimer() }
     val sleepTimerState by sleepTimer.state.collectAsStateWithLifecycle()
@@ -3403,11 +3464,19 @@ private fun PlayerScreen(
     var showJumpBack by remember { mutableStateOf(false) }
     // The player crops its artwork to the room it has (#564); this is the whole of it.
     var showCover by remember { mutableStateOf(false) }
-    LaunchedEffect(showJumpBack) {
-        if (!showJumpBack) return@LaunchedEffect
-        remoteBreadcrumbs = runCatching {
-            repository.breadcrumbs().orEmpty().mapNotNull { breadcrumbSnapshot(it) }
-        }.getOrDefault(emptyList())
+    LaunchedEffect(showJumpBack, capabilities.bookmarks, historyRequest) {
+        if (!showJumpBack || !capabilities.bookmarks) return@LaunchedEffect
+        historyLoading = true
+        historyError = null
+        try {
+            remoteBreadcrumbs = repository.breadcrumbs().orEmpty().mapNotNull { breadcrumbSnapshot(it) }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            historyError = "Could not load account history. Saved moments on this phone still work."
+        } finally {
+            historyLoading = false
+        }
     }
     var showSleepTimer by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
@@ -3468,7 +3537,16 @@ private fun PlayerScreen(
             onDismiss = { showCover = false },
         )
     }
-    PlayerScreenBody(
+    if (!playerState.hasMedia) {
+        ColdPlayer(
+            padding = padding,
+            repository = repository,
+            canJumpBack = jumpBackOptions.isNotEmpty() || capabilities.bookmarks,
+            onOpenBook = onOpenFiction,
+            onHome = onOpenHome,
+            onHistory = { showJumpBack = true },
+        )
+    } else PlayerScreenBody(
         playerState = playerState,
         skipIntervalMs = skipIntervalMs,
         sleepTimerState = sleepTimerState,
@@ -3476,7 +3554,7 @@ private fun PlayerScreen(
         canRead = playingChapterId != null && (capabilities.readAlong || canReadPinned(repository, playingChapterId)),
         canBookmark = capabilities.bookmarks && playingChapterId != null,
         canReportPronunciation = capabilities.pronunciationReports && playingChapterId != null,
-        canJumpBack = jumpBackOptions.isNotEmpty(),
+        canJumpBack = jumpBackOptions.isNotEmpty() || capabilities.bookmarks,
         canOpenQueue = capabilities.queue,
         bookmarkMarkers = markers,
         onOpenCover = if (ServerUrls.resolveCoverOrNull(playerState.coverImageUrl, LocalServerUrl.current) != null) {
@@ -3795,7 +3873,7 @@ private fun PlayerScreen(
             jumpError = null
             scope.launch {
                 val failure = jumpBackAndOffer(snap, history, onUnmarkOffer) {
-                    jumpToSnapshot(it, playbackController, repository)
+                    jumpToSnapshot(context, it, playbackController, repository)
                 }
                 jumping = false
                 if (failure == null) {
@@ -3880,6 +3958,14 @@ private fun PlayerScreen(
                             color = AarisColor.Muted,
                             modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
                         )
+                        when {
+                            historyLoading -> MetaText("Checking account history…")
+                            historyError != null -> {
+                                MetaText(historyError.orEmpty())
+                                TextButton(onClick = { historyRequest++ }) { Text("Retry") }
+                            }
+                            jumpBackOptions.isEmpty() -> MetaText("No listening history yet.")
+                        }
                     }
                 }
                 itemsIndexed(
@@ -3929,27 +4015,45 @@ private fun PlayerScreen(
 }
 
 /**
- * Fast path: seek within the loaded queue. Otherwise (queue was cleared — e.g. a
- * sleep-tracker stopped playback overnight) reload the fiction and start at the exact
- * historical position.
+ * A streaming queue cannot prove a chapter is available on a disconnected phone.
+ * Check network state once for both the fast seek and any replacement queue.
  */
 private suspend fun jumpToSnapshot(
+    context: android.content.Context,
     snap: HistorySnapshot,
     playbackController: PlaybackController,
     repository: TtsRoadRepository,
-): String? = jumpBackTo(
-    snap,
-    seekInQueue = playbackController::seekToMediaId,
-    reload = { target ->
-        val resp = repository.chapters(target.fictionId, playableOnly = false)
-        playbackController.playQueue(
-            chapters = resp.chapters,
-            startChapterId = target.chapterId,
-            fiction = resp.fiction,
-            startPositionMsOverride = target.positionMs,
-        )
-    },
-)
+): String? {
+    val connected = context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null
+    return jumpBackTo(
+        snap,
+        seekInQueue = playbackController::seekToMediaId,
+        connected = connected,
+        reload = { target ->
+            val session = repository.currentSession()
+            val local = ServiceLocator.libraryCache(context)
+            val plan = reloadMoment(
+                target = target,
+                connected = connected,
+                load = { repository.chapters(it, playableOnly = false) },
+                saved = { local.savedBooks(session, listOf(it)).singleOrNull() },
+                downloads = {
+                    val index = ServiceLocator.offlineDownloads(context).downloads
+                    // Media3 loads its index asynchronously after a cold start.
+                    index.value.ifEmpty { withTimeoutOrNull(2_000L) { index.first { it.isNotEmpty() } }.orEmpty() }
+                },
+            )
+            playbackController.playQueue(
+                chapters = plan.chapters,
+                startChapterId = plan.chapterId,
+                fiction = plan.fiction,
+                startPositionMsOverride = plan.positionMs,
+                expectedSession = session,
+                offlineGap = plan.gap,
+            )
+        },
+    )
+}
 
 /**
  * Put back the played marks made while the listener was asleep (#342), in one request.
@@ -4035,6 +4139,7 @@ private fun ListeningScreen(
     session: SessionState,
     repository: TtsRoadRepository,
     playerState: PlayerUiState,
+    onOpenFiction: (FictionSummary) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenPronunciationReports: () -> Unit,
@@ -4058,6 +4163,7 @@ private fun ListeningScreen(
         padding = padding,
         hasMedia = playerState.hasMedia,
         hasHistory = hasHistory,
+        onThisPhone = { OnThisPhone(session, playerState, onOpenFiction, onOpenPlayer) },
         canOpenQueue = capabilities.queue,
         canOpenBookmarks = capabilities.bookmarks,
         canOpenPronunciationReports = capabilities.pronunciationReports,
@@ -4099,6 +4205,7 @@ internal fun ListeningScreenBody(
     onOpenStats: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
     onOpenNewChapters: () -> Unit = {},
+    onThisPhone: @Composable () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -4120,15 +4227,17 @@ internal fun ListeningScreenBody(
                 title = when {
                     hasMedia -> "Now playing"
                     hasHistory -> "Player and jump back"
+                    canOpenBookmarks -> "Listening history"
                     else -> "Player"
                 },
                 description = when {
                     hasMedia -> "Return to the current chapter"
                     hasHistory -> "Pick up from a recent listening position"
+                    canOpenBookmarks -> "Jump back to a position from another device"
                     else -> "Start a chapter from Home or Browse"
                 },
                 icon = R.drawable.ic_headphones,
-                enabled = hasMedia || hasHistory,
+                enabled = hasMedia || hasHistory || canOpenBookmarks,
                 onClick = onOpenPlayer,
             )
             if (canOpenQueue) {
@@ -4140,6 +4249,7 @@ internal fun ListeningScreenBody(
                 DestinationRow("Bookmarks", "Saved moments from all your books", R.drawable.ic_saved, onClick = onOpenBookmarks)
             }
         }
+        onThisPhone()
         AarisCard(Modifier.fillMaxWidth()) {
             DestinationRow(
                 "Listening stats", "Time listened and books finished", R.drawable.ic_stats,
@@ -4219,7 +4329,7 @@ private fun SettingsDestination(category: SettingsCategory, onClick: () -> Unit)
 }
 
 @Composable
-private fun DestinationRow(
+internal fun DestinationRow(
     title: String,
     description: String,
     icon: Int,
@@ -6540,6 +6650,7 @@ internal fun FictionsScreen(
     onOpenFiction: (FictionSummary) -> Unit,
     onOpenReader: (AppScreen.Reader) -> Unit,
     stoppedBrowse: StoppedBrowseState = remember { StoppedBrowseState() },
+    importSession: SessionState? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -6734,10 +6845,10 @@ internal fun FictionsScreen(
                                     scope.launch { browsePrefs.setStripRepeatedOnAdd(enabled) }
                                 },
                                 onAdd = { url, options ->
-                                    repository.addFiction(url, options)
+                                    repository.addFiction(url, options, importSession)
                                 },
                                 checkKnown = { url -> repository.knownBook(url) },
-                                onUploadEpub = { book, strip -> repository.uploadEpub(book, strip) },
+                                onUploadEpub = { book, strip -> repository.uploadEpub(book, strip, importSession) },
                                 onAdded = refresh,
                                 searchField = search,
                             )
@@ -7206,40 +7317,40 @@ internal fun AddFictionSection(
     searchField: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var url by rememberSaveable { mutableStateOf("") }
-    var isAdding by remember { mutableStateOf(false) }
-    var isUploading by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var isError by remember { mutableStateOf(false) }
+    val importOwner = rememberBookImportOwner()
+    var draft by rememberSaveable(stateSaver = BookImportDraft.Saver) { mutableStateOf(BookImportDraft()) }
+    var submissionId by rememberSaveable { mutableStateOf<String?>(null) }
+    val submission by importOwner.submission.collectAsStateWithLifecycle()
+    val step = submission?.takeIf { it.id == submissionId }?.step
+    val busy = submissionId != null
+    val isUploading = step == ImportStep.Uploading
+    val isChecking = step == ImportStep.Checking
+    val isAdding = busy && !isUploading && !isChecking
+    var message by rememberSaveable { mutableStateOf<String?>(null) }
+    var isError by rememberSaveable { mutableStateOf(false) }
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var preferFile by rememberSaveable { mutableStateOf(false) }
     val addingFile = canUploadEpub && (preferFile || !canAddByUrl)
-    // The book the URL in the field was found to be, and the URL that was asked about. A second
-    // press of Add on that same URL is "add anyway"; any edit to the field asks again.
+    // An interrupted courtesy warning can be requested again without resubmitting the import.
     var known by remember { mutableStateOf<KnownBook?>(null) }
     var knownFor by remember { mutableStateOf<String?>(null) }
-    var isChecking by remember { mutableStateOf(false) }
-    // Not saveable: it holds a nullable voice name and two enums, and re-deriving the default after
-    // process death is better than restoring a half-filled form whose URL field is also empty.
-    var options by remember { mutableStateOf(AddFictionOptions()) }
     var catalogue by remember { mutableStateOf<VoiceCatalogue?>(null) }
     val favourites = rememberVoiceFavourites(load = loadFavourites, save = saveFavourites)
     // One answer for both ways of adding a book, and never true where it cannot be kept.
-    val stripNow = canStripRepeated && stripRepeated
+    val stripNow = canStripRepeated && (draft.stripOverride ?: stripRepeated)
     // Read at upload time, not when the picker was launched: the file picker is another app's
     // screen, and the launcher's callback is the one remembered from the first composition.
     val latestStripNow by rememberUpdatedState(stripNow)
 
     // A fiction page shared in from the browser opens this sheet with its link filled in (#347).
     val sharedLink by SharedFictionInbox.pending.collectAsStateWithLifecycle()
-    // A successful import closes the sheet and may clear its URL. Keep an incoming link
-    // in the inbox until that write finishes, then open it for review.
-    LaunchedEffect(sharedLink, canAddByUrl, isAdding, isUploading) {
-        if (!canAddByUrl || sharedLink == null || isAdding || isUploading) return@LaunchedEffect
+    // Do not let a second share replace a draft, an in-flight check or a refusal. A success
+    // closes the sheet, while a refusal needs an explicit dismissal or a successful retry.
+    LaunchedEffect(sharedLink, canAddByUrl, busy, showAddSheet) {
+        if (!canAddByUrl || sharedLink == null || busy || showAddSheet) return@LaunchedEffect
         SharedFictionInbox.take()?.let { shared ->
-            url = shared
-            message = null
+            draft = draft.copy(url = shared)
+            if (isError) message = null
             known = null
             knownFor = null
             preferFile = false
@@ -7265,7 +7376,7 @@ internal fun AddFictionSection(
                 message = result.fiction?.title?.let { "Tracking \"$it\"." } ?: "Book added."
                 // Cleared only on success, so a rejected URL stays in the field to be corrected
                 // rather than having to be pasted again.
-                if (clearsUrl) url = ""
+                if (clearsUrl) draft = draft.copy(url = "")
                 // The new fiction is not in the loaded list, and conversion has only just been
                 // queued, so the list has to come from the server again.
                 onAdded()
@@ -7283,6 +7394,32 @@ internal fun AddFictionSection(
         }
     }
 
+    LaunchedEffect(submissionId, submission) {
+        val id = submissionId ?: return@LaunchedEffect
+        val work = importOwner.submission.value?.takeIf { it.id == id }
+        when {
+            work == null -> {
+                // Activity recreation keeps the request. Process death can leave only the draft.
+                isError = true
+                message = "The import was interrupted. Check your library before trying again."
+            }
+            work.known != null -> {
+                known = work.known
+                knownFor = draft.url.trim()
+            }
+            work.result != null -> {
+                adopt(work.result, clearsUrl = work.step != ImportStep.Uploading)
+                if (work.result is FictionAddResult.Added) {
+                    known = null
+                    knownFor = null
+                }
+            }
+            else -> return@LaunchedEffect
+        }
+        submissionId = null
+        importOwner.acknowledge(id)
+    }
+
     /**
      * Pick a book off the device and send it.
      *
@@ -7293,33 +7430,19 @@ internal fun AddFictionSection(
      */
     val pickEpub = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         // A cancelled picker is not an event: no message, no state change.
-        if (uri == null || !canUploadEpub) return@rememberLauncherForActivityResult
-        scope.launch {
-            isUploading = true
-            message = null
-            // Off the main thread: the metadata query talks to a content provider that may be
-            // backed by anything, including a network.
-            val picked = withContext(Dispatchers.IO) {
-                readPickedEpub(context.contentResolver, uri, maxEpubBytes)
-            }
+        if (uri == null || !canUploadEpub || submissionId != null) return@rememberLauncherForActivityResult
+        message = null
+        val resolver = context.applicationContext.contentResolver
+        val strip = latestStripNow
+        submissionId = importOwner.start(ImportStep.Uploading) {
+            val picked = withContext(Dispatchers.IO) { readPickedEpub(resolver, uri, maxEpubBytes) }
             when (picked) {
-                is PickedEpub.Rejected -> {
-                    isError = true
-                    message = picked.message
-                }
-
-                is PickedEpub.Ready -> {
-                    val result = runCatching { onUploadEpub(picked, latestStripNow) }.getOrElse { failure ->
-                        FictionAddResult.Refused(failure.userMessage("Could not upload that book."))
-                    }
-                    adopt(result, clearsUrl = false)
-                }
+                is PickedEpub.Rejected -> FictionAddResult.Refused(picked.message)
+                is PickedEpub.Ready -> onUploadEpub(picked, strip)
             }
-            isUploading = false
         }
     }
 
-    val busy = isAdding || isUploading || isChecking
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -7360,9 +7483,9 @@ internal fun AddFictionSection(
             maxEpubBytes = maxEpubBytes,
             onPickEpub = { pickEpub.launch(EpubPickerMimeTypes) },
             isUploading = isUploading,
-            url = url,
+            url = draft.url,
             onUrl = {
-                url = it
+                draft = draft.copy(url = it)
                 message = null
                 // What was found belongs to the URL it was found for: an edit asks again.
                 if (it.trim() != knownFor) {
@@ -7370,12 +7493,14 @@ internal fun AddFictionSection(
                     knownFor = null
                 }
             },
-            options = options.copy(stripRepeatedSections = stripNow),
+            options = draft.options.copy(stripRepeatedSections = stripNow),
+            count = draft.count,
+            countValid = draft.countValid,
+            onCount = { draft = draft.withCount(it) },
             onOptions = { changed ->
-                // The switch is not this form's to keep: it is written to the store, and comes
-                // back down through `stripRepeated`.
-                if (changed.stripRepeatedSections != stripNow) onStripRepeated(changed.stripRepeatedSections)
-                options = changed
+                val newStrip = changed.stripRepeatedSections.takeIf { it != stripNow }
+                if (newStrip != null) onStripRepeated(newStrip)
+                draft = draft.copy(options = changed, stripOverride = newStrip ?: draft.stripOverride)
             },
             canStripRepeated = canStripRepeated,
             canPickVoice = canPickVoice,
@@ -7385,49 +7510,20 @@ internal fun AddFictionSection(
             isChecking = isChecking,
             known = known,
             message = message.takeIf { isError },
-            onSubmit = {
-                scope.launch {
-                    val wanted = url.trim()
-                    if (knownFor != wanted) {
-                        message = null
-                        isChecking = true
-                        val found = try {
-                            checkKnown(wanted)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            // The warning is a courtesy: a lookup that fails must not stop the add.
-                            null
-                        } finally {
-                            isChecking = false
-                        }
-                        // The answer is about the address that was asked about. The field is locked
-                        // while the lookup runs, but a link shared meanwhile still replaces it. Then
-                        // the answer belongs to another book, and so would an add.
-                        if (url.trim() != wanted) return@launch
-                        if (found != null) {
-                            known = found
-                            knownFor = wanted
-                            return@launch
-                        }
-                    }
-                    isAdding = true
-                    message = null
-                    val result = runCatching {
-                        // The address that was checked, not whatever the field holds by now.
-                        onAdd(wanted, options.copy(stripRepeatedSections = stripNow))
-                    }.getOrElse { failure ->
-                        FictionAddResult.Refused(failure.userMessage("Could not add this book."))
-                    }
-                    adopt(result, clearsUrl = true)
-                    isAdding = false
-                    // Stays open on a refusal so the URL can be corrected against the server's own
-                    // explanation, which is the whole reason that message is shown verbatim.
-                    if (result is FictionAddResult.Added) {
-                        known = null
-                        knownFor = null
-                    }
-                }
+            previousSuccess = message.takeUnless { isError },
+            pendingShare = sharedLink != null,
+            onSubmit = submit@{
+                // Read the live saved id here too. A second tap can precede recomposition.
+                if (submissionId != null || !draft.countValid || draft.options.rateProblem != null) return@submit
+                val wanted = draft.url.trim().takeIf { it.isNotEmpty() } ?: return@submit
+                val options = draft.requestOptions(stripNow)
+                val lookup: (suspend () -> KnownBook?)? =
+                    if (knownFor == wanted) null else suspend { checkKnown(wanted) }
+                message = null
+                submissionId = importOwner.start(
+                    step = if (lookup == null) ImportStep.Adding else ImportStep.Checking,
+                    check = lookup,
+                ) { onAdd(wanted, options) }
             },
             onDismiss = { if (!busy) showAddSheet = false },
         )
@@ -7463,6 +7559,9 @@ private fun AddFictionSheet(
     url: String,
     onUrl: (String) -> Unit,
     options: AddFictionOptions,
+    count: String,
+    countValid: Boolean,
+    onCount: (String) -> Unit,
     onOptions: (AddFictionOptions) -> Unit,
     /** The server can read the book whole before narrating it (`import_scan`). */
     canStripRepeated: Boolean = false,
@@ -7477,12 +7576,11 @@ private fun AddFictionSheet(
     known: KnownBook? = null,
     /** The server's own refusal, kept in front of the URL that caused it. Null when nothing failed. */
     message: String?,
+    previousSuccess: String?,
+    pendingShare: Boolean,
     onSubmit: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // The chapter count is text while it is being edited: a field that snaps back to the last valid
-    // number on every keystroke cannot be cleared to type a new one.
-    var limitText by rememberSaveable { mutableStateOf(options.sync.limit.toString()) }
     var showVoices by rememberSaveable { mutableStateOf(false) }
     val voices = catalogue?.voices
     val defaultVoice = catalogue?.defaultVoice
@@ -7527,6 +7625,10 @@ private fun AddFictionSheet(
                 color = AarisColor.Ink,
                 modifier = Modifier.semantics { heading() },
             )
+            previousSuccess?.let { MetaText(it, color = AarisColor.Accent) }
+            if (pendingShare) {
+                MetaText("Another shared link is waiting. Finish or close this form to review it.", color = AarisColor.Muted)
+            }
             if (offerBoth) {
                 BookChoiceTabs(
                     options = listOf(false, true),
@@ -7594,40 +7696,33 @@ private fun AddFictionSheet(
                     title = "From the beginning",
                     subtitle = "Every chapter, starting with the first",
                     selected = options.sync.mode == SyncMode.All,
-                    enabled = !isAdding,
+                    enabled = !busy,
                     onSelect = { onOptions(options.copy(sync = options.sync.copy(mode = SyncMode.All))) },
                 )
                 SyncModeRow(
                     title = "Only recent chapters",
                     subtitle = "The latest ${InitialSync.RecentLimit}, then new ones as they come",
                     selected = options.sync.mode == SyncMode.Recent,
-                    enabled = !isAdding,
+                    enabled = !busy,
                     onSelect = { onOptions(options.copy(sync = options.sync.copy(mode = SyncMode.Recent))) },
                 )
                 SyncModeRow(
                     title = "Only import",
                     subtitle = "A number of chapters you choose, from either end",
                     selected = options.sync.mode == SyncMode.Partial,
-                    enabled = !isAdding,
+                    enabled = !busy,
                     onSelect = { onOptions(options.copy(sync = options.sync.copy(mode = SyncMode.Partial))) },
                 )
             }
             if (options.sync.mode == SyncMode.Partial) {
                 OutlinedTextField(
-                    value = limitText,
-                    onValueChange = { typed ->
-                        // Digits only, so the field cannot hold something the server would reject.
-                        val digits = typed.filter(Char::isDigit).take(4)
-                        limitText = digits
-                        onOptions(
-                            options.copy(
-                                sync = options.sync.copy(limit = parseSyncLimit(digits, options.sync.limit)),
-                            ),
-                        )
-                    },
+                    value = count,
+                    onValueChange = { onCount(it.take(12)) },
+                    isError = !countValid,
+                    supportingText = if (countValid) null else { { Text("Enter a number from 1 to 9999.") } },
                     label = { Text("How many chapters") },
                     singleLine = true,
-                    enabled = !isAdding,
+                    enabled = !busy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -7642,14 +7737,13 @@ private fun AddFictionSheet(
                             onClick = {
                                 onOptions(options.copy(sync = options.sync.copy(direction = direction)))
                             },
-                            enabled = !isAdding,
+                            enabled = !busy,
                             label = { Text(direction.label.lowercase().replaceFirstChar { it.uppercase() }) },
                             modifier = Modifier.heightIn(min = MinTouchTargetSize),
                         )
                     }
                 }
             }
-            MetaText(text = options.sync.summary, color = AarisColor.Muted)
             MetaText(
                 text = "You can fetch more chapters later from the book’s menu.",
                 color = AarisColor.Dim,
@@ -7660,7 +7754,7 @@ private fun AddFictionSheet(
             if (canPickVoice) {
                 OutlinedButton(
                     onClick = { showVoices = true },
-                    enabled = !isAdding && voices != null,
+                    enabled = !busy && voices != null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTargetSize),
                 ) {
                     Text(
@@ -7678,7 +7772,7 @@ private fun AddFictionSheet(
                 label = { Text("Speech rate") },
                 placeholder = { Text(catalogue?.defaultRate ?: "+0%") },
                 singleLine = true,
-                enabled = !isAdding,
+                enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
             )
             options.rateProblem.let { problem ->
@@ -7695,15 +7789,15 @@ private fun AddFictionSheet(
                 title = "Check for new chapters",
                 subtitle = "Off tracks the book without polling the source for more.",
                 checked = options.enabled,
-                enabled = !isAdding,
+                enabled = !busy,
                 onCheckedChange = { onOptions(options.copy(enabled = it)) },
             )
             AddFictionSwitchRow(
                 title = "Skip announcement posts",
-                subtitle = "Hiatus notices and new-story plugs are listed but not narrated. " +
-                    "Any it gets wrong can be restored from the chapter's row.",
+                subtitle = "Hiatus notices and new-story plugs are skipped. " +
+                    "Restore them in the book’s Excluded chapters list.",
                 checked = options.skipAnnouncements,
-                enabled = !isAdding,
+                enabled = !busy,
                 onCheckedChange = { onOptions(options.copy(skipAnnouncements = it)) },
             )
             if (canStripRepeated) {
@@ -7713,7 +7807,7 @@ private fun AddFictionSheet(
                         "chapter are taken out before anything is narrated. The whole book is " +
                         "downloaded first, so the first chapter takes longer to arrive.",
                     checked = options.stripRepeatedSections,
-                    enabled = !isAdding,
+                    enabled = !busy,
                     onCheckedChange = { onOptions(options.copy(stripRepeatedSections = it)) },
                     modifier = Modifier.testTag("add-strip-repeated"),
                 )
@@ -7724,11 +7818,17 @@ private fun AddFictionSheet(
             message?.let { MetaText(text = it, color = AarisColor.Danger) }
             // Right above the button, as on the web: what you wrote then, and the way past it.
             known?.let { KnownBookNotice(known = it) }
+            // Keep the final scope beside the action, even after scrolling a landscape sheet.
+            MetaText(
+                text = if (countValid) options.sync.summary else "Enter a chapter count from 1 to 9999.",
+                color = if (countValid) AarisColor.Muted else AarisColor.Danger,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
             Button(
                 onClick = onSubmit,
                 // A rate the server cannot read is caught here rather than at conversion time,
                 // which is where it used to surface — hours later, as a chapter that never narrates.
-                enabled = !isAdding && !isChecking && url.isNotBlank() && options.rateProblem == null,
+                enabled = !busy && countValid && url.isNotBlank() && options.rateProblem == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = MinTouchTargetSize)

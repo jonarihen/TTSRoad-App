@@ -26,6 +26,34 @@ class ChapterListStoreTest {
     }
 
     @Test
+    fun `newer playable rows enrich the full phone list without erasing unconverted rows`() {
+        store.write("a", 3, false, response(1, 2, 3), savedAt = 10L)
+        val newer = response(1, 3, 4)
+        store.write("a", 3, true, newer.copy(
+            chapters = newer.chapters.map { it.copy(title = "Ready ${it.id}") },
+        ), savedAt = 20L)
+        val merged = requireNotNull(store.readForPhone("a", 3))
+        assertEquals(listOf("Ready 1", "Ch 2", "Ready 3", "Ready 4"), merged.response.chapters.map { it.title })
+        assertEquals(4, merged.response.total)
+        assertNull(store.readForPhone("b", 3))
+        // A subsequent authoritative full pull can remove chapter 4 again.
+        store.write("a", 3, false, response(1, 2, 3), savedAt = 30L)
+        assertEquals(response(1, 2, 3), store.readForPhone("a", 3)?.response)
+    }
+
+    @Test
+    fun `stopped choices survive a restart and are confined to their original account`() {
+        store.updateEndings("a", emptyList()) { mapOf(3 to BookEnding.Dnf, 5 to BookEnding.NeverAgain) }
+        val fresh = ChapterListStore(File(dir, ChapterListStore.DirName))
+        assertEquals(mapOf(3 to BookEnding.Dnf, 5 to BookEnding.NeverAgain), fresh.readEndings("a", emptyList()))
+        assertEquals(emptyMap<Int, BookEnding>(), fresh.readEndings("b", emptyList()))
+        fresh.updateEndings("a2", listOf("a")) { it - 3 }
+        assertEquals(mapOf(5 to BookEnding.NeverAgain), fresh.readEndings("a2", emptyList()))
+        fresh.clear()
+        assertEquals(emptyMap<Int, BookEnding>(), fresh.readEndings("a2", emptyList()))
+    }
+
+    @Test
     fun `a saved list reads back whole for its own account`() {
         store.write("a", 3, playableOnly = false, response = response(1, 2), savedAt = 5L)
 
