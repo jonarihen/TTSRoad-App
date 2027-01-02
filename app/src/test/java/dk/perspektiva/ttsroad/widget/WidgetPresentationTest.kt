@@ -2,6 +2,14 @@ package dk.perspektiva.ttsroad.widget
 
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.player.historyAccountKey
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -319,5 +327,43 @@ class WidgetPresentationTest {
         // Glance cannot be rendered on the JVM, so the shared constant every transport button's
         // height modifier uses is what is guarded (#501).
         assertTrue(WidgetMinTouchTarget >= androidx.compose.ui.unit.Dp(48f))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an open widget follows a pause and a direct account switch`() = runTest {
+        val one = SessionState("https://reading.test", "local", "one")
+        val two = SessionState("https://reading.test", "other", "two")
+        val note = base.copy(ownerKey = historyAccountKey(one))
+        val notes = MutableStateFlow<NowPlayingSnapshot?>(note)
+        val sessions = MutableStateFlow(one)
+        val seen = mutableListOf<WidgetView>()
+        backgroundScope.launch { widgetViews(notes, sessions) { base.updatedAt }.collect { seen += it } }
+        runCurrent()
+        assertTrue((seen.single() as WidgetView.Playback).canPause)
+
+        notes.value = note.copy(isPlaying = false)
+        runCurrent()
+        assertFalse((seen.last() as WidgetView.Playback).canPause)
+
+        // The old note is still on disk when the next listener signs in over this one.
+        sessions.value = two
+        runCurrent()
+        assertEquals(WidgetView.NothingPlayed, seen.last())
+
+        notes.value = note.copy(ownerKey = historyAccountKey(two), chapterTitle = "Another book")
+        runCurrent()
+        assertEquals("Another book", (seen.last() as WidgetView.Playback).chapterTitle)
+
+        sessions.value = two.copy(token = null)
+        runCurrent()
+        assertEquals(WidgetView.SignedOut, seen.last())
+        assertEquals(5, seen.size)
+    }
+
+    @Test
+    fun `an unreadable sign-in is signed out`() = runTest {
+        val broken = flow<SessionState?> { error("keystore") }
+        assertEquals(WidgetView.SignedOut, widgetViews(flowOf(base), broken) { base.updatedAt }.first())
     }
 }

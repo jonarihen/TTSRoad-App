@@ -4069,9 +4069,10 @@ private suspend fun unmarkPlayedAfterJump(
 ): PlayerActionFeedback {
     val byId = selected.associateBy { it.chapterId }
     val chaptersByFiction = selected.groupBy({ it.fictionId }, { it.chapterId })
+    val history = ServiceLocator.playbackHistory(context).snapshots
     return try {
         val ids = repository.markPlayedChanges(chaptersByFiction, played = false, asSession = session) { chapter ->
-            byId[chapter.resolvedChapterId]?.stillAppliesTo(chapter) == true
+            byId[chapter.resolvedChapterId]?.observedSince(history.value)?.stillAppliesTo(chapter) == true
         }
         ServiceLocator.playedMarks.remember(ids, played = false)
         val cache = ServiceLocator.libraryCache(context)

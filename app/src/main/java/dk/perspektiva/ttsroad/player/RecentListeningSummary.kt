@@ -114,6 +114,8 @@ fun recentListeningSummary(
         val from = history[index - 1]
         val to = history[index]
         val gap = to.timestamp - from.timestamp
+        // A seek or a short stall counts for nothing but does not end the sitting.
+        if (from.playing == false && !to.startsSession && gap in 0L..maxGapMs) continue
         if (gap <= 0L || gap > maxGapMs) {
             previousCountedToday = false
             continue

@@ -320,4 +320,18 @@ class PlaybackHistoryStoreOrderingTest {
         assertEquals(listOf("write", "write"), persistence.operations)
         assertEquals(store.snapshots.value, store(persistence, this).snapshots.value)
     }
+
+    @Test
+    fun `a tick soon after a stall keeps the moment audio resumed`() = runTest {
+        val history = store(RecordingPersistence(), this)
+        fun sample(t: Long, playing: Boolean) =
+            history.record(t, "chapter:1", 10, 1, "C1", "F", t, playing)
+        sample(100L, true)
+        sample(200L, false)
+        sample(300L, true)
+        sample(400L, true)
+        sample(500L, true)
+        assertEquals(listOf(100L, 200L, 300L, 500L), history.snapshots.value.map { it.timestamp })
+        advanceUntilIdle()
+    }
 }

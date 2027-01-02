@@ -14,6 +14,13 @@ import dk.perspektiva.ttsroad.player.waitingForAudio
 import java.io.File
 import kotlin.math.roundToLong
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -129,6 +136,14 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
 
     private val mutex = Mutex()
     private val generation = AtomicLong(0L)
+    private val revision = MutableStateFlow(0L)
+
+    /**
+     * The note on disk now, then again after each change this instance makes to it. A widget
+     * session stays open for a while after drawing and only redraws for state it collects.
+     */
+    internal val notes: Flow<NowPlayingSnapshot?> =
+        revision.map { read() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     /** Guarded by [mutex]: the newest generation that has actually reached the disk. */
     private var appliedGeneration = 0L
@@ -173,11 +188,13 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
 
     fun write(snapshot: NowPlayingSnapshot) {
         runCatching { persistence.write(adapter.toJson(snapshot)) }
+        revision.update { it + 1 }
     }
 
     /** Signing out must not leave the last book's title on the home screen. */
     fun clear() {
         runCatching { persistence.delete() }
+        revision.update { it + 1 }
     }
 
     /**

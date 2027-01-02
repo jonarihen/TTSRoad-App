@@ -10,7 +10,20 @@ internal data class SleepCompletion(
     val chapterTitle: String,
     val observedAt: Set<Long>,
     val startingBook: Boolean,
+    /** The chapter jumped back into. Playing it again retimes it before the listener can answer. */
+    val jumpTarget: Boolean = false,
 ) {
+    /** Accept what this phone has recorded in the target since the jump, and no other device's write. */
+    fun observedSince(history: List<HistorySnapshot>): SleepCompletion {
+        val last = observedAt.maxOrNull()
+        if (!jumpTarget || last == null) return this
+        return copy(
+            observedAt = observedAt + history
+                .filter { it.fictionId == fictionId && it.chapterId == chapterId && it.timestamp > last }
+                .map { it.timestamp },
+        )
+    }
+
     /** Another device or later session may already have changed this chapter. Fail closed. */
     fun stillAppliesTo(chapter: ChapterSummary): Boolean {
         if (chapter.resolvedChapterId != chapterId || !chapter.resolvedIsPlayed) return false
@@ -18,6 +31,22 @@ internal data class SleepCompletion(
         val latest = parseServerInstant(chapter.resolvedLastListenedAt) ?: return false
         return latest in observedAt
     }
+}
+
+/**
+ * Which starts of audio begin a new listening session: the first in this process, and the first
+ * after playback was no longer wanted. A seek, a stall or a handoff at the end of a queue stops
+ * the audio for a moment without anyone having paused it.
+ */
+internal class ListeningSessionStarts {
+    private var next = true
+
+    fun onPlayWhenReadyChanged(playWhenReady: Boolean) {
+        if (!playWhenReady) next = true
+    }
+
+    /** Whether the audio that just became audible starts a session. */
+    fun onPlaying(): Boolean = next.also { next = false }
 }
 
 /**
@@ -35,7 +64,10 @@ internal fun chaptersPlayedAfter(history: List<HistorySnapshot>, from: HistorySn
     for (i in index + 1 until history.size) {
         val row = history[i]
         val gap = row.timestamp - previous.timestamp
-        if (row.startsSession || previous.playing != true || row.account != from.account ||
+        // Two saves at the end of a queue share a position. A different one is a paused seek.
+        val pausedSeek = previous.playing == false && row.playing != true &&
+            row.mediaId == previous.mediaId && row.positionMs != previous.positionMs
+        if (row.startsSession || pausedSeek || row.account != from.account ||
             gap !in 0L..ContinuousGapMs
         ) interrupted = true
         if (interrupted) {
@@ -60,6 +92,7 @@ internal fun chaptersPlayedAfter(history: List<HistorySnapshot>, from: HistorySn
             chapterTitle = row.title,
             observedAt = stamps.getValue(row.chapterId),
             startingBook = row.fictionId == from.fictionId,
+            jumpTarget = row.chapterId == from.chapterId,
         )
     }
 }
