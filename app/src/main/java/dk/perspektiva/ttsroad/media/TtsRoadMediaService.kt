@@ -1975,7 +1975,6 @@ class TtsRoadMediaService : MediaLibraryService() {
             resolve: suspend (AudioAuthSnapshot, Long) -> MediaSession.MediaItemsWithStartPosition?,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = service.serviceScope.future {
             val request = ++selectionGeneration
-            service.sessionStarts.onQueueChosen()
             val origin = service.currentAudioAuth()
             val generation = service.librarySessionGeneration
             suspend fun current(): Boolean = service.sessionStillCurrent(generation) &&
@@ -1984,6 +1983,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 val result = resolve(origin, generation)
                     ?: throw selectionFailure("This book is unavailable. Reconnect or choose a downloaded chapter.")
                 if (!current()) throw UnsupportedOperationException("The listener or selection changed")
+                service.sessionStarts.onQueueChosen()
                 result.forAudioAccount(origin.account)
             } catch (failure: PlaybackRequestFailure) {
                 if (current()) runCatching { session.sendError(failure.sessionError) }
