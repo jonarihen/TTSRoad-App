@@ -694,6 +694,9 @@ data class PlaybackInfo(
     @param:Json(name = "last_listened_at") val lastListenedAt: String? = null,
     @param:Json(name = "remaining_seconds") val remainingSeconds: Double? = null,
     @param:Json(name = "remaining_label") val remainingLabel: String? = null,
+    // A confirmed reset clears last_listened_at. Unheard rows have neither update clock.
+    @param:Json(name = "updated_at") val updatedAt: String? = null,
+    @param:Json(name = "client_updated_at") val clientUpdatedAt: String? = null,
 )
 
 data class PlaybackProgressRequest(
@@ -1418,8 +1421,8 @@ data class PlaybackSyncAccepted(
  * A rejected item, with the reason and the watermark that beat it.
  *
  * `reason` is one of `not_found`, `missing_client_updated_at`, `invalid_client_updated_at`, `empty`
- * or `stale`. Only `stale` means "someone else was newer"; the rest mean this client sent something
- * the server could not use, and retrying it unchanged would fail identically.
+ * or `stale`. A `forgotten` entry predates a deliberate reset of this book on the web. Both it and
+ * a stale position should yield to the server's copy.
  */
 data class PlaybackSyncRejected(
     @param:Json(name = "chapter_id") val chapterId: Int = 0,

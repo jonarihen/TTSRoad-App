@@ -8,6 +8,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaConstants
 import dk.perspektiva.ttsroad.core.ServerUrls
+import dk.perspektiva.ttsroad.core.ServiceLocator
 import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
@@ -100,6 +101,9 @@ internal const val AudioServerUrlExtra = "audio_server_url"
 
 /** The account a queued item was queued for; stamped by the media service, see `withAudioAccount`. */
 internal const val AudioAccountExtra = "audio_account"
+
+/** Only a correction newer than this item may override its played flag. */
+internal const val PlayedRevisionExtra = "played_revision"
 
 object TtsRoadMediaItems {
     /**
@@ -205,6 +209,7 @@ object TtsRoadMediaItems {
         val audioUri = StreamingCacheKeys.playbackUri(audioUrl, audio.sha256, chapter.audioSha256)
         val extras = Bundle().apply {
             putString(AudioServerUrlExtra, serverUrl)
+            putLong(PlayedRevisionExtra, ServiceLocator.playedMarks.revision)
             putInt("fiction_id", chapter.resolvedFictionId)
             putInt("chapter_id", chapter.resolvedChapterId)
             chapter.displayNumber?.let { putDouble("display_number", it) }
@@ -267,6 +272,7 @@ object TtsRoadMediaItems {
         val audioUri = StreamingCacheKeys.playbackUri(audioUrl, audio.sha256, item.audioSha256)
         val extras = Bundle().apply {
             putString(AudioServerUrlExtra, serverUrl)
+            putLong(PlayedRevisionExtra, ServiceLocator.playedMarks.revision)
             putInt("fiction_id", item.fictionId)
             putInt("chapter_id", item.chapterId)
             item.chapterNumber?.let { putDouble("display_number", it) }

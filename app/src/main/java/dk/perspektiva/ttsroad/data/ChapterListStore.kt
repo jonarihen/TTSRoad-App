@@ -65,6 +65,28 @@ class ChapterListStore internal constructor(private val dir: File) {
         }
     }
 
+    /**
+     * Patch phone and car copies without changing the age of the last successful pull.
+     * Return the rows before the update so the shelf can apply the change exactly once.
+     */
+    internal fun updatePlayback(
+        accountKey: String,
+        formerKeys: Collection<String>,
+        fictionId: Int,
+        update: (List<ChapterSummary>) -> List<ChapterSummary>,
+    ): List<ChapterSummary> = synchronized(lock) {
+        var before: List<ChapterSummary>? = null
+        for (playableOnly in listOf(false, true)) {
+            val stored = read(accountKey, fictionId, playableOnly, formerKeys) ?: continue
+            val updated = update(stored.response.chapters)
+            if (updated != stored.response.chapters) {
+                write(accountKey, fictionId, playableOnly, stored.response.copy(chapters = updated), stored.savedAt)
+            }
+            if (before == null) before = stored.response.chapters
+        }
+        before.orEmpty()
+    }
+
     fun clear() {
         synchronized(lock) { runCatching { dir.deleteRecursively() } }
     }

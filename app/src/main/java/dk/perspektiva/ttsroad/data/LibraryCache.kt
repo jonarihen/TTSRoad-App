@@ -1,6 +1,7 @@
 package dk.perspektiva.ttsroad.data
 
 import dk.perspektiva.ttsroad.core.toUserFacingError
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,6 +63,8 @@ class LibraryCache(
     private val accountKey: suspend () -> String? = { null },
     /** Keys a snapshot of this same account may still carry (see `historyAccountKeys`). */
     private val formerAccountKeys: suspend () -> Collection<String> = { emptyList() },
+    /** Discard observations made before a manual mark. New playback must survive the response. */
+    private val onMarked: suspend (SessionState, Int, Set<Int>, Long) -> Unit = { _, _, _, _ -> },
     /** Account-owned pending positions, plus a durable playback note for offline reads. */
     private val unsentPositions: suspend (offline: Boolean) -> List<UnsentPosition> = { emptyList() },
 ) {
@@ -102,6 +105,10 @@ class LibraryCache(
     private var snapshotRemoval: Job? = null
     private val chapterJobs = mutableMapOf<Int, Job>()
 
+    // Marks and settled pauses update the same files. Reserve their order before a widget redraw
+    // or an account lookup can suspend, including when a quick undo is already waiting.
+    private val playbackWrites = Mutex()
+    private var pausedChapter: Pair<Int, Int>? = null
     private val libraryMutex = Mutex()
     private val browseAllMutex = Mutex()
     private val chapterMutexes = mutableMapOf<Int, Mutex>()
@@ -551,21 +558,87 @@ class LibraryCache(
      */
     fun applyPlayed(fictionId: Int, chapterIds: Collection<Int>, played: Boolean) {
         if (chapterIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val mark = ChapterMark(fictionId, chapterIds.toSet(), played, Instant.ofEpochMilli(now).toString())
+        if (pausedChapter?.let { it.first == fictionId && it.second in mark.ids } == true) pausedChapter = null
         val state = chapterState(fictionId)
-        val current = state.value.value ?: return
-        val ids = chapterIds.toSet()
-        state.value = state.value.copy(
-            value = current.map { chapter ->
-                when {
-                    chapter.resolvedChapterId !in ids -> chapter
-                    played -> chapter.copy(playback = (chapter.playback ?: PlaybackInfo()).copy(isPlayed = true))
-                    // What the server does to an unplayed chapter: back to the start, never heard.
-                    // Keeping the old position here made Play resume mid-chapter, kept "12m left" on
-                    // the row and kept the book counting as started (#562).
-                    else -> chapter.withRecordedPlayback(positionSeconds = 0.0, played = false, lastListenedAt = null)
+        val before = state.value.value
+        val rows = before?.let(mark::applyTo)
+        if (rows != null) state.value = state.value.copy(value = rows)
+        for (shelf in listOf(_library, _browseAll)) {
+            val previous = shelf.value
+            previous.value?.let { shelf.value = previous.copy(value = mark.applyTo(it, before.orEmpty(), rows.orEmpty())) }
+        }
+
+        // Reopening a book offline must agree with the in-place change. A sign-out retires
+        // the state instance, including if it happens while the session lookup is suspended.
+        scope.launch {
+            // Clearing a prior note may redraw a widget. A quick undo must still reach disk
+            // after the mark it reverses, even if the second call has no widget to refresh.
+            playbackWrites.withLock {
+                val owner = repository.currentSession()
+                if (chapterStates[fictionId] !== state || !owner.isLoggedIn) return@withLock
+                onMarked(owner, fictionId, mark.ids, now)
+                if (chapterStates[fictionId] !== state) return@withLock
+                persistPlaybackLocked(owner, setOf(fictionId), { _, list -> mark.applyTo(list) }) { library, books ->
+                    mark.applyTo(library, books[fictionId].orEmpty())
                 }
-            },
-        )
+            }
+        }
+    }
+
+    /**
+     * Patch existing copies, including those of books never opened in this process. Own the
+     * account keys before hopping to IO, then guard every read-modify-write with the store's
+     * file lock. A late reply cannot create a shelf or overwrite a different account's file.
+     */
+    private suspend fun persistPlaybackLocked(
+        session: SessionState,
+        fictionIds: Set<Int>,
+        updateRows: (Int, List<ChapterSummary>) -> List<ChapterSummary>,
+        updateLibrary: (LibraryResponse, Map<Int, List<ChapterSummary>>) -> LibraryResponse,
+    ) {
+        val key = accountKey() ?: return
+        val former = formerAccountKeys()
+        if (!session.isSameSession(repository.currentSession())) return
+        withContext(Dispatchers.IO) {
+            // The shelf still contains the original chapter contributions. Pass the matching
+            // pre-update rows to avoid counting the new seconds or completions a second time.
+            val books = fictionIds.associateWith { id ->
+                chapterLists?.updatePlayback(key, former, id) { updateRows(id, it) }.orEmpty()
+            }
+            snapshots?.updatePlayback(key, former) { updateLibrary(it, books) }
+        }
+    }
+
+    /** Apply exactly the observations the server settled, including a web rewind or a reset. */
+    internal suspend fun settlePlayback(session: SessionState, positions: List<UnsentPosition>) {
+        if (positions.isEmpty() || !session.isSameSession(repository.currentSession())) return
+        val byBook = positions.groupBy { it.fictionId }
+        withContext(Dispatchers.Main.immediate) {
+            if (!session.isSameSession(repository.currentSession())) return@withContext
+            val before = byBook.keys.associateWith { chapterStates[it]?.value?.value.orEmpty() }
+            for ((id, entries) in byBook) {
+                val state = chapterStates[id] ?: continue
+                if (state.value.value != null) state.value = state.value.copy(value = before.getValue(id).withUnsent(entries))
+            }
+            val visible = positions.map {
+                if (!it.superseded && pausedChapter == (it.fictionId to it.chapterId)) it.copy(paused = true) else it
+            }
+            for (shelf in listOf(_library, _browseAll)) {
+                val previous = shelf.value
+                val library = previous.value ?: continue
+                val updated = library.withSettledListening(visible, before)
+                shelf.value = previous.copy(value = updated)
+            }
+        }
+        // The visible pause is immediate. Its durable acknowledgement must also follow every
+        // earlier mark, including an unmark that is still clearing the old widget snapshot.
+        playbackWrites.withLock {
+            persistPlaybackLocked(session, byBook.keys, { id, rows -> rows.withUnsent(byBook.getValue(id)) }) { shelf, books ->
+                shelf.withSettledListening(positions, books)
+            }
+        }
     }
 
     /**
@@ -585,23 +658,28 @@ class LibraryCache(
         played: Boolean,
         listenedAt: String?,
         playingChapter: ChapterSummary? = null,
+        paused: Boolean = false,
     ) {
         scope.launch {
-            val position = UnsentPosition(chapterId, positionSeconds, played, listenedAt, fictionId)
+            pausedChapter = if (paused) fictionId to chapterId else null
+            val position = UnsentPosition(chapterId, positionSeconds, played, listenedAt, fictionId, paused = paused)
             val state = chapterStates[fictionId]
-            val rows = state?.value?.value?.withUnsent(listOf(position))
-            if (state != null && rows != null) state.value = state.value.copy(value = rows)
-            val shelf = _library.value
-            val library = shelf.value ?: return@launch
-            val updated = library.withLocalListening(listOf(position)) {
-                if (rows?.any { it.resolvedChapterId == chapterId } == true) rows else listOfNotNull(playingChapter)
+            val before = state?.value?.value
+            if (state != null && before != null) state.value = state.value.copy(value = before.withUnsent(listOf(position)))
+            for (shelf in listOf(_library, _browseAll)) {
+                val previous = shelf.value
+                val library = previous.value ?: continue
+                val updated = library.withLocalListening(listOf(position)) {
+                    if (before?.any { it.resolvedChapterId == chapterId } == true) before else listOfNotNull(playingChapter)
+                }
+                shelf.value = previous.copy(value = updated)
             }
-            _library.value = shelf.copy(value = updated)
         }
     }
 
     /** Drop everything on sign-out, so the next account does not see the previous one's library. */
     fun clear() {
+        pausedChapter = null
         libraryJob?.cancel()
         browseAllJob?.cancel()
         libraryCursor = null
@@ -628,6 +706,7 @@ internal fun ChapterSummary.withRecordedPlayback(
     positionSeconds: Double,
     played: Boolean,
     lastListenedAt: String?,
+    resetAt: String? = null,
 ): ChapterSummary {
     val duration = audioDuration?.takeIf { it > 0.0 }
     val remaining = if (duration == null) 0.0 else (duration - positionSeconds).coerceAtLeast(0.0)
@@ -639,6 +718,8 @@ internal fun ChapterSummary.withRecordedPlayback(
             positionSeconds = positionSeconds,
             isPlayed = played,
             lastListenedAt = lastListenedAt,
+            clientUpdatedAt = resetAt,
+            updatedAt = null,
             remainingSeconds = remaining,
             remainingLabel = serverClockLabel(remaining),
         ),

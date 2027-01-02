@@ -356,6 +356,8 @@ Response:
         "position_seconds": 120.0,
         "is_played": false,
         "last_listened_at": "2026-06-23T12:00:00Z",
+        "updated_at": "2026-06-23T12:00:01Z",
+        "client_updated_at": "2026-06-23T12:00:00Z",
         "remaining_seconds": 1300.5,
         "remaining_label": "21:40"
       }
@@ -363,6 +365,11 @@ Response:
   ]
 }
 ```
+
+For an unheard chapter the server can send an all-zero playback row with all three dates null.
+A reset clears `last_listened_at` but can retain its edit time in `client_updated_at` or
+`updated_at`. These clocks are optional. Compare a confirmed reset with the time of a local
+pause before deciding whether to reuse the queue.
 
 ### Fiction Metadata Editing
 
