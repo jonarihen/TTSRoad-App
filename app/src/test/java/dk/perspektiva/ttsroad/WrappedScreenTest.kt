@@ -22,6 +22,7 @@ import dk.perspektiva.ttsroad.data.WrappedRecap
 import dk.perspektiva.ttsroad.data.wrappedCards
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -204,6 +205,7 @@ class WrappedScreenTest {
     fun `an empty year says so and offers the years that have something`() {
         val picked = mutableListOf<Int>()
         render(recap = empty, onPickYear = { picked += it })
+        compose.onNodeWithText("Preview a summary to share").assertDoesNotExist()
 
         compose.onNodeWithText("Nothing heard in 2024. Pick another year above.", ignoreCase = true).assertExists()
         compose.onNodeWithTag("wrapped-next").assertDoesNotExist()
@@ -236,6 +238,33 @@ class WrappedScreenTest {
         for (tag in listOf("wrapped-previous", "wrapped-next")) {
             compose.onNodeWithTag(tag).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 1.5f)
+    fun `sharing previews anonymous text and title consent ends with that dialog`() {
+        val shared = mutableListOf<String>()
+        val privateTitle = full.topFictions.first().title
+        val custom = full.copy(totals = full.totals.copy(minutes = 65, timeLabel = "Reader heard $privateTitle"))
+        assertTrue(custom.shareSummary().contains("1 h 5 min of audio"))
+        assertFalse(custom.shareSummary().contains("Reader"))
+        assertFalse(custom.shareSummary().contains(privateTitle))
+        assertFalse(full.shareSummary().contains(privateTitle))
+        assertTrue(full.shareSummary(includeTopBook = true).contains(privateTitle))
+        compose.setContent {
+            TtsRoadTheme { WrappedSharePreview(full, enabled = true, onShare = { shared += it }) }
+        }
+        fun open() = compose.onNodeWithText("Preview a summary to share").performClick()
+        open()
+        compose.onNodeWithText(full.shareSummary()).assertExists()
+        compose.onNodeWithText("Include my top book’s title").performScrollTo().performClick()
+        compose.onNodeWithText(full.shareSummary(includeTopBook = true)).assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        assertTrue(shared.isEmpty())
+        open()
+        compose.onNodeWithText(full.shareSummary()).assertExists()
+        compose.onNodeWithText("Share…").performClick()
+        assertEquals(listOf(full.shareSummary()), shared)
     }
 
     @Test

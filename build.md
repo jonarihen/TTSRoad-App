@@ -744,6 +744,12 @@ Response:
 }
 ```
 
+Before a bulk change, load the current chapter states and send only IDs that need changing.
+Marking an already played chapter can replace its original listening date. Marking an unfinished
+chapter unplayed can erase its saved position. Only apply the IDs acknowledged in `chapter_ids`.
+An undo after Jump back also checks that the current listening timestamp matches a completion
+observed by this phone in the interrupted session.
+
 ### Device Sessions
 
 Lists and revokes the account's mobile sign-ins. Additive: `api_version` stays `1`, so there is no

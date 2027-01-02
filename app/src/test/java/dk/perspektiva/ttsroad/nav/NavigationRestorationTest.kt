@@ -2,6 +2,7 @@ package dk.perspektiva.ttsroad.nav
 
 import android.app.Application
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -50,6 +51,29 @@ class NavigationRestorationTest {
             assertTrue(latest.filterIsInstance<AppScreen.FictionEdit>().single().reload)
             assertEquals(stack, latest.withFiction(book))
         }
+    }
+
+    @Test
+    fun `a direct account change resets the current screens even when usernames match`() {
+        var current by mutableStateOf(session.copy(username = "Listener", userId = 1))
+        lateinit var navigate: () -> Unit
+        lateinit var latest: List<AppScreen>
+        val edit = listOf(AppScreen.FictionEdit(book))
+        compose.setContent {
+            var screens by rememberNavigationStack(current)
+            navigate = { screens = edit }
+            latest = screens
+        }
+        compose.runOnIdle(navigate)
+        compose.runOnIdle { current = current.copy(token = "rotated") }
+        compose.runOnIdle {
+            assertEquals(edit, latest)
+            current = current.copy(serverUrl = "https://second.test", token = "second")
+        }
+        compose.runOnIdle { assertEquals(rootBackStack, latest) }
+        compose.runOnIdle(navigate)
+        compose.runOnIdle { current = current.copy(userId = 2, token = "third") }
+        compose.runOnIdle { assertEquals(rootBackStack, latest) }
     }
 
     @Test

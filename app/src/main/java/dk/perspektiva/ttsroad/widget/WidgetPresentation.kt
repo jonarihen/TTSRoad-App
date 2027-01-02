@@ -1,5 +1,6 @@
 package dk.perspektiva.ttsroad.widget
 
+import dk.perspektiva.ttsroad.player.remainingMsAtSpeed
 import kotlin.math.roundToLong
 
 /**
@@ -76,7 +77,7 @@ fun widgetView(
         progressPercent = duration?.let {
             ((position.toDouble() / it) * 100).roundToLong().coerceIn(0L, 100L).toInt()
         },
-        remainingLabel = duration?.let { remainingLabel(it - position) },
+        remainingLabel = duration?.let { remainingLabel(remainingMsAtSpeed(position, it, snapshot.speed)) },
         coverUrl = snapshot.coverUrl?.takeIf { it.isNotBlank() },
         wentQuiet = snapshot.isPlaying && age > staleAfterMs,
     )
@@ -96,7 +97,7 @@ fun estimatedPositionMs(
 ): Long {
     val elapsed = (now - snapshot.updatedAt).coerceAtLeast(0L)
     val advancing = snapshot.isPlaying && elapsed <= staleAfterMs
-    val speed = snapshot.speed.takeIf { it > 0f } ?: 1f
+    val speed = snapshot.speed.takeIf { it.isFinite() && it > 0f } ?: 1f
     val advanced = if (advancing) {
         snapshot.positionMs + (elapsed * speed).roundToLong()
     } else {
@@ -187,7 +188,7 @@ fun widgetRedrawKey(snapshot: NowPlayingSnapshot?): WidgetRedrawKey? {
         progressStep = duration?.let {
             (position.coerceAtMost(it) * 100 / it).toInt() / ProgressRedrawStepPercent
         },
-        remainingStep = duration?.let { (it - position).coerceAtLeast(0L) / RemainingRedrawStepMs },
+        remainingStep = duration?.let { remainingMsAtSpeed(position, it, snapshot.speed) / RemainingRedrawStepMs },
     )
 }
 

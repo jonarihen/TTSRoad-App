@@ -129,6 +129,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Media3 marks much of its session and data-source surface @UnstableApi. The whole class works
@@ -189,6 +191,8 @@ class TtsRoadMediaService : MediaLibraryService() {
     // The save launched by a pause. Teardown cancels the scope, so if this is still running then,
     // onDestroy records the position itself (#449).
     private var pauseSave: Job? = null
+    // Keep session anchors and suspended progress saves in observation order.
+    private val recording = Mutex()
     private val otherDeviceWatch = OtherDeviceWatch()
     /** Set when this device paused because another took over: the save that pause triggers is skipped (#526). */
     private var yieldedToOtherDevice = false
@@ -420,6 +424,19 @@ class TtsRoadMediaService : MediaLibraryService() {
                         otherDeviceWatch.reset()
                         yieldedToOtherDevice = false
                         autoArmSleepTimer()
+                        // Anchor local elapsed time at the start of actual playback. A pause,
+                        // buffering or a new process must never add time between two ticks.
+                        player.currentMediaItem?.let { item ->
+                            val position = player.currentPosition
+                            val observedAt = System.currentTimeMillis()
+                            serviceScope.launch {
+                                recording.withLock {
+                                    if (ownsProgress(item, tokenStore.current())) {
+                                        recordHistory(item, position, observedAt, playing = true, startsSession = true)
+                                    }
+                                }
+                            }
+                        }
                         // Do not wait for the first 15-second progress tick to turn Play into Pause.
                         serviceScope.launch { publishNowPlaying(forcePlaying = true) }
                     }
@@ -566,7 +583,10 @@ class TtsRoadMediaService : MediaLibraryService() {
             recordProgressForTeardown(player, pauseSaveInFlight) { item, position, duration ->
                 recordPendingProgress(item, position, duration, queueEnded = false)
             }
-            flushHistoryForTeardown(player, ServiceLocator.playbackHistory(this@TtsRoadMediaService), ::recordHistory)
+            val owner = tokenStore.current()
+            flushHistoryForTeardown(player, ServiceLocator.playbackHistory(this@TtsRoadMediaService)) { item, position ->
+                if (ownsProgress(item, owner)) recordHistory(item, position)
+            }
         }
         shakeDetector?.stop()
         sleepTimer.cancel()
@@ -1111,16 +1131,26 @@ class TtsRoadMediaService : MediaLibraryService() {
         if (visibleChange) runCatching { NowPlayingWidget().updateAll(this) }
     }
 
-    private fun recordHistory(mediaItem: MediaItem, position: Long) {
+    private fun recordHistory(
+        mediaItem: MediaItem,
+        position: Long,
+        timestamp: Long = System.currentTimeMillis(),
+        playing: Boolean = player.isPlaying,
+        startsSession: Boolean = false,
+        newlyPlayed: Boolean = false,
+    ) {
         val extras = mediaItem.mediaMetadata.extras
         ServiceLocator.playbackHistory(this).record(
-            timestamp = System.currentTimeMillis(),
+            timestamp = timestamp,
             mediaId = mediaItem.mediaId,
             fictionId = extras?.getInt("fiction_id") ?: 0,
             chapterId = extras?.getInt("chapter_id") ?: 0,
             title = mediaItem.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: "Chapter",
             fictionTitle = mediaItem.mediaMetadata.albumTitle?.toString(),
             positionMs = position,
+            playing = playing,
+            startsSession = startsSession,
+            newlyPlayed = newlyPlayed,
         )
     }
 
@@ -1143,18 +1173,30 @@ class TtsRoadMediaService : MediaLibraryService() {
         flushHistory: Boolean = queueEnded,
     ) {
         val observedAt = System.currentTimeMillis()
+        val playing = player.isPlaying
         val deferPlayedMark = sleepTimerProgress.deferPlayedMark(mediaItem)
         suspend fun ownsProgress(): Boolean = ownsProgress(mediaItem, tokenStore.current())
-        if (!ownsProgress()) return
         val extras = mediaItem.mediaMetadata.extras
         val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 }
         val chapterId = extras?.getInt("chapter_id")?.takeIf { it > 0 }
 
-        // Record a wall-clock → position snapshot so the user can jump back to where they fell
-        // asleep. Done here because this runs on the 15s tick, on pause, and at chapter end. The
-        // fiction/chapter ids let "jump back" reload the fiction even after playback has stopped.
-        recordHistory(mediaItem, position)
-        if (flushHistory) ServiceLocator.playbackHistory(this).flush()
+        recording.withLock {
+            if (!ownsProgress()) return
+            // Only offer to undo a *new* automatic mark. A replay, a manual mark, a deferred
+            // sleep-timer stop and a chapter merely left halfway through are never candidates.
+            val newlyPlayed = chapterId != null && !yieldedToOtherDevice &&
+                PlayedThreshold.reached(position, duration, true, queueEnded, deferPlayedMark) &&
+                !ServiceLocator.playedMarks.resolve(
+                    chapterId = chapterId,
+                    loadedAsPlayed = extras.getInt(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS, -1) ==
+                        MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED,
+                    thresholdReached = false,
+                ) && preferences.current().autoMarkPlayed
+            // The preferences read can suspend across a sign-out.
+            if (!ownsProgress()) return
+            recordHistory(mediaItem, position, observedAt, playing, newlyPlayed = newlyPlayed)
+            if (flushHistory) ServiceLocator.playbackHistory(this).flush()
+        }
 
         // The home-screen widget reads a note rather than a player, because the launcher draws it
         // in a process where this one is usually dead (#150). Written from here so it rides the

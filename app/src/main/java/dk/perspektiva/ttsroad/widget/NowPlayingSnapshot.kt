@@ -22,9 +22,8 @@ import kotlinx.coroutines.sync.withLock
  * note behind instead. Everything the widget draws comes from here, and nothing it draws requires
  * the player to be alive.
  *
- * Deliberately not [dk.perspektiva.ttsroad.player.PlaybackHistoryStore], which is a rolling 2000
- * entry trail sampled every fifteen seconds and knows nothing about whether audio is *currently*
- * playing. This is one record, overwritten, that answers a different question.
+ * [dk.perspektiva.ttsroad.player.PlaybackHistoryStore] keeps listening history for Jump back.
+ * The widget needs one record of the current selection and whether playback is active.
  *
  * [speed] is here so the widget can extrapolate honestly. Someone listening at 1.75x covers
  * twenty-six seconds of a chapter in fifteen seconds of wall clock, and a progress bar that assumed
