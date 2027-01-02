@@ -172,6 +172,7 @@ import dk.perspektiva.ttsroad.data.ChapterStatus
 import dk.perspektiva.ttsroad.data.Bookmark
 import dk.perspektiva.ttsroad.data.CapabilityCatalog
 import dk.perspektiva.ttsroad.data.ChapterNotificationFiction
+import dk.perspektiva.ttsroad.data.ChapterNotificationsResponse
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.DefaultMaxEpubBytes
 import dk.perspektiva.ttsroad.data.DeviceSession
@@ -579,18 +580,34 @@ private fun TtsRoadApp(
         capabilities = notificationCapabilities,
         capabilitiesResolved = notificationCapabilitiesResolved,
         currentSession = tokenStore::current,
-        play = { route, owner ->
+        play = play@{ route, owner ->
+            suspend fun allowed(): Boolean {
+                val current = tokenStore.current()
+                return current.isSameSession(owner) && canUseChapterNotifications(
+                    repository.currentCapabilities.value, current, repository.currentCapabilitiesResolved.value,
+                )
+            }
+            val live = currentAlertTargets(
+                route, { repository.chapterNotifications(it, owner = owner) }, ::allowed,
+            ) ?: return@play false
+            val notifier = NewChapterNotifier(context.applicationContext)
+            notifier.removeNotices(owner, (route.targets - live.toSet()).mapTo(mutableSetOf()) { it.noticeId })
+            if (live.isEmpty()) return@play false
             playNotificationChapter(
-                route = route,
+                route = route.copy(targets = live),
                 session = owner,
                 load = { repository.chapters(it, playableOnly = true) },
-                stillAllowed = {
-                    val current = tokenStore.current()
-                    current.isSameSession(owner) &&
-                        canUseChapterNotifications(repository.currentCapabilities.value, current, repository.currentCapabilitiesResolved.value)
-                },
+                stillAllowed = ::allowed,
                 playQueue = { response, chapterId ->
-                    playbackController.playQueue(response.chapters, chapterId, response.fiction, expectedSession = owner)
+                    val played = playbackController.playQueue(
+                        response.chapters, chapterId, response.fiction, expectedSession = owner,
+                    )
+                    if (played && allowed()) {
+                        notifier.removeNotices(
+                            owner, live.filter { it.chapterId == chapterId }.mapTo(mutableSetOf()) { it.noticeId },
+                        )
+                    }
+                    played
                 },
             )
         },
@@ -933,7 +950,12 @@ internal fun MainScaffold(
                     padding = padding,
                     fiction = screen.fiction,
                     session = session,
-                    onNotificationSettingsSaved = { newChapters.refreshRequest++ },
+                    onBookNoticesChanged = {
+                        val ids = newChapters.rows.filter { it.fiction.id == screen.fiction.id }.mapTo(mutableSetOf()) { it.id }
+                        newChapters.removeNotices(ids)
+                        NewChapterNotifier(context).removeNotices(session, ids, fictionId = screen.fiction.id)
+                        newChapters.refreshRequest++
+                    },
                     repository = repository,
                     playbackController = playbackController,
                     isAdmin = session.isAdmin,
@@ -993,6 +1015,11 @@ internal fun MainScaffold(
                     repository = repository,
                     category = screen.category,
                     onOpenDevices = { onScreenChange(AppScreen.Devices) },
+                    onShelfCleared = {
+                        newChapters.acceptPage(ChapterNotificationsResponse())
+                        newChapters.refreshRequest++
+                        NewChapterNotifier(context).clear()
+                    },
                 )
 
                 AppScreen.Devices -> DevicesScreen(
@@ -1048,8 +1075,10 @@ internal fun MainScaffold(
                     padding = padding,
                     state = newChapters,
                     repository = repository,
+                    owner = session,
                     selectedKey = (screen as? AppScreen.NewChapterBook)?.groupKey,
                     onSelectBook = { onScreenChange(AppScreen.NewChapterBook(it)) },
+                    onOpenQueue = { onScreenChange(AppScreen.Queue) },
                     onPlay = { entries ->
                         val played = playNotificationChapters(
                             fictionId = entries.first().fiction.id,
@@ -1346,7 +1375,7 @@ private fun FictionScreen(
     padding: PaddingValues,
     fiction: FictionSummary,
     session: SessionState,
-    onNotificationSettingsSaved: () -> Unit,
+    onBookNoticesChanged: () -> Unit,
     repository: TtsRoadRepository,
     playbackController: PlaybackController,
     isAdmin: Boolean = false,
@@ -1652,6 +1681,7 @@ private fun FictionScreen(
                     StoppedPlayback.Untouched -> Unit
                 }
                 cache.applyFollowing(fiction.id, response.following, choice.ending, removed = response.removed)
+                onBookNoticesChanged()
                 if (response.removed) {
                     onDeleted()
                     return@launch
@@ -1868,7 +1898,10 @@ private fun FictionScreen(
                                                 // Trust the server's answer, not the request: a
                                                 // fiction deleted since the screen loaded comes
                                                 // back as not followed rather than as an error.
-                                                result?.let { cache.applyFollowing(fiction.id, it) }
+                                                result?.let {
+                                                    cache.applyFollowing(fiction.id, it)
+                                                    if (!it) onBookNoticesChanged()
+                                                }
                                             }
                                             .onFailure {
                                                 error = it.userMessage("Could not update your library")
@@ -2345,7 +2378,7 @@ private fun FictionScreen(
                     onSaved = {
                         showNotificationSettings = false
                         maintenanceNote = "Chapter notification settings saved."
-                        onNotificationSettingsSaved()
+                        onBookNoticesChanged()
                     },
                 )
             }
@@ -2431,6 +2464,7 @@ private fun FictionScreen(
                                         // to represent something that no longer exists.
                                         cache.refreshLibrary()
                                         cache.refreshBrowseAll()
+                                        onBookNoticesChanged()
                                         onDeleted()
                                     } else {
                                         error = "This server cannot delete books."
@@ -4195,6 +4229,7 @@ internal fun SettingsScreen(
     repository: TtsRoadRepository,
     category: SettingsCategory,
     onOpenDevices: () -> Unit,
+    onShelfCleared: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -5135,6 +5170,7 @@ internal fun SettingsScreen(
                             onSuccess = { removed ->
                                 if (removed != null) {
                                     ServiceLocator.libraryCache(context).invalidateFollowing()
+                                    onShelfCleared()
                                 }
                                 when (removed) {
                                     null -> "This server cannot empty a shelf in one call."

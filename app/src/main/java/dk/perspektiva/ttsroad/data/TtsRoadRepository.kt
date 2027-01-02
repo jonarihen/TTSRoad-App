@@ -904,7 +904,8 @@ class TtsRoadRepository(
     suspend fun library(
         scope: String = LibraryScopeFollowed,
         updatedSince: String? = null,
-    ): LibraryResponse = withAuthorizedApi { it.library(scope, updatedSince) }
+        asSession: SessionState? = null,
+    ): LibraryResponse = withOwnedApi(asSession) { it.library(scope, updatedSince) }
 
     /**
      * Publish one catalogue for one listener. A stop can change without a fiction row changing,
@@ -1661,16 +1662,20 @@ class TtsRoadRepository(
      * Null is not an empty queue: it means this server has no cross-library queue at all, so the
      * browse node and the queue controls should not be offered.
      */
-    suspend fun queue(): QueueResponse? {
+    suspend fun queue(owner: SessionState? = null): QueueResponse? {
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi { it.queue() }
+        return withOwnedApi(owner) { it.queue() }
     }
 
     /** Append chapters to the queue, or slot them in right after what is playing. */
-    suspend fun addToQueue(chapterIds: List<Int>, playNext: Boolean = false): QueueAdvanceResponse? {
+    suspend fun addToQueue(
+        chapterIds: List<Int>,
+        playNext: Boolean = false,
+        owner: SessionState? = null,
+    ): QueueAdvanceResponse? {
         if (chapterIds.isEmpty()) return null
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi {
+        return withOwnedApi(owner) {
             it.updateQueue(
                 QueueRequest(
                     action = QueueActionAdd,
@@ -2035,9 +2040,9 @@ class TtsRoadRepository(
      * Gated on the capability the way [serverLogs] is: a client that asked anyway would get a 404
      * it has no better answer for than "hide the surface", which is what the null already says.
      */
-    suspend fun chapterNotifications(beforeId: Int? = null): ChapterNotificationsResponse? {
+    suspend fun chapterNotifications(beforeId: Int? = null, owner: SessionState? = null): ChapterNotificationsResponse? {
         if (!_currentCapabilities.value.notifications) return null
-        return withAuthorizedApi { it.chapterNotifications(beforeId) }
+        return withOwnedApi(owner) { it.chapterNotifications(beforeId) }
     }
 
     /**
@@ -2049,24 +2054,15 @@ class TtsRoadRepository(
      * gone. Both mean "the list you are looking at is out of date", which a refresh says better
      * than an error would. Everything else still propagates.
      */
-    suspend fun dismissChapterNotification(notificationId: Int): Boolean {
-        if (!_currentCapabilities.value.notifications) return false
-        return try {
-            withAuthorizedApi { it.dismissChapterNotification(notificationId) }
-            true
+    suspend fun dismissChapterNotification(notificationId: Int, owner: SessionState): Boolean = withContext(Dispatchers.IO) {
+        if (!_currentCapabilities.value.notifications || notificationId <= 0 ||
+            !owner.isLoggedIn || !owner.isSameSession(tokenStore.current())
+        ) return@withContext false
+        try {
+            authorizedWithSession(owner) { api, _ -> api.dismissChapterNotification(notificationId) }
+            owner.isSameSession(tokenStore.current())
         } catch (e: HttpException) {
             if (e.code() == 409 || e.code() == 404) false else throw e
-        }
-    }
-
-    /** Clears every notice whose chapter plays, leaving the converting ones. */
-    suspend fun dismissReadChapterNotifications(): Boolean {
-        if (!_currentCapabilities.value.notifications) return false
-        return try {
-            withAuthorizedApi { it.dismissReadChapterNotifications() }
-            true
-        } catch (e: HttpException) {
-            if (e.code() == 404) false else throw e
         }
     }
 
@@ -2238,9 +2234,9 @@ class TtsRoadRepository(
      * on purpose — it repairs one chapter, harms nobody, and the account watching a failed row is
      * usually the one that wants it fixed.
      */
-    suspend fun retryChapter(chapterId: Int): MaintenanceResponse? {
+    suspend fun retryChapter(chapterId: Int, owner: SessionState? = null): MaintenanceResponse? {
         if (!_currentCapabilities.value.chapterMaintenance) return null
-        return withAuthorizedApi { it.retryChapter(chapterId) }
+        return withOwnedApi(owner) { it.retryChapter(chapterId) }
     }
 
     /** Take one chapter off every feed and player, or put it back. Admin only, server-side. */
@@ -2556,6 +2552,17 @@ class TtsRoadRepository(
         withAuthorizedApi(block)
     } catch (e: HttpException) {
         if (e.code() == 404) null else throw e
+    }
+
+    private suspend fun <T> withOwnedApi(owner: SessionState?, block: suspend (TtsRoadApi) -> T): T {
+        if (owner == null) return withAuthorizedApi(block)
+        return withContext(Dispatchers.IO) {
+            val current = tokenStore.current()
+            check(owner.isSameSession(current)) { "Sign-in changed. Try again." }
+            val result = authorizedWithSession(current) { api, _ -> block(api) }
+            check(owner.isSameSession(tokenStore.current())) { "Sign-in changed. Try again." }
+            result
+        }
     }
 
     private suspend fun <T> withAuthorizedApi(block: suspend (TtsRoadApi) -> T): T =

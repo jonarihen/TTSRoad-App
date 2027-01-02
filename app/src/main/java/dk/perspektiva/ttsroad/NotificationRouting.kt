@@ -27,7 +27,11 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal sealed interface NotificationRoute {
     data object List : NotificationRoute
-    data class Play(val fictionId: Int, val chapterId: Int) : NotificationRoute
+    data class Play(
+        val fictionId: Int,
+        val chapterId: Int,
+        val targets: kotlin.collections.List<ChapterAlertTarget> = emptyList(),
+    ) : NotificationRoute
 }
 
 class NotificationPlayActivity : androidx.activity.ComponentActivity() {
@@ -39,11 +43,12 @@ class NotificationPlayActivity : androidx.activity.ComponentActivity() {
             finish()
             return
         }
-        NewChapterNotifier(this).clear()
         lifecycleScope.launch {
             try {
                 val session = ServiceLocator.tokenStore(this@NotificationPlayActivity).current()
-                if (notificationActionOwnedBy(sessionKey, session)) {
+                val owned = notificationActionOwnedBy(sessionKey, session)
+                NewChapterNotifier(applicationContext).playTapped(sessionKey, route, owned)
+                if (owned) {
                     startActivity(TrustedNotificationActions.issue(this@NotificationPlayActivity, route, session))
                 }
             } finally {
@@ -82,12 +87,14 @@ internal fun consumeNotificationRoute(intent: Intent?, allowPlay: Boolean = fals
     val fictionId = intent.getIntExtra(NewChapterNotifier.ExtraFictionId, 0)
     val chapterId = intent.getIntExtra(NewChapterNotifier.ExtraChapterId, 0)
     val play = intent.action == NewChapterNotifier.ActionPlay
+    val targets = unpackAlertTargets(intent.getIntArrayExtra(NewChapterNotifier.ExtraTargets))
+    intent.removeExtra(NewChapterNotifier.ExtraTargets)
     intent.removeExtra(NewChapterNotifier.ExtraOpenNotifications)
     intent.removeExtra(NewChapterNotifier.ExtraFictionId)
     intent.removeExtra(NewChapterNotifier.ExtraChapterId)
     if (play && !allowPlay) return null
     return if (play && fictionId > 0 && chapterId > 0) {
-        NotificationRoute.Play(fictionId, chapterId)
+        NotificationRoute.Play(fictionId, chapterId, targets)
     } else {
         NotificationRoute.List
     }
@@ -211,9 +218,21 @@ internal suspend fun playNotificationChapter(
     load: suspend (Int) -> ChaptersResponse,
     stillAllowed: suspend () -> Boolean,
     playQueue: suspend (ChaptersResponse, Int) -> Boolean,
-): Boolean = playNotificationChapters(
-    route.fictionId, setOf(route.chapterId), session, load, stillAllowed, playQueue,
-)
+): Boolean {
+    val targets = route.targets.ifEmpty { listOf(ChapterAlertTarget(0, route.fictionId, route.chapterId)) }
+    // Preserve the advertised order of books. Within each one, the playable queue decides.
+    for ((fictionId, entries) in targets.groupBy { it.fictionId }) {
+        var attempted = false
+        val result = playNotificationChapters(
+            fictionId, entries.mapTo(mutableSetOf()) { it.chapterId }, session, load, stillAllowed,
+        ) { response, chapterId ->
+            attempted = true
+            playQueue(response, chapterId)
+        }
+        if (attempted || !stillAllowed()) return result
+    }
+    return false
+}
 
 /** Use book order even when notices arrive in reverse order or conversions finish late. */
 internal suspend fun playNotificationChapters(

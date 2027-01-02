@@ -13,14 +13,16 @@ import dk.perspektiva.ttsroad.core.deleteUnderLock
 import dk.perspektiva.ttsroad.core.readUtf8OrNull
 import dk.perspektiva.ttsroad.core.writeUtf8
 import dk.perspektiva.ttsroad.data.ChapterNotificationEntry
+import dk.perspektiva.ttsroad.data.ChapterNotificationState
+import dk.perspektiva.ttsroad.data.ChapterSummary
+import dk.perspektiva.ttsroad.data.presentation
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.newlyReady
-import dk.perspektiva.ttsroad.data.readyNotificationText
-import dk.perspektiva.ttsroad.data.readySerialLines
-import dk.perspektiva.ttsroad.download.newChapterDownloadTargets
 import dk.perspektiva.ttsroad.download.newChaptersToDownload
 import dk.perspektiva.ttsroad.player.historyAccountKeys
+import dk.perspektiva.ttsroad.player.historyAccountKey
+import dk.perspektiva.ttsroad.player.parseServerInstant
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -48,21 +50,37 @@ import kotlinx.coroutines.withContext
  * starts silent, which is exactly the "never announce the previous account's chapters" rule.
  *
  * Plain text rather than Moshi on purpose: nothing reflective lives outside `data/` without a
- * proguard line, and two lines of text do not need one.
+ * proguard line. Keep the first two lines readable by earlier builds.
  */
 internal class NewChapterSeenStore(file: File) {
     private val file = AtomicFile(file)
 
     constructor(context: Context) : this(File(context.applicationContext.filesDir, FileName))
 
-    fun read(account: String): Set<Int>? = synchronized(Lock) {
+    fun read(account: String): Set<Int>? = record(account)?.ready
+
+    fun record(account: String): NoticeRecord? = synchronized(Lock) {
         val lines = file.readUtf8OrNull()?.lines() ?: return null
         if (lines.firstOrNull() != account) return null
-        lines.getOrNull(1).orEmpty().split(',').mapNotNull { it.trim().toIntOrNull() }.toSet()
+        fun numbers(index: Int) = lines.getOrNull(index).orEmpty().split(',').mapNotNull { it.trim().toIntOrNull() }
+        val ready = numbers(1).toSet()
+        NoticeRecord(
+            ready = ready,
+            firstPoll = lines.getOrNull(2)?.toLongOrNull() ?: System.currentTimeMillis(),
+            highestId = lines.getOrNull(3)?.toIntOrNull() ?: (ready.maxOrNull() ?: 0),
+            waiting = numbers(4).toSet(),
+            pending = unpackAlertTargets(numbers(5).toIntArray()).toSet(),
+        )
     }
 
-    fun write(account: String, ids: Set<Int>) = synchronized(Lock) {
-        runCatching { file.writeUtf8("$account\n${ids.sorted().joinToString(",")}\n") }
+    fun write(account: String, ids: Set<Int>) = write(account, NoticeRecord(ready = ids))
+
+    fun write(account: String, record: NoticeRecord) = synchronized(Lock) {
+        val text = listOf(
+            account, record.ready.sorted().joinToString(","), record.firstPoll, record.highestId,
+            record.waiting.sorted().joinToString(","), record.pending.toList().packed().joinToString(","),
+        ).joinToString("\n")
+        runCatching { file.writeUtf8(text) }
         Unit
     }
 
@@ -77,81 +95,159 @@ internal class NewChapterSeenStore(file: File) {
     }
 }
 
+/** A silent baseline plus positive evidence for transitions beyond the first page. */
+internal data class NoticeRecord(
+    val ready: Set<Int>,
+    val firstPoll: Long = System.currentTimeMillis(),
+    val highestId: Int = ready.maxOrNull() ?: 0,
+    val waiting: Set<Int> = emptySet(),
+    val pending: Set<ChapterAlertTarget> = emptySet(),
+)
+
+private val AnnounceLock = Mutex()
+private val DownloadLock = Mutex()
+
 /**
- * One check: compare [notifications] against what this account last saw, remember the new set,
- * and post the pulled → ready difference. Shared by the in-app poller and [NewChapterPollJob], so
- * the "is this news" rule has one implementation.
- *
- * Serialised process-wide: the job and the in-app poll can land in the same second, and both
- * reading the old set would announce one chapter twice.
- *
- * [stillOwns] is checked after the read and before anything is written or posted, so a sign-out
- * or account switch mid-request neither records nor announces the old account's chapters.
+ * A promoted row may be old. Report a genuinely new ID, a previously observed waiting row,
+ * or a server readiness time after the first look at this account. The time covers a chapter
+ * that finished on a page we had never loaded. An unreadable time proves nothing on its own.
  */
 internal suspend fun announceNewlyReady(
     notifications: List<ChapterNotificationEntry>,
     session: SessionState,
     store: NewChapterSeenStore,
     notifier: NewChapterNotifier,
+    complete: Boolean = true,
+    downloadsEnabled: Boolean? = null,
+    now: Long = System.currentTimeMillis(),
     stillOwns: suspend () -> Boolean,
-): List<ChapterNotificationEntry> {
-    AnnounceLock.withLock {
-        val keys = historyAccountKeys(session)
-        val account = keys.firstOrNull() ?: return emptyList()
-        // A record under a former key of this account, or under the pre-#455 token key, is this
-        // account's: read it once, and the write below moves it to the current key.
-        val before = keys.firstNotNullOfOrNull { store.read(it) } ?: store.read(notificationSessionKey(session))
-        val (fresh, seen) = newlyReady(notifications, before)
-        if (!stillOwns()) return emptyList()
-        store.write(account, seen)
-        readyNotificationText(fresh)?.let { (title, body) ->
-            // A group's Play starts its first playable chapter; the fiction queue follows from there.
-            val target = fresh.singleOrNull() ?: fresh.firstOrNull { it.playable }
-            notifier.notifyReady(title, body, target, session, if (fresh.size > 1) readySerialLines(fresh) else emptyList())
-        }
-        return fresh
+): List<ChapterNotificationEntry> = AnnounceLock.withLock {
+    val keys = historyAccountKeys(session)
+    val account = keys.firstOrNull() ?: return emptyList()
+    val before = keys.firstNotNullOfOrNull { store.record(it) } ?: store.record(notificationSessionKey(session))
+    val rows = notifications.distinctBy { it.id }
+    val (candidates, seen) = newlyReady(rows, before?.ready)
+    val fresh = candidates.filter { entry ->
+        before != null && (entry.id in before.waiting || entry.id > before.highestId ||
+            (parseServerInstant(entry.readyAt) ?: Long.MIN_VALUE) > before.firstPoll)
     }
+    val pulled = rows.filter { it.presentation == ChapterNotificationState.Pulled ||
+        it.presentation == ChapterNotificationState.Stalled }.map { it.id }
+    val byId = rows.associateBy { it.id }
+    val pending = before?.pending.orEmpty().filterTo(mutableSetOf()) { target ->
+        val observed = byId[target.noticeId]
+        if (observed == null) !complete else observed.alertTarget() == target &&
+            observed.presentation == ChapterNotificationState.Ready
+    }
+    when (downloadsEnabled) {
+        false -> pending.clear()
+        true -> fresh.filter { it.playable && it.fiction.id > 0 && it.chapter.id > 0 }
+            .mapTo(pending) { it.alertTarget() }
+        null -> Unit // A failed preference read must not discard an earlier download.
+    }
+    if (!stillOwns()) return emptyList()
+    store.write(account, NoticeRecord(
+        ready = seen,
+        firstPoll = before?.firstPoll ?: now,
+        highestId = maxOf(before?.highestId ?: 0, rows.maxOfOrNull { it.id } ?: 0),
+        waiting = (before?.waiting.orEmpty() + pulled) - seen,
+        pending = pending,
+    ))
+    notifier.reconcile(session, rows, fresh, complete)
+    fresh
 }
 
-private val AnnounceLock = Mutex()
-
-/**
- * "Download new chapters" (#497): queue what [announceNewlyReady] just found ready. Both pollers
- * call it with that result, so "what is new" keeps its one implementation.
- *
- * Through the ordinary download manager, so Wi-Fi only holds the audio until Wi-Fi. Tagged manual,
- * not auto: keep-ahead deletes its own downloads, and these are kept until the user deletes them.
- * Best effort — a failure here must not cost the poll its notification or its next run.
- */
-internal suspend fun autoDownloadNewlyReady(
+/** Both pollers and the open screen's additional pages share the same durable observations. */
+internal suspend fun processChapterNotices(
     context: Context,
-    fresh: List<ChapterNotificationEntry>,
+    observed: List<ChapterNotificationEntry>,
     session: SessionState,
+    store: NewChapterSeenStore,
+    notifier: NewChapterNotifier,
+    complete: Boolean,
     stillOwns: suspend () -> Boolean,
 ) {
-    if (fresh.isEmpty()) return
-    try {
-        val enabled = ServiceLocator.downloadPreferences(context).current().autoDownloadNewChapters
-        val targets = newChapterDownloadTargets(fresh, enabled)
-        if (targets.isEmpty()) return
-        val repository = ServiceLocator.repository(context)
-        val downloads = ServiceLocator.offlineDownloads(context)
-        for ((fictionId, wanted) in targets) {
-            val chapters = repository.chapters(fictionId, playableOnly = true).chapters
-            if (!stillOwns()) return
-            // Media3's manager is used from the main thread everywhere else; the job runs on IO.
+    val enabled = try {
+        ServiceLocator.downloadPreferences(context).current().autoDownloadNewChapters
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+    announceNewlyReady(
+        observed, session, store, notifier, complete = complete, downloadsEnabled = enabled, stillOwns = stillOwns,
+    )
+    if (enabled == true) autoDownloadNewlyReady(context, observed, session, store, stillOwns)
+}
+
+/** The ordinary manager owns Wi-Fi constraints, resumptions and manual retention. */
+internal suspend fun autoDownloadNewlyReady(
+    context: Context,
+    observed: List<ChapterNotificationEntry>,
+    session: SessionState,
+    store: NewChapterSeenStore,
+    stillOwns: suspend () -> Boolean,
+) {
+    processPendingDownloads(
+        observed, session, store, stillOwns,
+        load = { fictionId ->
+            val response = ServiceLocator.repository(context).chapters(fictionId, playableOnly = true)
+            check(response.fiction.id == fictionId)
+            response.chapters
+        },
+        enqueue = { chapters, wanted ->
             withContext(Dispatchers.Main) {
+                if (!stillOwns()) return@withContext
+                val downloads = ServiceLocator.offlineDownloads(context)
                 downloads.download(
                     newChaptersToDownload(chapters, wanted, downloads.downloads.value),
                     session.serverUrl,
                     queueWhenRefused = true,
                 )
             }
+        },
+    )
+}
+
+/**
+ * Notification delivery and download delivery are separate acknowledgements. A failed
+ * lookup stays pending, while a later book can proceed. Never hold the alert lock over IO.
+ */
+internal suspend fun processPendingDownloads(
+    observed: List<ChapterNotificationEntry>,
+    session: SessionState,
+    store: NewChapterSeenStore,
+    stillOwns: suspend () -> Boolean,
+    load: suspend (Int) -> List<ChapterSummary>,
+    enqueue: suspend (List<ChapterSummary>, Set<Int>) -> Unit,
+) = DownloadLock.withLock {
+    val account = historyAccountKey(session) ?: return@withLock
+    val current = observed.mapTo(mutableSetOf()) { it.alertTarget() }
+    val eligible = store.record(account)?.pending.orEmpty().intersect(current)
+    for ((fictionId, targets) in eligible.groupBy { it.fictionId }) {
+        if (!stillOwns()) return@withLock
+        try {
+            val chapters = load(fictionId)
+            if (!stillOwns()) return@withLock
+            // A newer poll can resolve this notice or turn downloads off during a slow
+            // lookup. Recheck the acknowledged account record before queueing any audio.
+            val remaining = store.record(account)?.pending.orEmpty()
+            val wanted = targets.filter { it in remaining }.mapTo(mutableSetOf()) { it.chapterId }
+            val available = chapters.filter { it.audio != null && it.resolvedChapterId in wanted }
+                .mapTo(mutableSetOf()) { it.resolvedChapterId }
+            if (available.isEmpty()) continue
+            enqueue(chapters, available)
+            if (!stillOwns()) return@withLock
+            AnnounceLock.withLock acknowledge@ {
+                val record = store.record(account) ?: return@acknowledge
+                val sent = targets.filter { it.chapterId in available }.toSet()
+                store.write(account, record.copy(pending = record.pending - sent))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Retain this book for the next eligible poll and continue with the rest.
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        // The chapter is still announced and still one tap away; the next new one tries again.
     }
 }
 
@@ -235,7 +331,10 @@ class NewChapterPollJob : JobService() {
             if (!session.isLoggedIn) {
                 // A token that is stored but could not be opened is a Keystore failure, not a
                 // sign-out: stay scheduled and let the next period try again (#448).
-                if (!hasStoredToken()) cancel(context)
+                if (!hasStoredToken()) {
+                    cancel(context)
+                    notifier.clear()
+                }
                 return
             }
             repository.refreshCurrentCapabilities()
@@ -244,16 +343,22 @@ class NewChapterPollJob : JobService() {
             if (!canUseChapterNotifications(capabilities, session, resolved)) {
                 // A resolved "no" is this server's answer and will not change under us; an
                 // unresolved one is a dropped request, and the next period asks again.
-                if (resolved) cancel(context)
+                if (resolved) {
+                    cancel(context)
+                    notifier.clear()
+                }
                 return
             }
-            val response = repository.chapterNotifications() ?: return
+            val response = repository.chapterNotifications(owner = session) ?: return
             val stillOwns: suspend () -> Boolean = {
                 val live = currentSession()
                 live.isLoggedIn && live.isSameSession(session)
             }
-            val fresh = announceNewlyReady(response.notifications, session, store, notifier, stillOwns)
-            autoDownloadNewlyReady(context, fresh, session, stillOwns)
+            processChapterNotices(
+                context, response.notifications, session, store, notifier,
+                complete = response.nextBeforeId == null && response.notifications.distinctBy { it.id }.size == response.unread,
+                stillOwns = stillOwns,
+            )
         }
     }
 }

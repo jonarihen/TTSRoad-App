@@ -839,8 +839,18 @@ successful poll. Keep using the server's `playable` and `dismissible` flags for 
 With server 1.15.1 and later, `GET /api/mobile/notifications` returns a nullable
 `next_before_id`. Send its value as `before_id` for the next page of up to 200 rows.
 The server sorts by descending creation time and notice ID. Each page carries the full
-`unread` and `ready` counts. A missing or null cursor ends the list. Only the open screen
-loads extra pages. The background poll still asks for the first page.
+`unread` and `ready` counts. A missing or null cursor ends the list. Check the distinct notice IDs
+against `unread` before offering Play new or Clear ready. The open screen and an explicit Play
+action from a notification may load additional pages. Background checks request just the first page.
+
+The nullable `ready_at` records when a notice became ready. Seeing an older ready ID for the first
+time after a page shift does not by itself establish a transition. A prior waiting state or a
+`ready_at` later than the first account poll does. Keep the notification and download acknowledgements
+separate so a failed chapter lookup can retry without another alert.
+
+Dismiss only reviewed, dismissible IDs using
+`POST /api/mobile/notifications/{notification_id}/dismiss` once per notice. A conversion in progress
+can return 409. Retain the failed notices and refresh after the batch.
 
 Group by `fiction.id` and use the included title and `cover_image_url`. For Play new,
 intersect the notice chapter IDs marked `playable` with the book's playable chapter

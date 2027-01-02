@@ -54,10 +54,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
@@ -73,6 +76,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import dk.perspektiva.ttsroad.core.userMessage
 import dk.perspektiva.ttsroad.data.ChapterNotificationEntry
 import dk.perspektiva.ttsroad.data.ChapterNotificationState
+import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.canRetryConversion
 import dk.perspektiva.ttsroad.data.chapterNotificationsEmptyNote
@@ -90,6 +94,8 @@ import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.lastErrorDetailsFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import retrofit2.HttpException
 
 /** The whole list waits for one request. Only its originating control shows progress. */
@@ -99,12 +105,65 @@ private sealed interface NoticeAction {
     data class Play(val id: Int) : NoticeAction
     data class Open(val id: Int) : NoticeAction
     data class Retry(val id: Int) : NoticeAction
+    data class Queue(val id: Int) : NoticeAction
     data class Dismiss(val id: Int) : NoticeAction
     data object Clear : NoticeAction
 }
 
+private enum class QueueOffer { Checking, Retry, Add, Added, View }
+
+/**
+ * The server moves repeat additions to the tail. Check membership again when returning
+ * from the queue, where the listener could also have removed the chapter. Serialize
+ * resume checks with a pending add so a late GET cannot undo its acknowledgement.
+ */
+private class NoticeQueue(private val repository: TtsRoadRepository) {
+    private val request = Mutex()
+    private var queued by mutableStateOf<Set<Int>?>(null)
+    private var added by mutableStateOf<Set<Int>>(emptySet())
+    private var failed by mutableStateOf(false)
+
+    fun offer(chapterId: Int): QueueOffer = when {
+        failed -> QueueOffer.Retry
+        queued == null -> QueueOffer.Checking
+        chapterId !in queued.orEmpty() -> QueueOffer.Add
+        chapterId in added -> QueueOffer.Added
+        else -> QueueOffer.View
+    }
+
+    suspend fun refresh(owner: SessionState?) = request.withLock {
+        failed = false
+        queued = null
+        added = emptySet()
+        try {
+            val result = checkNotNull(repository.queue(owner = owner ?: repository.currentSession()))
+            queued = result.items.mapTo(mutableSetOf()) { it.chapterId }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+
+    suspend fun add(chapterId: Int, owner: SessionState) = request.withLock {
+        if (offer(chapterId) != QueueOffer.Add) return@withLock
+        val result = try {
+            checkNotNull(repository.addToQueue(listOf(chapterId), owner = owner))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // If the connection dropped after the write, retry the read before another add.
+            failed = true
+            throw error
+        }
+        queued = result.items.mapTo(mutableSetOf()) { it.chapterId }
+        check(chapterId in queued.orEmpty()) { "The server didn't add this chapter. Check that it's still playable." }
+        added += chapterId
+    }
+}
+
 private fun List<ChapterNotificationEntry>.readyIds() =
-    filter { it.presentation == ChapterNotificationState.Ready }.map { it.id }.toSet()
+    filter { it.id > 0 && it.dismissible && it.presentation == ChapterNotificationState.Ready }.map { it.id }.toSet()
 
 /**
  * New chapters on the serials you follow, from pulled to playable (#175).
@@ -124,11 +183,15 @@ internal fun NewChaptersScreen(
     onPlay: suspend (List<ChapterNotificationEntry>) -> Unit,
     onSelectBook: (String) -> Unit,
     selectedKey: String? = null,
+    onOpenQueue: (() -> Unit)? = null,
+    owner: SessionState? = null,
     onOpenFiction: suspend (ChapterNotificationEntry) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current.applicationContext
     val library by repository.currentCapabilities.collectAsStateWithLifecycle()
     var actionError by remember { mutableStateOf<String?>(null) }
+    var failedPlay by remember(state) { mutableStateOf<Pair<List<ChapterNotificationEntry>, NoticeAction>?>(null) }
     var pending by remember { mutableStateOf<NoticeAction?>(null) }
     val idle = pending == null
     val narrow = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() < 360.dp }
@@ -137,9 +200,18 @@ internal fun NewChaptersScreen(
     var readyOnly by rememberSaveable { mutableStateOf(false) }
     val savedList = rememberLazyListState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle, state, state.pageGeneration) {
+    LaunchedEffect(lifecycle, state, state.pageGeneration, owner) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            state.loadOlder { repository.chapterNotifications(it) }
+            if (!state.hasOlderPages) return@repeatOnLifecycle
+            val listOwner = owner ?: repository.currentSession()
+            if (!listOwner.isSameSession(repository.currentSession())) return@repeatOnLifecycle
+            val observed = state.loadOlder {
+                repository.chapterNotifications(it, owner = listOwner)
+            } ?: return@repeatOnLifecycle
+            processChapterNotices(
+                context, observed, listOwner, NewChapterSeenStore(context), NewChapterNotifier(context),
+                complete = !state.hasOlderPages && observed.size == state.unread,
+            ) { listOwner.isSameSession(repository.currentSession()) }
         }
     }
     val rows = state.rows
@@ -149,6 +221,17 @@ internal fun NewChaptersScreen(
         selectedKey != null -> groups.firstOrNull { it.key == selectedKey }
         rows.size == 1 && !state.hasOlderPages && query.isEmpty() && !readyOnly -> groups.single()
         else -> null
+    }
+    // A routine notice poll can change the rows without changing the open book.
+    // Read Up Next only on entering or resuming a playable detail with queue support.
+    val queueBook = detail?.takeIf { book ->
+        library.queue && onOpenQueue != null && book.playable.any { it.chapter.id > 0 }
+    }?.key
+    val queue = remember(state, repository, owner, queueBook) {
+        queueBook?.let { NoticeQueue(repository) }
+    }
+    LaunchedEffect(lifecycle, queue) {
+        if (queue != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { queue.refresh(owner) }
     }
     // Loading, retry and partial results must not clamp a restored position to the first page.
     // Once measured, keep the same list through later polls, including while they fetch older rows.
@@ -162,30 +245,44 @@ internal fun NewChaptersScreen(
     val visible = groups.filter {
         (!readyOnly || it.playable.isNotEmpty()) && it.title.contains(query.trim(), ignoreCase = true)
     }
-    fun canClearReady() = selectedKey == null && state.hasClearable && !readyOnly && query.isBlank()
     // A poll can replace one ready update with another without changing the total.
     val readyCount = state.ready
     val readyIds = remember(rows) { rows.readyIds() }
+    fun canClearReady() = selectedKey == null && state.hasClearable && !readyOnly && query.isBlank() &&
+        readyIds.size == readyCount
     var confirmingClear by remember(readyCount, readyIds, canClearReady()) { mutableStateOf(false) }
-    LaunchedEffect(actionError) {
+    LaunchedEffect(actionError, listState) {
         if (actionError != null) listState.scrollToItem(0)
     }
 
     fun refresh() {
         if (pending != null || state.isLoading) return
+        failedPlay = null
         actionError = null
         state.refreshRequest += 1
     }
 
     // Reserve the action before launch. A second tap can reach the old callbacks before
     // recomposition disables them, so check the live state here as well as in the controls.
-    fun runAction(source: NoticeAction, action: suspend () -> Unit) {
+    fun runAction(source: NoticeAction, action: suspend (SessionState) -> Unit) {
         if (pending != null) return
         pending = source
         actionError = null
+        failedPlay = null
         scope.launch {
             try {
-                action()
+                // A stale row can survive until Compose sees the new sign-in. Never adopt
+                // its replacement account, even when both libraries use the same IDs.
+                val current = repository.currentSession()
+                if (owner != null && !owner.isSameSession(current)) {
+                    actionError = "Sign-in changed. Open New Chapters again."
+                    return@launch
+                }
+                action(owner ?: current)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                actionError = error.userMessage("Could not update new chapters")
             } finally {
                 pending = null
             }
@@ -210,8 +307,66 @@ internal fun NewChaptersScreen(
             runCatching { onPlay(entries) }
                 .onFailure {
                     if (it is CancellationException) throw it
+                    failedPlay = entries.toList() to source
                     actionError = it.message ?: "Could not play that chapter"
                 }
+        }
+    }
+
+    fun retry() {
+        val failed = failedPlay
+        if (failed == null) {
+            refresh()
+            return
+        }
+        val (entries, source) = failed
+        val current = state.rows.associateBy { it.id }
+        val selected = entries.mapNotNull { old -> current[old.id]?.takeIf { it.alertTarget() == old.alertTarget() } }
+        if (selected.size == entries.size) {
+            play(selected, source)
+        } else {
+            // A refresh may have replaced some of the rows. Do not silently substitute
+            // another episode or skip the beginning of a serial on a retry.
+            failedPlay = null
+            actionError = "These updates changed. Choose a chapter to play."
+        }
+    }
+
+    // The account-wide endpoint clears anything ready when the server receives the request.
+    // Send only the reviewed IDs. Other books may finish converting while the dialog is open.
+    suspend fun dismissNotices(ids: Set<Int>, actionOwner: SessionState) {
+        val removed = mutableSetOf<Int>()
+        var failure: String? = null
+        try {
+            try {
+                for (id in ids) {
+                    if (!actionOwner.isSameSession(repository.currentSession())) return
+                    try {
+                        if (repository.dismissChapterNotification(id, actionOwner)) removed += id
+                        else failure = "Could not dismiss that chapter"
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        failure = error.message ?: "Could not dismiss that chapter"
+                    }
+                }
+            } finally {
+                // Leaving this screen can cancel the next request. Keep the acknowledged
+                // removals in the account's own list and its existing Android notification.
+                state.removeNotices(removed)
+                NewChapterNotifier(context).removeNotices(actionOwner, removed)
+            }
+            if (!actionOwner.isSameSession(repository.currentSession())) return
+            failure?.let {
+                actionError = if (ids.size == 1) it else "Cleared ${removed.size} of ${ids.size} updates. $it"
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            actionError = error.userMessage("Could not clear the ready chapters")
+        } finally {
+            // A closed connection can still mean the server applied the change.
+            state.refreshRequest += 1
         }
     }
 
@@ -222,20 +377,7 @@ internal fun NewChaptersScreen(
             confirmingClear = true
             return
         }
-        runAction(NoticeAction.Clear) {
-            try {
-                if (!repository.dismissReadChapterNotifications()) {
-                    actionError = "Could not clear the ready chapters"
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                actionError = failure.message ?: "Could not clear the ready chapters"
-            } finally {
-                // A failed connection can still mean the server applied the clear.
-                state.refreshRequest += 1
-            }
-        }
+        runAction(NoticeAction.Clear) { dismissNotices(readyIds, it) }
     }
 
     if (confirmingClear) {
@@ -243,7 +385,7 @@ internal fun NewChaptersScreen(
             onDismissRequest = { confirmingClear = false },
             containerColor = AarisColor.BgRaise,
             title = { Text("Clear $readyCount ready updates?") },
-            text = { Text("This clears ready updates across all books. You can’t undo this.") },
+            text = { Text("This clears the $readyCount ready updates shown across all books. New arrivals stay here. You can’t undo this.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmingClear = false
@@ -258,6 +400,7 @@ internal fun NewChaptersScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     val searching = filterable && (searchOpen || query.isNotEmpty())
     var focusSearch by remember { mutableStateOf(false) }
+    val visibleError = actionError ?: state.pageError ?: state.error
 
     // Keep the summary and controls in the scrolling list. Even a small phone should
     // show several distinct books before the first swipe.
@@ -267,12 +410,33 @@ internal fun NewChaptersScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // An action can fail at the very bottom of a long book. Put the notice before
+        // even the cover so scrollToItem(0) always reveals the message and recovery.
+        if (!state.isUnsupported && visibleError != null) {
+            item(key = "notice-error") {
+                Column {
+                    Text(
+                        text = visibleError,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    ErrorDetails(details = lastErrorDetailsFor(visibleError))
+                    TextButton(
+                        onClick = ::retry,
+                        enabled = idle && (!state.isLoading || failedPlay != null),
+                        modifier = Modifier.heightIn(min = MinTouchTargetSize),
+                    ) {
+                        Text(if (failedPlay == null) "Refresh" else "Retry Play")
+                    }
+                }
+            }
+        }
         if (detail != null && state.loadedOnce && !state.isUnsupported) {
             item(key = "book-${detail.key}") {
                 BookUpdateHeader(
                     group = detail,
                     pending = pending,
-                    playEnabled = idle && !state.hasOlderPages,
+                    playEnabled = idle && state.canPlayGroup,
                     onPlayNew = { play(detail.playable, NoticeAction.PlayNew(detail.key)) },
                     onOpen = { open(detail.entries.first(), NoticeAction.OpenBook(detail.key)) },
                 )
@@ -346,8 +510,7 @@ internal fun NewChaptersScreen(
                         ) {
                             NoticeFilter(if (largeText) "All" else "All books", !readyOnly, narrow) { readyOnly = false }
                             NoticeFilter("Playable", readyOnly, narrow) { readyOnly = true }
-                            // The server clears the whole account. Never imply it only applies
-                            // to one search result or the currently selected book.
+                            // Clear is for the reviewed list, never a filtered view.
                             if (canClearReady()) {
                                 ClearReadyButton(readyCount, pending) { clearReady() }
                             }
@@ -369,19 +532,6 @@ internal fun NewChaptersScreen(
                 )
             }
         } else {
-            val visibleError = actionError ?: state.pageError ?: state.error
-            visibleError?.let {
-                item {
-                    Column {
-                        Text(it, color = MaterialTheme.colorScheme.error)
-                        ErrorDetails(details = lastErrorDetailsFor(it))
-                        TextButton(onClick = ::refresh, enabled = idle && !state.isLoading) {
-                            Text("Retry")
-                        }
-                    }
-                }
-            }
-
             if (!state.loadedOnce && state.isLoading) {
                 item { MetaText("Loading new chapters…", color = AarisColor.Muted) }
             } else if (!state.loadedOnce && state.error != null) {
@@ -394,7 +544,7 @@ internal fun NewChaptersScreen(
                         message = if (selectedKey != null) "No more updates for this book"
                         else chapterNotificationsEmptyNote(followsAnything = state.followsAnything != false),
                         actionLabel = "Refresh",
-                        onAction = if (idle && !state.isLoading) ::refresh else null,
+                        onAction = if (idle && !state.isLoading && visibleError == null) ::refresh else null,
                     )
                 }
             } else if (detail == null) {
@@ -411,13 +561,15 @@ internal fun NewChaptersScreen(
                         group = book,
                         pending = pending,
                         narrow = narrow,
-                        playEnabled = idle && !state.hasOlderPages,
+                        playEnabled = idle && state.canPlayGroup,
                         onPlayNew = { play(book.playable, NoticeAction.PlayNew(book.key)) },
                         onOpen = { if (pending == null) onSelectBook(book.key) },
                     )
                 }
             } else {
                 items(detail.entries, key = { it.id }) { entry ->
+                    val chapterId = entry.chapter.id
+                    val offer = if (entry.playable && chapterId > 0) queue?.offer(chapterId) else null
                     NewChapterRow(
                         entry = entry,
                         pending = pending,
@@ -425,13 +577,27 @@ internal fun NewChaptersScreen(
                         // on this screen as an inline error instead of vanishing (#348).
                         onPlay = { play(listOf(entry), NoticeAction.Play(entry.id)) },
                         onOpen = { open(entry, NoticeAction.Open(entry.id)) },
+                        queueOffer = offer,
+                        onQueue = if (offer != null && queue != null && onOpenQueue != null) {
+                            {
+                                runAction(NoticeAction.Queue(entry.id)) { actionOwner ->
+                                    if (offer != queue.offer(chapterId)) return@runAction
+                                    when (offer) {
+                                        QueueOffer.Checking -> Unit
+                                        QueueOffer.Retry -> queue.refresh(actionOwner)
+                                        QueueOffer.View, QueueOffer.Added -> onOpenQueue()
+                                        QueueOffer.Add -> queue.add(chapterId, actionOwner)
+                                    }
+                                }
+                            }
+                        } else null,
                         // The same route as "Convert again" on the fiction screen (#350), offered
                         // only on a row whose chapter actually failed: a stalled row can also be an
                         // excluded chapter, which the server answers with a 409.
                         onRetry = if (library.chapterMaintenance && entry.canRetryConversion) {
                             {
-                                runAction(NoticeAction.Retry(entry.id)) {
-                                    runCatching { repository.retryChapter(entry.chapter.id) }
+                                runAction(NoticeAction.Retry(entry.id)) { actionOwner ->
+                                    runCatching { repository.retryChapter(entry.chapter.id, owner = actionOwner) }
                                         .onSuccess { result ->
                                             if (result == null) {
                                                 actionError = "This server cannot retry conversions"
@@ -453,17 +619,7 @@ internal fun NewChaptersScreen(
                             null
                         },
                         onDismiss = {
-                            runAction(NoticeAction.Dismiss(entry.id)) {
-                                runCatching { repository.dismissChapterNotification(entry.id) }
-                                    .onSuccess { dismissed ->
-                                        if (dismissed) state.refreshRequest += 1
-                                        else actionError = "Could not dismiss that chapter"
-                                    }
-                                    .onFailure {
-                                        if (it is CancellationException) throw it
-                                        actionError = it.message ?: "Could not dismiss that chapter"
-                                    }
-                            }
+                            runAction(NoticeAction.Dismiss(entry.id)) { dismissNotices(setOf(entry.id), it) }
                         },
                     )
                 }
@@ -770,6 +926,8 @@ private fun NewChapterRow(
     onPlay: () -> Unit,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
+    queueOffer: QueueOffer?,
+    onQueue: (() -> Unit)?,
     pending: NoticeAction?,
     onRetry: (() -> Unit)? = null,
 ) {
@@ -831,6 +989,23 @@ private fun NewChapterRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onQueue != null && queueOffer != null) {
+                    if (queueOffer == QueueOffer.Added) MetaText("Added to queue", color = AarisColor.Accent)
+                    TextButton(
+                        onClick = onQueue,
+                        enabled = enabled && queueOffer != QueueOffer.Checking,
+                        modifier = Modifier.heightIn(min = MinTouchTargetSize),
+                    ) {
+                        Text(
+                            when (queueOffer) {
+                                QueueOffer.Checking -> "Checking queue…"
+                                QueueOffer.Retry -> "Retry queue"
+                                QueueOffer.View, QueueOffer.Added -> "View queue"
+                                QueueOffer.Add -> if (pending == NoticeAction.Queue(entry.id)) "Adding…" else "Add to queue"
+                            },
+                        )
+                    }
+                }
                 if (onRetry != null) {
                     TextButton(
                         onClick = onRetry,

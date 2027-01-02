@@ -1797,6 +1797,7 @@ data class ChapterNotificationEntry(
     val kind: String = "chapter",
     @param:Json(name = "backlog_seconds") val backlogSeconds: Double? = null,
     val message: String? = null,
+    @param:Json(name = "ready_at") val readyAt: String? = null,
 )
 
 data class ChapterNotificationFiction(

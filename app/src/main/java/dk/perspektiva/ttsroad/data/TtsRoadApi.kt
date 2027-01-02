@@ -426,10 +426,6 @@ interface TtsRoadApi {
     @POST("api/mobile/notifications/{notification_id}/dismiss")
     suspend fun dismissChapterNotification(@Path("notification_id") notificationId: Int)
 
-    /** Clears everything that plays, and deliberately nothing that does not. */
-    @POST("api/mobile/notifications/dismiss-read")
-    suspend fun dismissReadChapterNotifications()
-
     @GET("api/mobile/logs")
     suspend fun serverLogs(
         @Query("limit") limit: Int,
