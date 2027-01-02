@@ -137,10 +137,14 @@ internal suspend fun autoDownloadNewlyReady(
         val repository = ServiceLocator.repository(context)
         val downloads = ServiceLocator.offlineDownloads(context)
         for ((fictionId, wanted) in targets) {
-            val chapters = repository.chapters(fictionId, playableOnly = true).chapters
+            val response = repository.chapters(fictionId, playableOnly = true)
+            if (!stillOwns() || response.fiction.id != fictionId) return
+            ServiceLocator.libraryCache(context).rememberDownloadedChapters(session, response)
             if (!stillOwns()) return
+            val chapters = response.chapters
             // Media3's manager is used from the main thread everywhere else; the job runs on IO.
             withContext(Dispatchers.Main) {
+                if (!stillOwns()) return@withContext
                 downloads.download(
                     newChaptersToDownload(chapters, wanted, downloads.downloads.value),
                     session.serverUrl,

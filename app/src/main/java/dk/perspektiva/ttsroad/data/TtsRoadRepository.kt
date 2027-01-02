@@ -482,6 +482,14 @@ class TtsRoadRepository(
     /** The session API calls are currently made as. */
     suspend fun currentSession(): SessionState = tokenStore.current()
 
+    /** Serialize the final offline metadata write with sign-in, expiry and sign-out. The poll
+     * fetches and prepares everything first. This block only touches local storage. */
+    internal suspend fun saveDownloadedBookMetadataIfCurrent(owner: SessionState, write: () -> Unit) {
+        sessionMutation.withLock {
+            if (owner.isLoggedIn && owner.isSameSession(currentSession())) write()
+        }
+    }
+
     private suspend fun clearEndedSession(end: SessionEnd) {
         tokenStore.clearToken()
         invalidateListeningStats()

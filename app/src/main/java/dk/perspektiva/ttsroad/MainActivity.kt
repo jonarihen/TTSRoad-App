@@ -160,6 +160,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.core.ServiceLocator
@@ -338,6 +339,7 @@ import dk.perspektiva.ttsroad.player.jumpBackOptions
 import dk.perspektiva.ttsroad.player.excerptAt
 import dk.perspektiva.ttsroad.player.HistorySnapshot
 import dk.perspektiva.ttsroad.player.jumpBackTo
+import dk.perspektiva.ttsroad.player.reloadMoment
 import dk.perspektiva.ttsroad.player.breadcrumbSnapshot
 import dk.perspektiva.ttsroad.player.mergeBreadcrumbs
 import dk.perspektiva.ttsroad.player.SleepTimeMatch
@@ -378,6 +380,7 @@ import dk.perspektiva.ttsroad.update.UpdatePreferences
 import dk.perspektiva.ttsroad.update.UpdateState
 import dk.perspektiva.ttsroad.update.shouldAnnounceUpdate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -913,6 +916,7 @@ internal fun MainScaffold(
                     session = session,
                     repository = repository,
                     playerState = playerState,
+                    onOpenFiction = { onScreenChange(AppScreen.Fiction(it)) },
                     onOpenPlayer = { onScreenChange(AppScreen.Player) },
                     onOpenBookmarks = { onScreenChange(AppScreen.Bookmarks) },
                     onOpenPronunciationReports = {
@@ -966,6 +970,8 @@ internal fun MainScaffold(
                     skipIntervalMs = skipIntervalMs,
                     onOpenReader = { onScreenChange(it) },
                     onOpenQueue = { onScreenChange(AppScreen.Queue) },
+                    onOpenFiction = { onScreenChange(AppScreen.Fiction(it)) },
+                    onOpenHome = { onRootChange(AppRoot.Home) },
                     playedAfterJump = playedAfterJump,
                     onOpenGapBook = openGapBook,
                     onUnmarkOffer = { playedAfterJump = it },
@@ -3264,6 +3270,8 @@ private fun PlayerScreen(
     onOpenReader: (AppScreen.Reader) -> Unit,
     onOpenQueue: () -> Unit,
     onOpenGapBook: (() -> Unit)?,
+    onOpenFiction: (FictionSummary) -> Unit,
+    onOpenHome: () -> Unit,
     playedAfterJump: Map<Int, Set<Int>>,
     onUnmarkOffer: (Map<Int, Set<Int>>) -> Unit,
 ) {
@@ -3277,12 +3285,14 @@ private fun PlayerScreen(
         ?.let { TtsRoadMediaIds.chapterId(it.mediaId) }
     val historyStore = remember { ServiceLocator.playbackHistory(context) }
     val history by historyStore.snapshots.collectAsStateWithLifecycle()
-    // Breadcrumbs the account recorded elsewhere — the browser, or another phone. Fetched when the
-    // sheet is opened rather than on every player composition: it is a request, and it is only ever
-    // read by that sheet. A failure leaves the local trail on its own, which is what this always was.
+    // A fresh device may have account history before it has recorded a local moment.
     var remoteBreadcrumbs by remember { mutableStateOf<List<HistorySnapshot>>(emptyList()) }
+    var historyLoading by remember { mutableStateOf(false) }
+    var historyError by remember { mutableStateOf<String?>(null) }
+    var historyRequest by remember { mutableIntStateOf(0) }
     val jumpBackOptions = remember(history, remoteBreadcrumbs) {
-        jumpBackOptions(mergeBreadcrumbs(history, remoteBreadcrumbs), System.currentTimeMillis())
+        val trail = mergeBreadcrumbs(history, remoteBreadcrumbs)
+        jumpBackOptions(trail, System.currentTimeMillis()).ifEmpty { listOfNotNull(trail.lastOrNull()) }
     }
     val sleepTimer = remember { ServiceLocator.sleepTimer() }
     val sleepTimerState by sleepTimer.state.collectAsStateWithLifecycle()
@@ -3300,11 +3310,19 @@ private fun PlayerScreen(
     var showJumpBack by remember { mutableStateOf(false) }
     // The player crops its artwork to the room it has (#564); this is the whole of it.
     var showCover by remember { mutableStateOf(false) }
-    LaunchedEffect(showJumpBack) {
-        if (!showJumpBack) return@LaunchedEffect
-        remoteBreadcrumbs = runCatching {
-            repository.breadcrumbs().orEmpty().mapNotNull { breadcrumbSnapshot(it) }
-        }.getOrDefault(emptyList())
+    LaunchedEffect(showJumpBack, capabilities.bookmarks, historyRequest) {
+        if (!showJumpBack || !capabilities.bookmarks) return@LaunchedEffect
+        historyLoading = true
+        historyError = null
+        try {
+            remoteBreadcrumbs = repository.breadcrumbs().orEmpty().mapNotNull { breadcrumbSnapshot(it) }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            historyError = "Could not load account history. Saved moments on this phone still work."
+        } finally {
+            historyLoading = false
+        }
     }
     var showSleepTimer by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
@@ -3365,7 +3383,16 @@ private fun PlayerScreen(
             onDismiss = { showCover = false },
         )
     }
-    PlayerScreenBody(
+    if (!playerState.hasMedia) {
+        ColdPlayer(
+            padding = padding,
+            repository = repository,
+            canJumpBack = jumpBackOptions.isNotEmpty() || capabilities.bookmarks,
+            onOpenBook = onOpenFiction,
+            onHome = onOpenHome,
+            onHistory = { showJumpBack = true },
+        )
+    } else PlayerScreenBody(
         playerState = playerState,
         skipIntervalMs = skipIntervalMs,
         sleepTimerState = sleepTimerState,
@@ -3373,7 +3400,7 @@ private fun PlayerScreen(
         canRead = playingChapterId != null && (capabilities.readAlong || canReadPinned(repository, playingChapterId)),
         canBookmark = capabilities.bookmarks && playingChapterId != null,
         canReportPronunciation = capabilities.pronunciationReports && playingChapterId != null,
-        canJumpBack = jumpBackOptions.isNotEmpty(),
+        canJumpBack = jumpBackOptions.isNotEmpty() || capabilities.bookmarks,
         canOpenQueue = capabilities.queue,
         bookmarkMarkers = markers,
         onOpenCover = if (ServerUrls.resolveCoverOrNull(playerState.coverImageUrl, LocalServerUrl.current) != null) {
@@ -3717,7 +3744,7 @@ private fun PlayerScreen(
             jumpError = null
             scope.launch {
                 val failure = jumpBackAndOffer(snap, history, onUnmarkOffer) {
-                    jumpToSnapshot(it, playbackController, repository)
+                    jumpToSnapshot(context, it, playbackController, repository)
                 }
                 jumping = false
                 if (failure == null) {
@@ -3801,6 +3828,14 @@ private fun PlayerScreen(
                             color = AarisColor.Muted,
                             modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
                         )
+                        when {
+                            historyLoading -> MetaText("Checking account history…")
+                            historyError != null -> {
+                                MetaText(historyError.orEmpty())
+                                TextButton(onClick = { historyRequest++ }) { Text("Retry") }
+                            }
+                            jumpBackOptions.isEmpty() -> MetaText("No listening history yet.")
+                        }
                     }
                 }
                 itemsIndexed(
@@ -3850,27 +3885,45 @@ private fun PlayerScreen(
 }
 
 /**
- * Fast path: seek within the loaded queue. Otherwise (queue was cleared — e.g. a
- * sleep-tracker stopped playback overnight) reload the fiction and start at the exact
- * historical position.
+ * A streaming queue cannot prove a chapter is available on a disconnected phone.
+ * Check network state once for both the fast seek and any replacement queue.
  */
 private suspend fun jumpToSnapshot(
+    context: android.content.Context,
     snap: HistorySnapshot,
     playbackController: PlaybackController,
     repository: TtsRoadRepository,
-): String? = jumpBackTo(
-    snap,
-    seekInQueue = playbackController::seekToMediaId,
-    reload = { target ->
-        val resp = repository.chapters(target.fictionId, playableOnly = false)
-        playbackController.playQueue(
-            chapters = resp.chapters,
-            startChapterId = target.chapterId,
-            fiction = resp.fiction,
-            startPositionMsOverride = target.positionMs,
-        )
-    },
-)
+): String? {
+    val connected = context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null
+    return jumpBackTo(
+        snap,
+        seekInQueue = playbackController::seekToMediaId,
+        connected = connected,
+        reload = { target ->
+            val session = repository.currentSession()
+            val local = ServiceLocator.libraryCache(context)
+            val plan = reloadMoment(
+                target = target,
+                connected = connected,
+                load = { repository.chapters(it, playableOnly = false) },
+                saved = { local.savedBooks(session, listOf(it)).singleOrNull() },
+                downloads = {
+                    val index = ServiceLocator.offlineDownloads(context).downloads
+                    // Media3 loads its index asynchronously after a cold start.
+                    index.value.ifEmpty { withTimeoutOrNull(2_000L) { index.first { it.isNotEmpty() } }.orEmpty() }
+                },
+            )
+            playbackController.playQueue(
+                chapters = plan.chapters,
+                startChapterId = plan.chapterId,
+                fiction = plan.fiction,
+                startPositionMsOverride = plan.positionMs,
+                expectedSession = session,
+                offlineGap = plan.gap,
+            )
+        },
+    )
+}
 
 /**
  * Put back the played marks made while the listener was asleep (#342), in one request.
@@ -3949,6 +4002,7 @@ private fun ListeningScreen(
     session: SessionState,
     repository: TtsRoadRepository,
     playerState: PlayerUiState,
+    onOpenFiction: (FictionSummary) -> Unit,
     onOpenPlayer: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenPronunciationReports: () -> Unit,
@@ -3972,6 +4026,7 @@ private fun ListeningScreen(
         padding = padding,
         hasMedia = playerState.hasMedia,
         hasHistory = hasHistory,
+        onThisPhone = { OnThisPhone(session, playerState, onOpenFiction, onOpenPlayer) },
         canOpenQueue = capabilities.queue,
         canOpenBookmarks = capabilities.bookmarks,
         canOpenPronunciationReports = capabilities.pronunciationReports,
@@ -4013,6 +4068,7 @@ internal fun ListeningScreenBody(
     onOpenStats: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
     onOpenNewChapters: () -> Unit = {},
+    onThisPhone: @Composable () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -4034,15 +4090,17 @@ internal fun ListeningScreenBody(
                 title = when {
                     hasMedia -> "Now playing"
                     hasHistory -> "Player and jump back"
+                    canOpenBookmarks -> "Listening history"
                     else -> "Player"
                 },
                 description = when {
                     hasMedia -> "Return to the current chapter"
                     hasHistory -> "Pick up from a recent listening position"
+                    canOpenBookmarks -> "Jump back to a position from another device"
                     else -> "Start a chapter from Home or Browse"
                 },
                 icon = R.drawable.ic_headphones,
-                enabled = hasMedia || hasHistory,
+                enabled = hasMedia || hasHistory || canOpenBookmarks,
                 onClick = onOpenPlayer,
             )
             if (canOpenQueue) {
@@ -4054,6 +4112,7 @@ internal fun ListeningScreenBody(
                 DestinationRow("Bookmarks", "Saved moments from all your books", R.drawable.ic_saved, onClick = onOpenBookmarks)
             }
         }
+        onThisPhone()
         AarisCard(Modifier.fillMaxWidth()) {
             DestinationRow(
                 "Listening stats", "Time listened and books finished", R.drawable.ic_stats,
@@ -4132,7 +4191,7 @@ private fun SettingsDestination(category: SettingsCategory, onClick: () -> Unit)
 }
 
 @Composable
-private fun DestinationRow(
+internal fun DestinationRow(
     title: String,
     description: String,
     icon: Int,

@@ -14,6 +14,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** Local metadata with the listener's most recent known stopped status. */
+internal data class SavedBook(val fiction: FictionSummary, val chapters: List<ChapterSummary>, val ending: BookEnding?)
+
 /**
  * A loaded thing, plus whether it is currently being reloaded.
  *
@@ -103,6 +106,7 @@ class LibraryCache(
 
     private val libraryMutex = Mutex()
     private val browseAllMutex = Mutex()
+    private val savedEndingsMutex = Mutex()
     private val chapterMutexes = mutableMapOf<Int, Mutex>()
 
     private fun chapterMutex(fictionId: Int): Mutex =
@@ -153,12 +157,70 @@ class LibraryCache(
         val former = formerAccountKeys()
         return runCatching {
             withContext(Dispatchers.IO) {
-                // A book opened only in Android Auto still has a useful offline chapter list.
-                // Prefer the full copy when present so the playable subset never hides a row.
-                store.read(key, fictionId, playableOnly = false, formerKeys = former)
-                    ?: store.read(key, fictionId, playableOnly = true, formerKeys = former)
+                store.readForPhone(key, fictionId, former)
             }
         }.getOrNull()
+    }
+
+    /** Preserve metadata alongside the audio queued by the background chapter poll. */
+    internal suspend fun rememberDownloadedChapters(session: SessionState, response: ChaptersResponse) {
+        val store = chapterLists ?: return
+        if (!session.isLoggedIn || !session.isSameSession(repository.currentSession())) return
+        val key = accountKey() ?: return
+        withContext(Dispatchers.IO) {
+            repository.saveDownloadedBookMetadataIfCurrent(session) {
+                store.write(key, response.fiction.id, playableOnly = true, response = response)
+            }
+        }
+    }
+
+    /** Local-only. No network lookup per book when opening Listening or reloading a historical seek. */
+    internal suspend fun savedBooks(session: SessionState, ids: Collection<Int>): List<SavedBook> {
+        val store = chapterLists ?: return emptyList()
+        if (!session.isLoggedIn || !session.isSameSession(repository.currentSession())) return emptyList()
+        val key = accountKey() ?: return emptyList()
+        val former = formerAccountKeys()
+        val positions = unsentPositions(true)
+        val shelf = readSnapshot()?.library
+        val result = withContext(Dispatchers.IO) {
+            val endings = store.readEndings(key, former)
+            ids.distinct().mapNotNull { id ->
+                val saved = store.readForPhone(key, id, former)?.response ?: return@mapNotNull null
+                if (saved.fiction.id != id) return@mapNotNull null
+                val card = shelf?.continueListening?.firstOrNull { it.resolvedFictionId == id }
+                val rows = saved.chapters.withUnsent(positions.forBook(id)).withNewerContinue(id, card)
+                SavedBook(saved.fiction, rows, endings[id])
+            }
+        }
+        return if (session.isSameSession(repository.currentSession())) result else emptyList()
+    }
+
+    /** Bounded Stopped shelves only confirm the rows they contain. Older choices may be beyond the limit. */
+    internal suspend fun rememberStoppedBooks(owner: SessionState, shelves: LibraryEndings) {
+        val known = buildMap {
+            for (ending in BookEnding.entries) {
+                for (book in shelves.books(ending)) book.fictionId?.let { put(it, ending) }
+            }
+        }
+        if (known.isNotEmpty()) updateSavedEndings(owner) { it + known }
+    }
+
+    private suspend fun updateSavedEndings(
+        owner: SessionState,
+        change: (Map<Int, BookEnding>) -> Map<Int, BookEnding>,
+    ) {
+        val store = chapterLists ?: return
+        val key = accountKey() ?: return
+        val former = formerAccountKeys()
+        if (!owner.isLoggedIn || !owner.isSameSession(repository.currentSession())) return
+        // Keep a follow made while a browse result is being written as the final verdict.
+        savedEndingsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                repository.saveDownloadedBookMetadataIfCurrent(owner) {
+                    store.updateEndings(key, former, change)
+                }
+            }
+        }
     }
 
     private suspend fun LibraryResponse.withPositions(offline: Boolean): LibraryResponse =
@@ -315,7 +377,13 @@ class LibraryCache(
     }
 
     private suspend fun refreshedBrowseAll(): LibraryResponse = browseAllMutex.withLock {
+        val owner = repository.currentSession()
         val refreshed = repository.browseLibrary(_browseAll.value.value, browseAllCursor)
+        refreshed.browseEndings?.let { endings ->
+            val known = refreshed.fictions.mapTo(mutableSetOf()) { it.id }
+            // A removed Never again book may still have downloaded audio on this phone.
+            updateSavedEndings(owner) { (it - known) + endings }
+        }
         browseAllCursor = refreshed.serverTime ?: browseAllCursor
         refreshed
     }
@@ -362,6 +430,16 @@ class LibraryCache(
                 )
             },
         )
+        if (following || ending != null || removed) {
+            val state = chapterState(fictionId)
+            scope.launch {
+                val owner = repository.currentSession()
+                if (chapterStates[fictionId] !== state) return@launch
+                updateSavedEndings(owner) { current ->
+                    if (following || ending == null) current - fictionId else current + (fictionId to ending)
+                }
+            }
+        }
         // Following hides any previous Hunt verdict. Unfollowing can uncover it, and an
         // existing Never again takes precedence even after a DNF. Recheck those cases and
         // restart any overlapping pull that could otherwise roll back this tap.

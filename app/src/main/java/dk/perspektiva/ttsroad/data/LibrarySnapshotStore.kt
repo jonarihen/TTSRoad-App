@@ -25,6 +25,12 @@ data class StoredLibrary(
     val library: LibraryResponse = LibraryResponse(),
 )
 
+/** The service tracks the next delta cursor separately. A cursor-only poll does not rewrite
+ * the shared file, so keep the content's original timestamp in memory as well. Otherwise
+ * it can outrank a later local correction that retained the saved shelf's original age. */
+internal fun LibraryResponse?.withRefreshedContents(response: LibraryResponse): LibraryResponse =
+    if (this != null && copy(serverTime = response.serverTime) == response) this else response
+
 /**
  * Home and the media service share a file but keep separate in-memory shelves.
  * Adopt the whole newer shelf, including removals. When a server supplies no
