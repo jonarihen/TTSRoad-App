@@ -125,6 +125,36 @@ class ListeningStateBackupTest {
     }
 
     @Test
+    fun `a Hunt-only merge lists both additions and profile changes without the profile`() {
+        val summary = listeningStateImportSummary(
+            mapOf("hunt" to mapOf(
+                "fictions_added" to 3.0, "changes_added" to 4, "profile_restored" to true,
+                "notes" to "private", "other" to 123,
+            )),
+        )
+        assertEquals("Restore complete. 3 Hunt books added, 4 Hunt changes added, Hunt profile updated.", summary)
+        assertEquals(
+            "Restore complete. Hunt profile updated.",
+            listeningStateImportSummary(mapOf("hunt" to mapOf("profile_restored" to true))),
+        )
+    }
+
+    @Test
+    fun `a repeat Hunt profile and missed chapters explain what was kept`() {
+        val summary = listeningStateImportSummary(
+            mapOf(
+                "chapters_missing" to 1, "playback_restored" to 2, "bookmarks_skipped_full" to 1,
+                "hunt" to mapOf("fictions_added" to 0, "changes_added" to 1, "profile_restored" to false),
+            ),
+        )
+        assertEquals(
+            "Restore complete. 1 chapter unavailable, 2 positions restored, 1 bookmark skipped because the account is full, " +
+                "1 Hunt change added, Hunt profile unchanged.",
+            summary,
+        )
+    }
+
+    @Test
     fun `a restore that changed nothing says so plainly`() {
         assertTrue(
             listeningStateImportSummary(mapOf("positions" to 0.0)).contains("Nothing in that file"),

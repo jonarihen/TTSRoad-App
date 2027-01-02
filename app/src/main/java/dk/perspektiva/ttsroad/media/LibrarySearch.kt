@@ -42,13 +42,19 @@ internal fun scoreFiction(fiction: FictionSummary, query: String): Int {
     if (tokens.isEmpty()) return 0
     val needle = tokens.joinToString(" ")
     val title = normalize(fiction.title)
+    val phrase = normalize(query)
+    val requested = phrase.removePrefix("play ").removePrefix("listen to ")
+        .removePrefix("resume ").removePrefix("continue ")
+    val titleWords = queryTokens(title).joinToString(" ")
     val author = fiction.author?.let(::normalize).orEmpty()
     val tags = fiction.tags.map(::normalize)
 
     return when {
-        title == needle -> 100
-        title.startsWith(needle) -> 80
-        title.contains(needle) -> 70
+        title == phrase -> 110
+        title == requested -> 100
+        titleWords == needle -> 90
+        titleWords.startsWith(needle) -> 80
+        titleWords.contains(needle) -> 70
         // Every spoken word appears in the title, in any order: "aether ashes" still finds it.
         tokens.all { token -> title.split(' ').any { it.startsWith(token) } } -> 60
         author == needle -> 50
@@ -73,12 +79,12 @@ fun searchFictions(fictions: List<FictionSummary>, query: String): List<FictionS
  * Requires a title-level hit: starting an unrelated book because it happened to share a tag with a
  * misheard query is worse than admitting the query failed.
  */
-fun resolveSpokenFiction(fictions: List<FictionSummary>, query: String): FictionSummary? =
-    fictions
-        .map { it to scoreFiction(it, query) }
-        .filter { it.second >= 60 }
-        .maxByOrNull { it.second }
-        ?.first
+fun resolveSpokenFiction(fictions: List<FictionSummary>, query: String): FictionSummary? {
+    val matches = fictions.map { it to scoreFiction(it, query) }
+    val best = matches.maxOfOrNull { it.second }?.takeIf { it >= 60 } ?: return null
+    // Shelf order cannot settle a tie for a driver. The browse results still show both.
+    return matches.singleOrNull { it.second == best }?.first
+}
 
 /** Chapters whose title matches [query], for the car's search results list. */
 fun searchChapters(chapters: List<ChapterSummary>, query: String): List<ChapterSummary> {

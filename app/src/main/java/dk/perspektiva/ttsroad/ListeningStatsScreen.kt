@@ -23,9 +23,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +51,8 @@ import dk.perspektiva.ttsroad.ui.MetaHeading
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.ThinProgress
 import java.util.Date
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 
 /**
  * Listening statistics (#117).
@@ -83,33 +84,35 @@ internal fun ListeningStatsScreen(
     onOpenWrapped: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
+    var weeks by remember { mutableIntStateOf(DefaultActivityWeeks) }
+    var attempt by remember { mutableIntStateOf(0) }
     var stats by remember { mutableStateOf<ListeningStats?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var weeks by remember { mutableStateOf(DefaultActivityWeeks) }
 
-    fun load() {
-        scope.launch {
-            isLoading = true
-            error = null
-            runCatching { repository.listeningStats(weeks) }
-                // A null body is the capability gate answering, which the section below already has
-                // its own words for. It must not be mistaken for an account with nothing on it.
-                .onSuccess { stats = it?.stats }
-                .onFailure { error = it.message ?: "Could not load your listening statistics" }
-            isLoading = false
-        }
-    }
-
-    // Keyed on the capability so a server discovered after this screen opened still loads, and one
-    // that cannot answer is never asked.
-    LaunchedEffect(capabilities.listeningStats, weeks) {
-        if (capabilities.listeningStats) {
-            // Last visit's figures for this range first; load() refreshes them (a 304 is nearly free).
-            repository.peekListeningStats(weeks)?.let { stats = it.stats }
-            load()
+    // One loading coroutine per selected range. A slow previous request must not be able to
+    // replace the new chart, clear its loading indicator or report a stale error.
+    LaunchedEffect(capabilities.listeningStats, weeks, attempt) {
+        if (!capabilities.listeningStats) return@LaunchedEffect
+        val requested = weeks
+        isLoading = true
+        error = null
+        try {
+            repository.peekListeningStats(requested)?.let {
+                ensureActive()
+                stats = it.stats
+            }
+            val response = repository.listeningStats(requested)
+            ensureActive()
+            stats = response?.stats
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ensureActive()
+            error = e.message ?: "Could not load your listening statistics"
+        } finally {
+            if (requested == weeks) isLoading = false
         }
     }
 
@@ -134,9 +137,15 @@ internal fun ListeningStatsScreen(
             stats = stats,
             isLoading = isLoading,
             error = error,
-            onRetry = ::load,
+            onRetry = { attempt++ },
             weeks = weeks,
-            onWeeksChange = { weeks = it },
+            onWeeksChange = { selected ->
+                if (selected != weeks) {
+                    // Keep the totals and range controls available while replacing the grid.
+                    stats = stats?.copy(activityWeeks = emptyList())
+                    weeks = selected
+                }
+            },
         )
     }
 }
@@ -171,13 +180,7 @@ internal fun AccountStatsSection(
         )
 
         isLoading && stats == null && error == null -> AarisCard {
-            ThinProgress(
-                fraction = 1f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                height = 2.dp,
-            )
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(16.dp).height(2.dp))
         }
 
         stats == null -> AarisCard {
@@ -213,7 +216,9 @@ internal fun AccountStatsSection(
             error?.let { MetaText(text = it, color = AarisColor.Danger) }
             ListeningTotalsCard(stats = stats)
             ListeningRhythmCard(context = context, stats = stats)
-            if (stats.activityWeeks.isNotEmpty()) ActivityGridCard(stats, weeks, onWeeksChange)
+            if (stats.activityWeeks.isNotEmpty() || onWeeksChange != null) {
+                ActivityGridCard(stats, weeks, onWeeksChange)
+            }
             if (stats.topFictions.isNotEmpty()) TopFictionsCard(fictions = stats.topFictions)
             if (stats.milestones.isNotEmpty()) MilestonesCard(milestones = stats.milestones)
         }
@@ -230,10 +235,15 @@ private fun ListeningTotalsCard(stats: ListeningStats) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            MetaText(text = "Time listened")
+            MetaText(text = "Audiobook time")
             Text(
                 text = stats.timeLabel.ifBlank { "0m" },
                 style = MaterialTheme.typography.headlineSmall,
+            )
+            MetaText(
+                text = "This total uses audiobook duration at normal speed and can include chapters " +
+                    "marked played. Wrapped counts marks separately when two or more chapters are marked together.",
+                color = AarisColor.Dim,
             )
             // Rendered exactly as sent. The yardstick and the multiplier are the server's, so the
             // phone and the browser cannot describe one total two different ways.
@@ -342,7 +352,10 @@ private fun ActivityGridCard(stats: ListeningStats, weeks: Int, onWeeksChange: (
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            MetaText(text = "Last ${listeningPlural(stats.activityWeeks.size, "week")}")
+            MetaText(
+                text = if (stats.activityWeeks.isEmpty()) "Activity"
+                else "Last ${listeningPlural(stats.activityWeeks.size, "week")}",
+            )
             if (onWeeksChange != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (option in ActivityRangeOptions) {
@@ -350,6 +363,7 @@ private fun ActivityGridCard(stats: ListeningStats, weeks: Int, onWeeksChange: (
                     }
                 }
             }
+            if (stats.activityWeeks.isEmpty()) return@Column
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),

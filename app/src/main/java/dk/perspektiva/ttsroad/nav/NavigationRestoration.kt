@@ -11,6 +11,14 @@ import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.notificationSessionKey
 
 /**
+ * The active listener owns the saved screens and their drafts. Keep this key in memory only.
+ * A password change rotates the token. Older servers without an instance ID are distinguished
+ * by address, even when the same username and numeric ID exist on two of them.
+ */
+internal val SessionState.navigationAccount
+    get() = Triple(username, userId, serverInstanceId ?: serverUrl)
+
+/**
  * Wait for the stored login before consuming saved state. A credential change while away
  * must never deliver a pending file or photo to another account. Only a digest is saved.
  */
@@ -18,7 +26,7 @@ import dk.perspektiva.ttsroad.notificationSessionKey
 internal fun rememberNavigationStack(session: SessionState?): MutableState<List<AppScreen>> {
     if (session?.isLoggedIn != true) return remember { mutableStateOf(rootBackStack) }
     val owner = remember(session.serverUrl, session.token) { notificationSessionKey(session) }
-    return rememberSaveable(session.username, session.serverInstanceId, stateSaver = backStackSaver(owner)) { mutableStateOf(rootBackStack) }
+    return rememberSaveable(session.navigationAccount, stateSaver = backStackSaver(owner)) { mutableStateOf(rootBackStack) }
 }
 
 internal fun backStackSaver(owner: String) = Saver<List<AppScreen>, ArrayList<String>>(

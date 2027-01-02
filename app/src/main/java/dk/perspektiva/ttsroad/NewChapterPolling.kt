@@ -191,8 +191,10 @@ internal suspend fun autoDownloadNewlyReady(
     processPendingDownloads(
         observed, session, store, stillOwns,
         load = { fictionId ->
-            val response = ServiceLocator.repository(context).chapters(fictionId, playableOnly = true)
-            check(response.fiction.id == fictionId)
+            val response = ServiceLocator.repository(context).chapters(fictionId, playableOnly = true, asSession = session)
+            check(response.fiction.id == fictionId && stillOwns())
+            ServiceLocator.libraryCache(context).rememberDownloadedChapters(session, response)
+            check(stillOwns())
             response.chapters
         },
         enqueue = { chapters, wanted ->

@@ -15,8 +15,12 @@ import com.google.common.util.concurrent.ListenableFuture
 import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.download.offlineStartIn
+import dk.perspektiva.ttsroad.player.SleepTimerAction
+import dk.perspektiva.ttsroad.player.SleepTimerController
 import dk.perspektiva.ttsroad.player.buildQueue
 import dk.perspektiva.ttsroad.player.playerUiStateOf
+import dk.perspektiva.ttsroad.player.waitingForAudio
+import dk.perspektiva.ttsroad.widget.toggleWidgetPlayback
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -94,6 +98,10 @@ class GrowingPlaybackQueueTest {
             index = startIndex.coerceAtLeast(0)
             position = startPositionMs
             state = Player.STATE_READY
+            return Futures.immediateVoidFuture()
+        }
+        override fun handleStop(): ListenableFuture<*> {
+            state = Player.STATE_IDLE
             return Futures.immediateVoidFuture()
         }
         override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
@@ -537,6 +545,70 @@ class GrowingPlaybackQueueTest {
         assertEquals(2, loads)
     }
 
+    @Test fun `terminal queues and explicit offline gaps never advertise waiting`() {
+        val missing = ChapterSummary(id = 2, fictionId = 1, displayNumber = 2.0)
+        for (items in listOf(
+            listOf(item(1, fiction = 0)),
+            listOf(item(1), item(2, fiction = 2)),
+            listOf(item(1).withOfflineGap(missing)),
+        )) {
+            val player = QueuePlayer(items)
+            player.index = items.lastIndex
+            player.state = Player.STATE_ENDED
+            player.publish()
+            assertTrue(player.playWhenReady)
+            assertFalse(playerUiStateOf(player, buildQueue(player)).canPause)
+        }
+    }
+
+    @Test fun `widget Pause, Stop and sleep expiry silence a late chapter even with a poll in flight`() = runTest {
+        for (action in listOf("widget", "stop", "timer")) {
+            val player = QueuePlayer(listOf(item(1)))
+            val late = CompletableDeferred<List<MediaItem>>()
+            var loads = 0
+            val queue = GrowingPlaybackQueue(
+                player, backgroundScope, { 1 },
+                { if (++loads == 1) listOf(item(1)) else late.await() },
+                { null }, { true },
+            )
+            queue.start()
+            testScheduler.runCurrent()
+            assertTrue(player.isPlaying)
+            player.state = Player.STATE_ENDED
+            player.publish()
+            org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+            testScheduler.runCurrent()
+            assertEquals("End event", 1, loads)
+            testScheduler.advanceTimeBy(15_000)
+            testScheduler.runCurrent()
+            assertEquals("First poll", 2, loads)
+            assertTrue(player.waitingForAudio)
+            assertFalse(player.isPlaying)
+            when (action) {
+                "widget" -> player.toggleWidgetPlayback()
+                "stop" -> player.stop()
+                "timer" -> {
+                    val timer = SleepTimerController()
+                    timer.armDuration(10 * 60_000L)
+                    timer.tick(0L, player.isPlaying, null, player.waitingForAudio)
+                    val expiry = timer.tick(
+                        SleepTimerController.PausedExpiryMs, player.isPlaying, null, player.waitingForAudio,
+                    )
+                    assertEquals(SleepTimerAction.Expire, expiry)
+                    player.pause()
+                }
+            }
+            assertFalse(player.waitingForAudio)
+            late.complete(listOf(item(1), item(2)))
+            testScheduler.advanceTimeBy(60_000)
+            testScheduler.runCurrent()
+            assertEquals(2, loads)
+            assertEquals(2, player.mediaItemCount)
+            assertEquals(0, player.seeks)
+            assertFalse(playerUiStateOf(player, buildQueue(player)).canPause)
+        }
+    }
+
     @Test fun `ended listener refreshes paused queue once and resumes appended successor on play`() = runTest {
         val player = QueuePlayer(listOf(item(1)))
         player.ready = false
@@ -591,6 +663,7 @@ class GrowingPlaybackQueueTest {
         assertEquals(1, saves)
         assertFalse(player.playWhenReady)
         val ui = playerUiStateOf(player, buildQueue(player))
+        assertFalse(ui.canPause)
         assertEquals(44, ui.offlineStartIn(1))
         assertNull(ui.offlineStartIn(2))
         assertTrue(requireNotNull(ui.error).contains("44"))
@@ -775,6 +848,40 @@ class GrowingPlaybackQueueTest {
         assertEquals(1, advances)
     }
 
+    @Test fun `an advanced chapter without a queue row resumes once at its saved position`() = runTest {
+        val player = QueuePlayer(listOf(item(1))).apply { state = Player.STATE_ENDED }
+        val chapter = dk.perspektiva.ttsroad.data.QueueItem(
+            id = null, chapterId = 3, fictionId = 2,
+            positionSeconds = 120.0, audioDuration = 600.0,
+            audio = AudioInfo(url = "/audio/book-b/0001.mp3"),
+        )
+        var pops = 0
+        val queue = GrowingPlaybackQueue(player, this, { 1 }, { id -> listOf(item(if (id == 1) 1 else 3, id)) },
+            { pops++; TtsRoadMediaItems.queueItem(chapter, "https://s") }, { true })
+
+        queue.refresh(true)
+        queue.refresh()
+        assertEquals(1, pops)
+        assertEquals("chapter:3", player.currentMediaItem!!.mediaId)
+        assertEquals(120_000L, player.position)
+        assertTrue(player.ready)
+    }
+
+    @Test fun `an ambiguous advance failure is reported once and never retried for the same end`() = runTest {
+        val player = QueuePlayer(listOf(item(1))).apply { state = Player.STATE_ENDED }
+        var pops = 0
+        var warnings = 0
+        val queue = GrowingPlaybackQueue(player, this, { 1 }, { listOf(item(1)) },
+            { pops++; error("unreadable reply") }, { true }, onAdvanceFailed = { warnings++ })
+
+        queue.refresh(true)
+        queue.refresh()
+        queue.refresh(true)
+        assertEquals(1, pops)
+        assertEquals(1, warnings)
+        assertEquals("chapter:1", player.currentMediaItem!!.mediaId)
+    }
+
     @Test fun `replacement or logout during server advance rejects returned item`() = runTest {
         for (replace in listOf(false, true)) {
             val player = QueuePlayer(listOf(item(1)))
@@ -813,6 +920,47 @@ class GrowingPlaybackQueueTest {
         ended.join()
         poll.join()
         assertEquals(listOf("save", "flushed", "advance"), events)
+    }
+
+    @Test fun `a cold discovery rechecks the ended entry and listener intent before consuming Up Next`() = runTest {
+        for (change in listOf("book", "same chapter", "account", "seek", "pause", "timer", "metadata")) {
+            val player = QueuePlayer(listOf(item(1)))
+            player.state = Player.STATE_ENDED
+            val discovered = CompletableDeferred<Unit>()
+            var session = 1
+            var allowed = true
+            var posts = 0
+            val queue = GrowingPlaybackQueue(
+                player, this, { session }, { listOf(item(1)) },
+                advance = { canAdvance ->
+                    discovered.await()
+                    if (canAdvance()) posts++
+                    null
+                },
+                allowContinuation = { allowed },
+            )
+            val ended = launch(start = CoroutineStart.UNDISPATCHED) { queue.refresh(true) }
+            when (change) {
+                "book" -> player.replace(listOf(item(4, fiction = 2)))
+                "same chapter" -> player.replace(listOf(item(1)))
+                "account" -> session++
+                "seek" -> player.seekTo(0L)
+                "pause" -> player.pause()
+                "timer" -> allowed = false
+                "metadata" -> player.edit(0, renamed(item(1)))
+            }
+            discovered.complete(Unit)
+            ended.join()
+            assertEquals(change, if (change == "metadata") 1 else 0, posts)
+            if (change == "seek") {
+                player.state = Player.STATE_ENDED
+                player.position = 321L
+                player.publish()
+                queue.refresh(true)
+                queue.refresh(true)
+                assertEquals("a later real ending can still claim the first row, once", 1, posts)
+            }
+        }
     }
 
     @Test fun `replacement during final progress flush prevents advance`() = runTest {

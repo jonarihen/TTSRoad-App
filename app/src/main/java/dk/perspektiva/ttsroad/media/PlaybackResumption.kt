@@ -3,6 +3,7 @@ package dk.perspektiva.ttsroad.media
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionError
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
@@ -10,6 +11,17 @@ import dk.perspektiva.ttsroad.download.ChapterDownload
 import dk.perspektiva.ttsroad.download.offlineLabel
 import dk.perspektiva.ttsroad.download.offlineListening
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal const val WidgetControllerHint = "dk.perspektiva.ttsroad.widget.controller"
+internal const val WidgetPlaybackStartWaitMs = 7_000L
+
+/** Only a widget has a short-lived binding. Leave the download index its full wait and keep
+ * 1.5 seconds for disk reads and handing the queue to the player before that binding goes away. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun MediaSession.ControllerInfo.resumeDeadlineMs(): Long =
+    if (uid == android.os.Process.myUid() && connectionHints.getBoolean(WidgetControllerHint)) {
+        WidgetPlaybackStartWaitMs - DownloadIndexWaitMs - 1_500L
+    } else ResumeDeadlineMs
 
 /**
  * Read where to resume only once the offline progress backlog has had its chance (#314).

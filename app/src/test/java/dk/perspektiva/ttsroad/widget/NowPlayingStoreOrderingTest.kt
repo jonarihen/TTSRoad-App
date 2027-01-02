@@ -56,6 +56,69 @@ class NowPlayingStoreOrderingTest {
     )
 
     @Test
+    fun `a server correction retires only that account's old chapter note`() = runTest {
+        val store = NowPlayingStore(RecordingSnapshotPersistence())
+        val old = playing.copy(ownerKey = "owner")
+        store.publish(store.nextGeneration(), old, stoppedAt = 1_000L)
+        val delayed = store.nextGeneration()
+        assertFalse(store.clearSuperseded(listOf("other"), 1, mapOf(10 to 1_000L)))
+        assertFalse(store.clearSuperseded(listOf("owner"), 2, mapOf(10 to 1_000L)))
+        assertFalse(store.clearSuperseded(listOf("owner"), 1, mapOf(11 to 1_000L)))
+        assertFalse(store.clearSuperseded(listOf("owner"), 1, mapOf(10 to 999L)))
+        assertEquals(old, store.read())
+        assertTrue(store.clearSuperseded(listOf("owner"), 1, mapOf(10 to 1_000L)))
+        store.publish(delayed, old, stoppedAt = 1_000L)
+        assertNull(store.read())
+        val new = old.copy(updatedAt = 2_000L)
+        store.publish(store.nextGeneration(), new, stoppedAt = 2_000L)
+        assertEquals(new, store.read())
+    }
+
+    @Test
+    fun `a reset fences an old pause even when disk is empty or showing an unrelated note`() = runTest {
+        val old = playing.copy(ownerKey = "former-key", updatedAt = 2_000L, isPlaying = false, positionRecordedAt = 1_000L)
+        val unrelated = listOf(
+            null,
+            playing.copy(ownerKey = "former-key", fictionId = 2),
+            playing.copy(ownerKey = "former-key", chapterId = 11),
+            playing.copy(ownerKey = "another-account"),
+        )
+        for (existing in unrelated) {
+            val store = NowPlayingStore(RecordingSnapshotPersistence())
+            if (existing != null) store.publish(store.nextGeneration(), existing, 1_000L)
+            val delayed = store.nextGeneration()
+            assertFalse(store.clearSuperseded(listOf("owner", "former-key"), 1, mapOf(10 to 1_000L)))
+            store.publish(delayed, old, 2_000L)
+            assertEquals(existing, store.read())
+        }
+    }
+
+    @Test
+    fun `a delayed acknowledgement preserves later listening and unrelated captures already in flight`() = runTest {
+        val old = playing.copy(ownerKey = "owner")
+        val nudge = old.copy(updatedAt = 2_000L, isPlaying = false, positionRecordedAt = 1_001L, positionMs = 10_000L)
+        for (fresh in listOf(
+            nudge,
+            old.copy(fictionId = 2),
+            old.copy(chapterId = 12),
+            old.copy(ownerKey = "other"),
+        )) {
+            val store = NowPlayingStore(RecordingSnapshotPersistence())
+            store.publish(store.nextGeneration(), old, 1_000L)
+            val waiting = store.nextGeneration()
+            val delayed = store.nextGeneration()
+            val cutoffs = mapOf(10 to 1_000L, 11 to 5_000L)
+            assertTrue(store.clearSuperseded(listOf("owner"), 1, cutoffs))
+            store.publish(delayed, old, 1_000L)
+            assertNull(store.read())
+            store.publish(waiting, fresh, 2_000L)
+            assertEquals(fresh, store.read())
+            assertFalse(store.clearSuperseded(listOf("owner"), 1, cutoffs))
+            assertEquals(fresh, store.read())
+        }
+    }
+
+    @Test
     fun `a publish that reaches the disk late cannot undo a newer one`() = runTest {
         val persistence = RecordingSnapshotPersistence()
         val store = NowPlayingStore(persistence)
@@ -85,6 +148,27 @@ class NowPlayingStoreOrderingTest {
 
         assertNull("the previous account's chapter must stay gone", store.read())
         assertEquals(listOf("delete"), persistence.operations)
+    }
+
+    @Test
+    fun `deletion retires last heard even with an older tick in flight but spares other books and accounts`() = runTest {
+        val store = NowPlayingStore(RecordingSnapshotPersistence())
+        val owner = listOf("owner", "old-key")
+        val note = playing.copy(ownerKey = "old-key", isPlaying = false)
+        store.publish(store.nextGeneration(), note, 1_000L)
+        store.removeFictionAt(store.nextGeneration(), playing.fictionId, listOf("other-owner"))
+        store.removeFictionAt(store.nextGeneration(), 2, owner)
+        assertEquals(note, store.read())
+        val tick = store.nextGeneration()
+        store.removeFictionAt(store.nextGeneration(), playing.fictionId, owner)
+        store.publish(tick, note.copy(isPlaying = true), 1_000L)
+        store.publish(store.nextGeneration(), null, 2_000L)
+        assertNull(store.read())
+        val delayed = store.nextGeneration()
+        val otherBook = playing.copy(fictionId = 2)
+        store.publish(store.nextGeneration(), otherBook, 3_000L)
+        store.removeFictionAt(delayed, playing.fictionId, owner)
+        assertEquals(otherBook, store.read())
     }
 
     @Test
@@ -129,6 +213,27 @@ class NowPlayingStoreOrderingTest {
         val resumed = playing.copy(positionMs = 24_500L, updatedAt = 9_000L)
         store.publish(store.nextGeneration(), resumed, stoppedAt = 9_000L)
         assertEquals(resumed, store.read())
+    }
+
+    @Test
+    fun `a long retry keeps Pause fresh without making the position newer than a server reset`() = runTest {
+        val store = NowPlayingStore(RecordingSnapshotPersistence())
+        val paused = playing.copy(isPlaying = false)
+        val pending = paused.copy(waitingForAudio = true, updatedAt = 120_000L)
+        store.publish(store.nextGeneration(), paused, stoppedAt = paused.updatedAt)
+        store.publish(store.nextGeneration(), pending, stoppedAt = pending.updatedAt)
+        val waiting = requireNotNull(store.read())
+        assertTrue((widgetView(waiting, true, pending.updatedAt) as WidgetView.Playback).canPause)
+        assertEquals(paused.updatedAt, waiting.positionRecordedAt)
+        val cancelled = paused.copy(updatedAt = 125_000L)
+        store.publish(store.nextGeneration(), cancelled, stoppedAt = cancelled.updatedAt)
+        assertFalse(requireNotNull(store.read()).waitingForAudio)
+        assertEquals(paused.updatedAt, store.read()?.positionRecordedAt)
+        // A different chapter has never played, so its cold wait cannot supply progress.
+        store.publish(store.nextGeneration(), pending.copy(mediaId = "chapter:11", chapterId = 11), stoppedAt = 0L)
+        assertEquals(0L, store.read()?.positionRecordedAt)
+        store.publish(store.nextGeneration(), playing, stoppedAt = playing.updatedAt)
+        assertEquals(playing, store.read())
     }
 
     @Test

@@ -60,6 +60,10 @@ internal object InProcessPlayer {
         discontinuityGeneration++
     }
 
+    // A service may still be recording a final seek after its queue was cleared.
+    @MainThread
+    fun isAttached(): Boolean = player != null
+
     @MainThread
     fun sample(): ReadAlongPlaybackSample? {
         val player = player ?: return null

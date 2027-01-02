@@ -1,6 +1,8 @@
 package dk.perspektiva.ttsroad.media
 
+import dk.perspektiva.ttsroad.core.ServiceLocator
 import dk.perspektiva.ttsroad.data.AudioInfo
+import dk.perspektiva.ttsroad.data.QueueItem
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.PlaybackInfo
@@ -37,6 +39,29 @@ class FictionResumeTest {
 
     /** A server stamp [hours] after a fixed start, so tests can say which was heard later. */
     private fun heard(hours: Long): String = Instant.parse("2026-11-01T00:00:00Z").plusSeconds(hours * 3600).toString()
+
+    @Test
+    fun `new chapter and Up Next snapshots adopt later web marks while the old chapter keeps its correction`() {
+        val marks = ServiceLocator.playedMarks
+        val origin = "https://server.example.com"
+        try {
+            for (manual in listOf(true, false)) {
+                val fresh = chapter(42, played = !manual)
+                val old = requireNotNull(TtsRoadMediaItems.chapter(fresh, serverUrl = origin))
+                marks.remember(listOf(42), manual)
+                val restored = requireNotNull(TtsRoadMediaItems.chapter(fresh, serverUrl = origin))
+                val upNext = requireNotNull(TtsRoadMediaItems.queueItem(
+                    QueueItem(chapterId = 42, fictionId = 3, isPlayed = !manual, audio = fresh.audio), origin,
+                ))
+                for (item in listOf(restored, upNext, old)) {
+                    val revision = requireNotNull(item.mediaMetadata.extras).getLong(PlayedRevisionExtra)
+                    assertEquals(if (item === old) manual else !manual, marks.resolve(42, !manual, false, revision))
+                }
+            }
+        } finally {
+            marks.clear()
+        }
+    }
 
     @Test
     fun `a newer local transition moves the folder and resume row past a stored Continue chapter`() {

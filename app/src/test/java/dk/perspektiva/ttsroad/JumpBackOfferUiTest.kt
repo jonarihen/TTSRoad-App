@@ -90,7 +90,7 @@ class JumpBackOfferUiTest {
     private lateinit var mediaSession: MediaSession
     private lateinit var controller: PlaybackController
     private val stopped = System.currentTimeMillis() - 60 * 60_000L
-    private val awake = stopped - 30 * 60_000L
+    private val awake = stopped - 15 * 60_000L
 
     @Before
     fun setup() {
@@ -111,8 +111,18 @@ class JumpBackOfferUiTest {
         ServiceLocator.libraryCache(context).clear()
         ServiceLocator.playbackHistory(context).apply {
             clear()
-            record(awake, "chapter:10", 7, 10, "Fell asleep here", "Book", 12_000L)
-            record(stopped, "chapter:11", 7, 11, "Morning chapter", "Book", 55_000L)
+            record(awake, "chapter:10", 7, 10, "Fell asleep here", "Book", 12_000L,
+                playing = true, startsSession = true)
+            // Fifteen minutes of uninterrupted playback, with two newly completed chapters.
+            // A gap or a legacy snapshot can still be a jump target but cannot authorize a reset.
+            for (minute in 1..15) {
+                val id = if (minute <= 7) 10 else 11
+                record(
+                    awake + minute * 60_000L, "chapter:$id", 7, id, "Chapter $id", "Book",
+                    (if (id == 10) minute else minute - 7) * 60_000L,
+                    playing = minute < 15, newlyPlayed = minute == 7 || minute == 15,
+                )
+            }
         }
         player = JumpOfferPlayer()
         mediaSession = MediaSession.Builder(context, player).build()
@@ -153,12 +163,12 @@ class JumpBackOfferUiTest {
 
     private fun assertOffer() {
         compose.onNodeWithText("Mark as unplayed?").assertIsDisplayed()
-        compose.onNodeWithText("Playback carried on through 2 chapters", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Reset (2)").assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(listOf(0 to 12_000L), player.seeks)
             assertTrue(player.playWhenReady)
         }
-        compose.onNodeWithText("Keep").performClick()
+        compose.onNodeWithText("Keep all").performClick()
         compose.onNodeWithText("Mark as unplayed?").assertDoesNotExist()
     }
 

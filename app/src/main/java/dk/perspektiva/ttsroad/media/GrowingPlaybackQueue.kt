@@ -15,15 +15,25 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** Only a queue from one fiction can receive a new chapter after its current end. */
+internal fun Player.canGrowFictionQueue(): Boolean {
+    val fictionId = currentMediaItem?.mediaMetadata?.extras?.getInt("fiction_id")
+        ?.takeIf { it > 0 } ?: return false
+    return (0 until mediaItemCount).all {
+        getMediaItemAt(it).mediaMetadata.extras?.getInt("fiction_id") == fictionId
+    }
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class GrowingPlaybackQueue(
     private val player: Player,
     private val scope: CoroutineScope,
     private val sessionKey: () -> Any?,
     private val load: suspend (Int) -> List<MediaItem>,
-    private val advance: suspend () -> MediaItem?,
+    private val advance: suspend (canAdvance: () -> Boolean) -> MediaItem?,
     private val allowContinuation: () -> Boolean,
     private val saveEndedProgress: suspend (MediaItem, Long, Long?) -> Unit = { _, _, _ -> },
+    private val onAdvanceFailed: () -> Unit = {},
 ) {
     private val mutex = Mutex()
     private var advancedEnd: Pair<Any?, Any>? = null
@@ -53,14 +63,7 @@ internal class GrowingPlaybackQueue(
         override fun seekToNext() = requestNext { player.seekToNext() }
     }
 
-    private fun canReconcile(): Boolean {
-        if (sessionKey() == null) return false
-        val fictionId = player.currentMediaItem?.mediaMetadata?.extras?.getInt("fiction_id")
-            ?.takeIf { it > 0 } ?: return false
-        return (0 until player.mediaItemCount).all {
-            player.getMediaItemAt(it).mediaMetadata.extras?.getInt("fiction_id") == fictionId
-        }
-    }
+    private fun canReconcile(): Boolean = sessionKey() != null && player.canGrowFictionQueue()
 
     private fun requestNext(transition: () -> Unit) {
         val requestedSession = sessionKey() ?: return
@@ -259,11 +262,25 @@ internal class GrowingPlaybackQueue(
             advancedEnd = end
             val beforeAdvance = queueIdentity()
             val next = try {
-                advance()
+                // Discovery can suspend before the request that removes the first row. The
+                // service checks this on the player thread just before asking the server.
+                advance {
+                    val eligible = sessionKey() == requestedSession && queueIdentity() == beforeAdvance &&
+                        currentEntry() == requestedEntry && player.playbackState == Player.STATE_ENDED &&
+                        player.currentPosition == endedPosition && player.playWhenReady && allowContinuation()
+                    // No request went out. A real end after a rewind can still advance.
+                    if (!eligible) advancedEnd = null
+                    eligible
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                null
+                // The server may already have removed the head. Keep advancedEnd set even
+                // for a lost reply so polls and duplicate end events can't take the next row.
+                if (sessionKey() == requestedSession && queueIdentity() == beforeAdvance &&
+                    currentEntry() == requestedEntry && player.playbackState == Player.STATE_ENDED
+                ) onAdvanceFailed()
+                return reconciled
             } ?: return reconciled
             if (sessionKey() != requestedSession || queueIdentity() != beforeAdvance) return null
             if (player.playbackState != Player.STATE_ENDED ||

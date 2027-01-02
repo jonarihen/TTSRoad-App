@@ -594,7 +594,8 @@ class AudioAuthSnapshotTest {
                     assertEquals(0, player.mediaItemCount)
                     assertFalse(player.playWhenReady)
                     assertTrue(saves.isEmpty())
-                    assertTrue(departing.contains(oldItem))
+                    // The queue was paused before it was cleared. No new observation belongs to either account.
+                    assertTrue(departing.isEmpty())
                     val after = repository.chapters(1)
                     replacement.takeRequest()
                     assertEquals(456.0, after.chapters.single().resolvedPositionSeconds, 0.0)
@@ -833,7 +834,8 @@ class AudioAuthSnapshotTest {
             }
             assertEquals(1, player.stops)
             assertEquals(0, player.mediaItemCount)
-            assertTrue(departing.contains(oldItem))
+            // The queue was paused before it was cleared. No new observation belongs to either account.
+            assertTrue(departing.isEmpty())
             assertTrue(saves.isEmpty())
             assertEquals(requestsBefore, server.requestCount)
             assertEquals(0, store.clearTokenCalls)

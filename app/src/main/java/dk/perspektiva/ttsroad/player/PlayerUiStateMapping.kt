@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import dk.perspektiva.ttsroad.media.OfflineGapChapterId
 import dk.perspektiva.ttsroad.media.TtsRoadMediaIds
+import dk.perspektiva.ttsroad.media.canGrowFictionQueue
 import dk.perspektiva.ttsroad.media.offlineStopMessage
 
 /**
@@ -61,10 +62,21 @@ internal fun canRequestNextChapter(player: Player): Boolean = player.hasNextMedi
     (player.currentMediaItem?.mediaMetadata?.extras?.getInt("fiction_id", 0)?.let { it > 0 } == true &&
         player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
 
-// isPlaying stays false while buffering. Keep the pending play request cancellable without
-// advancing the read-along clock or treating a completed chapter as a pending start.
+// A failed stream is IDLE throughout automatic recovery. A single-fiction queue can also be
+// waiting at ENDED while the service polls for a late chapter. Neither clock should advance,
+// but both playback requests must remain cancellable. A planned offline gap always stops.
 internal val Player.waitingForAudio: Boolean
-    get() = playWhenReady && playbackState == Player.STATE_BUFFERING
+    get() {
+        if (!playWhenReady || isPlaying) return false
+        val item = currentMediaItem ?: return false
+        return when (playbackState) {
+            Player.STATE_BUFFERING, Player.STATE_READY -> true
+            Player.STATE_IDLE -> playerError != null
+            Player.STATE_ENDED -> item.mediaMetadata.extras?.containsKey(OfflineGapChapterId) != true &&
+                canGrowFictionQueue()
+            else -> false
+        }
+    }
 
 // Duration may be unknown, and a paused chapter can be in its last second. Only Media3 knows
 // whether a tap should resume the current queue or take the normal replay path.
@@ -95,6 +107,7 @@ internal fun playerUiStateOf(player: Player, queue: List<QueueItem>): PlayerUiSt
         coverImageUrl = metadata?.artworkUri?.toString(),
         isPlaying = player.isPlaying,
         waitingForAudio = player.waitingForAudio,
+        waitingDescription = if (player.playbackState == Player.STATE_ENDED) "Waiting for next chapter" else "Buffering",
         pausedForResume = player.pausedForResume,
         hasMedia = player.currentMediaItem != null,
         // Media3 can briefly report a negative position around a seek or a discontinuity.
