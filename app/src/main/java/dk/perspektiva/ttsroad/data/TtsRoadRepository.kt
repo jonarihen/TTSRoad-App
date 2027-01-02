@@ -133,13 +133,19 @@ sealed interface EbookExportResult {
     data object Unsupported : EbookExportResult
 }
 
+enum class LoginField { Address, Password, Code }
+
 /** Outcome of a mobile login attempt. */
 sealed interface LoginResult {
     data object Success : LoginResult
     /** Password was accepted but a valid 2FA code is required; resubmit with [totpCode]. */
     data object TotpRequired : LoginResult
     /** [details] is the raw failure behind a plain-language [message], when there is one (#360). */
-    data class Failure(val message: String, val details: String? = null) : LoginResult
+    data class Failure(
+        val message: String,
+        val details: String? = null,
+        val field: LoginField? = null,
+    ) : LoginResult
 }
 
 class TtsRoadRepository(
@@ -430,6 +436,7 @@ class TtsRoadRepository(
                 ),
             )
             sessionMutation.withLock {
+                coroutineContext.ensureActive()
                 tokenStore.saveLogin(normalized, response)
                 invalidateListeningStats()
                 _sessionEnd.value = null
@@ -450,14 +457,27 @@ class TtsRoadRepository(
                 // saying so sends people to reset a password that was fine.
                 val detail = detailMessage(body)
                 when {
+                    e.code() == 429 -> {
+                        val seconds = e.response()?.headers()?.get("Retry-After")?.trim()
+                            ?.toLongOrNull()?.takeIf { it > 0 }
+                        val reason = (detail ?: "Too many sign-in attempts").trimEnd('.', ' ')
+                        val retry = seconds?.let { "Try again in ${waitDescription(it)}." } ?: "Try again later."
+                        LoginResult.Failure("$reason. $retry")
+                    }
+                    e.code() == 401 -> LoginResult.Failure(
+                        detail ?: "Invalid username or password", field = LoginField.Password,
+                    )
                     detail != null -> LoginResult.Failure(detail)
-                    e.code() == 401 || e.code() == 403 -> LoginResult.Failure("Invalid username or password")
+                    e.code() == 403 -> LoginResult.Failure("Invalid username or password")
                     else -> LoginResult.Failure(plainLanguageForStatus(e.code()), "HTTP ${e.code()}")
                 }
             }
         } catch (e: Exception) {
             val described = e.toUserFacingError("Login failed")
-            LoginResult.Failure(described.message, described.details)
+            LoginResult.Failure(
+                described.message, described.details,
+                field = if (e is IllegalArgumentException) LoginField.Address else null,
+            )
         }
     }
 
@@ -897,8 +917,9 @@ class TtsRoadRepository(
     }
 
     private fun waitDescription(seconds: Long): String = when {
-        seconds <= 90 -> "${seconds.coerceAtLeast(1)} seconds"
-        else -> "${(seconds + 59) / 60} minutes"
+        seconds <= 1 -> "1 second"
+        seconds <= 90 -> "$seconds seconds"
+        else -> "${(seconds - 1) / 60 + 1} minutes"
     }
 
     /** Forget a saved address of this server. The address in use cannot be forgotten this way. */
@@ -2333,9 +2354,9 @@ class TtsRoadRepository(
      * answers `/api/me/preferences` perfectly well and simply drops every key it does not know, so
      * probing the endpoint would report success while the settings quietly went nowhere.
      */
-    suspend fun accountPreferences(): Map<String, Any?>? {
+    suspend fun accountPreferences(owner: SessionState? = null): Map<String, Any?>? {
         if (!_currentCapabilities.value.playerPreferences) return null
-        return ifPreferencesSupported { it.accountPreferences() }?.preferences
+        return ifPreferencesSupported(owner) { it.accountPreferences() }?.preferences
     }
 
     /**
@@ -2343,26 +2364,34 @@ class TtsRoadRepository(
      *
      * [changes] must carry only the keys being changed — see `chapterFilterPatch` and friends.
      */
-    suspend fun updateAccountPreferences(changes: Map<String, Any?>): Map<String, Any?>? {
+    suspend fun updateAccountPreferences(
+        changes: Map<String, Any?>,
+        owner: SessionState? = null,
+    ): Map<String, Any?>? {
         if (changes.isEmpty()) return null
         if (!_currentCapabilities.value.playerPreferences) return null
-        return ifPreferencesSupported { it.updateAccountPreferences(changes) }?.preferences
+        return ifPreferencesSupported(owner) { it.updateAccountPreferences(changes) }?.preferences
     }
 
     /**
-     * Preference calls must never take a screen down with them.
-     *
-     * Every caller has a working local value already — the account copy is an improvement on it,
-     * not a prerequisite — so a server that has the capability but fails the call anyway (offline,
-     * mid-restart, a 404 from a version skew the flag did not predict) answers null and the phone
-     * keeps what it has. A 401 still propagates through [authorized] and signs the session out.
+     * Settings are optional on startup. Authorization still handles an expired session
+     * before the failure reaches this boundary. Never send a remembered edit as a later login.
      */
-    private suspend fun <T> ifPreferencesSupported(block: suspend (TtsRoadApi) -> T): T? = try {
-        withAuthorizedApi(block)
-    } catch (e: HttpException) {
-        if (e.code() == 401) throw e else null
-    } catch (e: IOException) {
-        null
+    private suspend fun <T> ifPreferencesSupported(
+        owner: SessionState?,
+        block: suspend (TtsRoadApi) -> T,
+    ): T? = withContext(Dispatchers.IO) {
+        try {
+            val session = owner ?: tokenStore.current()
+            if (!session.isLoggedIn || !session.isSameSession(tokenStore.current())) return@withContext null
+            val result = authorizedWithSession(session) { api, _ -> block(api) }
+            result.takeIf { session.isSameSession(tokenStore.current()) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A malformed preferences blob or a server outage leaves local settings intact.
+            null
+        }
     }
 
     /**

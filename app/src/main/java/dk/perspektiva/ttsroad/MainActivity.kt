@@ -160,6 +160,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.core.ServiceLocator
@@ -531,7 +532,9 @@ private fun TtsRoadApp(
             // Strictly after discovery: the preferences client is gated on the capability, so
             // pulling first would always see it false and skip. Adopts only what the account holds
             // and this phone does not, and answers null rather than throwing on an older server.
-            accountPreferenceSync.pull()
+            val waitForDiscovery = !repository.currentCapabilitiesResolved.value
+            if (!waitForDiscovery) accountPreferenceSync.pull()
+            if (!repository.currentSession().isLoggedIn) return@resolvedSession
             playbackController.connect()
             // Offer once playback becomes possible, with the app's own explanation in front of the
             // system prompt rather than the bare prompt on its own.
@@ -541,6 +544,12 @@ private fun TtsRoadApp(
                 )
             ) {
                 notificationRationaleOpen = true
+            }
+            // An offline launch can still play downloads. Reconcile this listener's edits as
+            // soon as discovery recovers. Signing out cancels the enclosing session effect.
+            if (waitForDiscovery) {
+                repository.currentCapabilitiesResolved.first { it }
+                accountPreferenceSync.pull()
             }
         },
         onSignedOut = {
