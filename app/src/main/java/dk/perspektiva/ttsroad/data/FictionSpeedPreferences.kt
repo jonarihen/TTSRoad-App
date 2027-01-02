@@ -11,7 +11,11 @@ import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 
 /**
  * A playback speed remembered per fiction, overriding the global one.
@@ -80,32 +84,56 @@ internal fun decodeFictionSpeeds(raw: String?): Map<Int, Float> {
 fun effectiveSpeed(globalSpeed: Float, overrides: Map<Int, Float>, fictionId: Int?): Float =
     sanitizeSpeed(fictionId?.let { overrides[it] } ?: globalSpeed)
 
-class FictionSpeedPreferences(private val context: Context) {
-    private object Keys {
-        val Speeds = stringPreferencesKey("fiction_playback_speeds")
-    }
+class FictionSpeedPreferences(
+    private val context: Context,
+    private val sessions: Flow<SessionState>,
+) {
+    // Pre-1.1 book IDs have no owner. Guessing one would transfer overrides to unrelated
+    // books, so leave that key untouched and fall back to the device's global speed.
+    private fun speedsKey(owner: String) = stringPreferencesKey("fiction_playback_speeds.$owner")
 
-    val overrides: Flow<Map<Int, Float>> = context.fictionSpeedDataStore.data
+    private val stored = context.fictionSpeedDataStore.data
         .catch { throwable ->
             if (throwable is IOException) emit(emptyPreferences()) else throw throwable
         }
-        .map { decodeFictionSpeeds(it[Keys.Speeds]) }
 
-    /** Pin [fictionId] to [speed], regardless of what the global speed is or later becomes. */
-    suspend fun setSpeed(fictionId: Int, speed: Float) {
-        if (fictionId <= 0) return
-        context.fictionSpeedDataStore.edit { stored ->
-            val current = decodeFictionSpeeds(stored[Keys.Speeds])
-            stored[Keys.Speeds] = encodeFictionSpeeds(current + (fictionId to sanitizeSpeed(speed)))
+    private fun Preferences.forOwners(owners: List<String>): Map<Int, Float> =
+        buildMap {
+            for (owner in owners.asReversed()) putAll(decodeFictionSpeeds(this@forOwners[speedsKey(owner)]))
+        }
+
+    private val owners = sessions.map { it.preferenceOwners() }.distinctUntilChanged().onEach { keys ->
+        if (keys.size > 1) {
+            try {
+                context.fictionSpeedDataStore.edit { prefs ->
+                    if (keys.drop(1).any { prefs[speedsKey(it)] != null }) {
+                        prefs[speedsKey(keys.first())] = encodeFictionSpeeds(prefs.forOwners(keys))
+                        keys.drop(1).forEach { prefs.remove(speedsKey(it)) }
+                    }
+                }
+            } catch (_: IOException) {
+                // Storage may be read-only. The reader below still understands the earlier keys.
+            }
         }
     }
 
-    /** Hand [fictionId] back to the global speed, including changes to it from here on. */
-    suspend fun clearSpeed(fictionId: Int) {
-        context.fictionSpeedDataStore.edit { stored ->
-            val current = decodeFictionSpeeds(stored[Keys.Speeds])
-            if (fictionId !in current) return@edit
-            stored[Keys.Speeds] = encodeFictionSpeeds(current - fictionId)
+    val overrides: Flow<Map<Int, Float>> = combine(owners, stored) { keys, prefs ->
+        prefs.forOwners(keys)
+    }.distinctUntilChanged()
+
+    suspend fun setSpeed(fictionId: Int, speed: Float) = update(fictionId, sanitizeSpeed(speed))
+
+    suspend fun clearSpeed(fictionId: Int) = update(fictionId, null)
+
+    private suspend fun update(fictionId: Int, speed: Float?) {
+        if (fictionId <= 0) return
+        val keys = sessions.first().preferenceOwners()
+        val key = speedsKey(keys.firstOrNull() ?: return)
+        context.fictionSpeedDataStore.edit { prefs ->
+            val current = prefs.forOwners(keys)
+            keys.drop(1).forEach { prefs.remove(speedsKey(it)) }
+            val updated = if (speed == null) current - fictionId else current + (fictionId to speed)
+            if (updated.isEmpty()) prefs.remove(key) else prefs[key] = encodeFictionSpeeds(updated)
         }
     }
 }

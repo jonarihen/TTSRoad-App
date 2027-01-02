@@ -751,8 +751,8 @@ data class PlaybackMarkResponse(
  * than assuming the caller can look them up.
  */
 data class QueueItem(
-    /** The *queue row* id, which is what `reorder` and `remove` take — not the chapter id. */
-    val id: Int = 0,
+    /** A live queue row has an ID. The chapter returned after advance has no row left. */
+    val id: Int? = null,
     val position: Int = 0,
     @param:Json(name = "chapter_id") val chapterId: Int = 0,
     @param:Json(name = "chapter_title") val chapterTitle: String? = null,
@@ -766,6 +766,10 @@ data class QueueItem(
     val audio: AudioInfo? = null,
     @param:Json(name = "audio_sha256") val audioSha256: String? = null,
 ) {
+    /** Never substitute a chapter ID or 0 when a malformed list lacks a row ID. */
+    val rowId: Int
+        get() = requireNotNull(id?.takeIf { it > 0 }) { "Refresh Up Next before changing this queue." }
+
     val startPositionSeconds: Double
         get() = replayStartSeconds(positionSeconds, audioDuration, isPlayed)
 

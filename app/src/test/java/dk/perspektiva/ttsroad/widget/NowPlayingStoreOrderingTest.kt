@@ -107,6 +107,27 @@ class NowPlayingStoreOrderingTest {
     }
 
     @Test
+    fun `deletion retires last heard even with an older tick in flight but spares other books and accounts`() = runTest {
+        val store = NowPlayingStore(RecordingSnapshotPersistence())
+        val owner = listOf("owner", "old-key")
+        val note = playing.copy(ownerKey = "old-key", isPlaying = false)
+        store.publish(store.nextGeneration(), note, 1_000L)
+        store.removeFictionAt(store.nextGeneration(), playing.fictionId, listOf("other-owner"))
+        store.removeFictionAt(store.nextGeneration(), 2, owner)
+        assertEquals(note, store.read())
+        val tick = store.nextGeneration()
+        store.removeFictionAt(store.nextGeneration(), playing.fictionId, owner)
+        store.publish(tick, note.copy(isPlaying = true), 1_000L)
+        store.publish(store.nextGeneration(), null, 2_000L)
+        assertNull(store.read())
+        val delayed = store.nextGeneration()
+        val otherBook = playing.copy(fictionId = 2)
+        store.publish(store.nextGeneration(), otherBook, 3_000L)
+        store.removeFictionAt(delayed, playing.fictionId, owner)
+        assertEquals(otherBook, store.read())
+    }
+
+    @Test
     fun `a sign-out still clears a note written before it`() = runTest {
         val persistence = RecordingSnapshotPersistence()
         val store = NowPlayingStore(persistence)

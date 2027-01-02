@@ -22,6 +22,8 @@ import dk.perspektiva.ttsroad.data.TokenStore
 import dk.perspektiva.ttsroad.download.AudioHashRecord
 import dk.perspektiva.ttsroad.download.OfflineDownloads
 import dk.perspektiva.ttsroad.download.StaleDownloadScanner
+import dk.perspektiva.ttsroad.player.BackupGap
+import dk.perspektiva.ttsroad.player.InProcessPlayer
 import dk.perspektiva.ttsroad.player.PendingProgressStore
 import dk.perspektiva.ttsroad.player.PlayedMarks
 import dk.perspektiva.ttsroad.player.PlaybackController
@@ -216,7 +218,7 @@ object ServiceLocator {
     fun fictionSpeedPreferences(context: Context): FictionSpeedPreferences =
         fictionSpeedPreferences ?: synchronized(this) {
             fictionSpeedPreferences
-                ?: FictionSpeedPreferences(context.applicationContext)
+                ?: FictionSpeedPreferences(context.applicationContext, tokenStore(context).session)
                     .also { fictionSpeedPreferences = it }
         }
 
@@ -281,6 +283,12 @@ object ServiceLocator {
             nowPlayingStore(context).clearSuperseded(historyAccountKeys(session), fictionId, ids, throughMillis)
         }
         if (cleared) runCatching { NowPlayingWidget().updateAll(context.applicationContext) }
+    }
+
+    internal suspend fun prepareListeningBackup(context: Context, owner: SessionState): BackupGap {
+        val controller = playbackController(context)
+        val active = InProcessPlayer.isAttached() || controller.state.value.hasMedia
+        return progressSync(context).checkBackup(owner, active, controller::requestBackupFlush)
     }
 
     fun progressSync(context: Context): ProgressSync =

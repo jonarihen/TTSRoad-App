@@ -132,6 +132,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -160,6 +161,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.core.ServiceLocator
@@ -240,7 +242,6 @@ import dk.perspektiva.ttsroad.data.QueueWhenEmptyContinue
 import dk.perspektiva.ttsroad.data.QueueWhenEmptyStop
 import dk.perspektiva.ttsroad.data.sanitizeQueueWhenEmpty
 import dk.perspektiva.ttsroad.data.fictionMetadataPatch
-import dk.perspektiva.ttsroad.data.formatFictionTags
 import dk.perspektiva.ttsroad.data.readPickedEpub
 import dk.perspektiva.ttsroad.data.megabyteLabel
 import dk.perspektiva.ttsroad.data.formatExpiresIn
@@ -324,6 +325,7 @@ import dk.perspektiva.ttsroad.nav.AppScreen
 import dk.perspektiva.ttsroad.nav.AppRoot
 import dk.perspektiva.ttsroad.nav.activeRoot
 import dk.perspektiva.ttsroad.nav.navigateTo
+import dk.perspektiva.ttsroad.nav.openPlayingBook
 import dk.perspektiva.ttsroad.nav.popScreen
 import dk.perspektiva.ttsroad.nav.readerFollowTarget
 import dk.perspektiva.ttsroad.nav.replaceTop
@@ -531,7 +533,9 @@ private fun TtsRoadApp(
             // Strictly after discovery: the preferences client is gated on the capability, so
             // pulling first would always see it false and skip. Adopts only what the account holds
             // and this phone does not, and answers null rather than throwing on an older server.
-            accountPreferenceSync.pull()
+            val waitForDiscovery = !repository.currentCapabilitiesResolved.value
+            if (!waitForDiscovery) accountPreferenceSync.pull()
+            if (!repository.currentSession().isLoggedIn) return@resolvedSession
             playbackController.connect()
             // Offer once playback becomes possible, with the app's own explanation in front of the
             // system prompt rather than the bare prompt on its own.
@@ -541,6 +545,12 @@ private fun TtsRoadApp(
                 )
             ) {
                 notificationRationaleOpen = true
+            }
+            // An offline launch can still play downloads. Reconcile this listener's edits as
+            // soon as discovery recovers. Signing out cancels the enclosing session effect.
+            if (waitForDiscovery) {
+                repository.currentCapabilitiesResolved.first { it }
+                accountPreferenceSync.pull()
             }
         },
         onSignedOut = {
@@ -666,6 +676,7 @@ private fun TtsRoadApp(
                 selectedRoot = backStack.activeRoot,
                 canGoBack = backStack.size > 1,
                 onScreenChange = { backStack = backStack.navigateTo(it) },
+                onShowPlayingBook = { backStack = backStack.openPlayingBook(it) },
                 onRootChange = {
                     backStack = if (it == AppRoot.Settings) {
                         backStack.navigateTo(AppScreen.Settings)
@@ -759,6 +770,7 @@ internal fun MainScaffold(
     playbackController: PlaybackController,
     newChapters: NewChaptersState,
     onFictionRestored: (FictionSummary) -> Unit = onFictionUpdated,
+    onShowPlayingBook: (AppScreen.Fiction) -> Unit = { onScreenChange(it) },
     discoveryFinished: Boolean = true,
 ) {
     val context = LocalContext.current
@@ -831,12 +843,10 @@ internal fun MainScaffold(
         is AppScreen.NewChapterBook -> "Book updates"
     }
 
-    // The short offline queue ends before the missing chapter. Open the full book
-    // so the listener can fill the gap or explicitly pick a later saved chapter.
-    val gapBookId = playerState.fictionId?.takeIf { playerState.offlineGapChapterId != null }
-    val openGapBook: (() -> Unit)? = gapBookId?.let { id ->
-        { onScreenChange(AppScreen.Fiction(FictionSummary(id, playerState.fictionTitle.orEmpty()), reload = true)) }
+    val openPlayingBook: (() -> Unit)? = playerState.fictionId?.takeIf { it > 0 }?.let { id ->
+        { onShowPlayingBook(AppScreen.Fiction(FictionSummary(id, playerState.fictionTitle.orEmpty()), reload = true)) }
     }
+    val openGapBook = openPlayingBook?.takeIf { playerState.offlineGapChapterId != null }
 
     RoadScaffold(
         title = title,
@@ -870,7 +880,7 @@ internal fun MainScaffold(
                     onTogglePlayPause = playbackController::togglePlayPause,
                     onRetry = playbackController::retry,
                     onOpenGapBook = openGapBook
-                        ?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == gapBookId }
+                        ?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == playerState.fictionId }
                         ?.let { open -> { openDestination(open) } },
                 )
             }
@@ -939,7 +949,7 @@ internal fun MainScaffold(
                     isAdmin = session.isAdmin,
                     onOpenPlayer = { onScreenChange(AppScreen.Player) },
                     onOpenReader = { onScreenChange(it) },
-                    onEditDetails = { onScreenChange(AppScreen.FictionEdit(screen.fiction)) },
+                    onEditDetails = { onScreenChange(AppScreen.FictionEdit(it)) },
                     // A cover replaced from the book's own screen: the entry in the back stack
                     // carries the fiction, and the editor opens from that entry.
                     onFictionChanged = onFictionUpdated,
@@ -957,6 +967,7 @@ internal fun MainScaffold(
                     onFictionChanged = onFictionUpdated,
                     onDone = popBackStack,
                     exit = editorExit,
+                    editorSession = session,
                 )
 
                 AppScreen.Player -> PlayerScreen(
@@ -967,7 +978,7 @@ internal fun MainScaffold(
                     onOpenReader = { onScreenChange(it) },
                     onOpenQueue = { onScreenChange(AppScreen.Queue) },
                     playedAfterJump = playedAfterJump,
-                    onOpenGapBook = openGapBook,
+                    onOpenBook = openPlayingBook,
                     onUnmarkOffer = { playedAfterJump = it },
                 )
 
@@ -1352,7 +1363,7 @@ private fun FictionScreen(
     isAdmin: Boolean = false,
     onOpenPlayer: () -> Unit,
     onOpenReader: (AppScreen.Reader) -> Unit,
-    onEditDetails: () -> Unit = {},
+    onEditDetails: (FictionSummary) -> Unit = {},
     /** Called with the server's copy after a cover is replaced from this screen. */
     onFictionChanged: (FictionSummary) -> Unit = {},
     onDeleted: () -> Unit = {},
@@ -1629,6 +1640,13 @@ private fun FictionScreen(
         }
     }
 
+    /** Both deletion routes must retire the book before returning to the shelves. */
+    fun bookDeleted() {
+        cache.removeFiction(fiction.id, session)
+        playbackController.fictionDeleted(fiction.id, session)
+        onDeleted()
+    }
+
     /**
      * DNF or Never again (#573). A stopped book leaves the shelf, so the screen shows the banner in
      * place of the controls that assume you are listening — and stops it playing, as the web does:
@@ -1640,22 +1658,21 @@ private fun FictionScreen(
             isStopping = true
             stopError = null
             try {
-                val response = repository.stopBook(fiction.id, choice)
+                val response = repository.stopBook(fiction.id, choice, session)
+                if (!session.isSameSession(repository.currentSession())) return@launch
                 if (response == null) {
                     stopError = "This server cannot stop books."
                     return@launch
                 }
                 showStopListening = false
-                when (stoppedPlayback(playerState.fictionId, fiction.id, response.removed)) {
-                    StoppedPlayback.Pause -> playbackController.pause()
-                    StoppedPlayback.Clear -> playbackController.stop()
-                    StoppedPlayback.Untouched -> Unit
-                }
-                cache.applyFollowing(fiction.id, response.following, choice.ending, removed = response.removed)
                 if (response.removed) {
-                    onDeleted()
+                    bookDeleted()
                     return@launch
                 }
+                if (stoppedPlayback(playerState.fictionId, fiction.id, removed = false) == StoppedPlayback.Pause) {
+                    playbackController.pause()
+                }
+                cache.applyFollowing(fiction.id, response.following, choice.ending)
                 // Shown at once, then replaced by the server's own record of it.
                 huntMemory = HuntMemory(
                     feedback = HuntFeedback(
@@ -2181,7 +2198,8 @@ private fun FictionScreen(
 
             if (showStopListening) {
                 StopListeningSheet(
-                    fictionTitle = shownFiction.title,
+                    fiction = shownFiction,
+                    loadPreview = repository::deletionPreview,
                     // The server refuses a stop for a book it never fetches (an EPUB, a Publisher
                     // book), so the switch is not offered there.
                     canStopForEveryone = isAdmin && shownFiction.fetchesNewChapters,
@@ -2195,7 +2213,7 @@ private fun FictionScreen(
 
             if (showMaintenance) {
                 FictionMaintenanceSheet(
-                    fiction = fiction,
+                    fiction = shownFiction,
                     isBusy = isMaintaining,
                     onDismiss = { showMaintenance = false },
                     // Only for a book the server fetches. An EPUB or a Publisher book has no source
@@ -2322,7 +2340,7 @@ private fun FictionScreen(
                     onEdit = if (capabilities.fictionManagement && isAdmin) {
                         {
                             showMaintenance = false
-                            onEditDetails()
+                            onEditDetails(shownFiction)
                         }
                     } else {
                         null
@@ -2422,37 +2440,32 @@ private fun FictionScreen(
             }
 
             if (confirmDelete) {
-                ConfirmDialog(
-                    title = "Delete ${fiction.title}?",
-                    // Deliberately specific rather than a generic "are you sure". Deleting a fiction
-                    // is not scoped to this account: it destroys the audio and every listener's
-                    // saved position, and there is no undo.
-                    body = "This deletes the book, all ${fiction.totalChapters} chapters and " +
-                        "their audio from the server, for everyone — including saved positions and " +
-                        "bookmarks on other accounts. It cannot be undone.",
-                    confirmLabel = "Delete",
+                DeleteBookDialog(
+                    fiction = shownFiction,
+                    neverAgain = false,
+                    hasHunt = capabilities.fictionHunt,
+                    loadPreview = repository::deletionPreview,
                     onDismiss = { confirmDelete = false },
                     onConfirm = {
                         confirmDelete = false
                         scope.launch {
                             isDeleting = true
                             error = null
-                            runCatching { repository.deleteFiction(fiction.id) }
-                                .onSuccess { deleted ->
-                                    if (deleted == true) {
-                                        // Both lists held it, and neither can be patched in place
-                                        // to represent something that no longer exists.
-                                        cache.refreshLibrary()
-                                        cache.refreshBrowseAll()
-                                        onDeleted()
-                                    } else {
-                                        error = "This server cannot delete books."
-                                    }
+                            try {
+                                val deleted = repository.deleteFiction(fiction.id, session)
+                                if (!session.isSameSession(repository.currentSession())) return@launch
+                                when (deleted) {
+                                    true -> bookDeleted()
+                                    false -> error = "The server did not confirm that this book was deleted."
+                                    null -> error = "This server cannot delete books."
                                 }
-                                .onFailure {
-                                    error = it.userMessage("Could not delete this book")
-                                }
-                            isDeleting = false
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                error = e.userMessage("Could not delete this book")
+                            } finally {
+                                isDeleting = false
+                            }
                         }
                     },
                 )
@@ -2814,6 +2827,7 @@ private fun PlayerTitleBlock(
     textAlign: TextAlign,
     modifier: Modifier = Modifier,
     besideControls: Boolean = false,
+    onOpenBook: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier,
@@ -2835,16 +2849,35 @@ private fun PlayerTitleBlock(
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
         )
-        fictionTitle?.takeIf { it.isNotBlank() && it != title }?.let {
-            Spacer(modifier = Modifier.height(5.dp))
-            Text(
-                text = it,
-                style = if (besideControls) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                color = AarisColor.Muted,
-                maxLines = if (besideControls) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = textAlign,
-            )
+        val label = fictionTitle?.takeIf { it.isNotBlank() && it != title }
+        if (label != null || onOpenBook != null) {
+            val text = label ?: "Open book"
+            val link = if (onOpenBook == null) Modifier.padding(top = 5.dp) else Modifier
+                .sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize)
+                .clickable(onClickLabel = "Open book", role = Role.Button, onClick = onOpenBook)
+            Row(
+                modifier = link,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = text,
+                    style = if (besideControls) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                    color = if (onOpenBook != null) AarisColor.Accent else AarisColor.Muted,
+                    maxLines = if (besideControls) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = textAlign,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (onOpenBook != null) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_chevron),
+                        contentDescription = null,
+                        tint = AarisColor.Accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -2979,6 +3012,7 @@ internal fun PlayerScreenBody(
      * decoration it always was rather than a control that opens nothing.
      */
     onOpenCover: (() -> Unit)? = null,
+    onOpenBook: (() -> Unit)? = null,
 ) {
     // A drag previews locally. Only release seeks, and switching chapters drops a stale preview.
     val itemId = playerState.queue.getOrNull(playerState.currentIndex)?.mediaId
@@ -3061,6 +3095,7 @@ internal fun PlayerScreenBody(
                     if (!titleBelow) {
                         PlayerTitleBlock(
                             title = playerState.title,
+                            onOpenBook = onOpenBook,
                             fictionTitle = playerState.fictionTitle,
                             textAlign = TextAlign.Start,
                             modifier = Modifier.weight(1f),
@@ -3103,7 +3138,13 @@ internal fun PlayerScreenBody(
                     }
                 }
             }
-            if (landscape) thumbnail() else navigation()
+            // The compact player scrolls. Put the transport ahead of any wrapped titles or
+            // error details so Play and both skips are fully visible on first entry.
+            when {
+                landscape -> thumbnail()
+                compact -> transport(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                else -> navigation()
+            }
             playerState.error?.let { message ->
                 PlaybackErrorBanner(
                     message = message,
@@ -3122,7 +3163,10 @@ internal fun PlayerScreenBody(
                 )
             }
             if (compact) {
-                if (!landscape) thumbnail()
+                if (!landscape) {
+                    thumbnail()
+                    navigation()
+                }
             } else {
                 BoxWithConstraints(
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp, bottom = 20.dp),
@@ -3138,6 +3182,7 @@ internal fun PlayerScreenBody(
                 }
                 PlayerTitleBlock(
                     title = playerState.title,
+                    onOpenBook = onOpenBook,
                     fictionTitle = playerState.fictionTitle,
                     textAlign = TextAlign.Center,
                 )
@@ -3193,6 +3238,7 @@ internal fun PlayerScreenBody(
                     skipIntervalMs = skipIntervalMs,
                     onSkipBack = onSkipBack,
                     onSkipForward = onSkipForward,
+                    onSeek = onSeek,
                     bufferedPercentage = playerState.bufferedPercentage,
                 ),
             )
@@ -3226,6 +3272,7 @@ internal fun PlayerScreenBody(
                 if (titleBelow) {
                     PlayerTitleBlock(
                         title = playerState.title,
+                        onOpenBook = onOpenBook,
                         fictionTitle = playerState.fictionTitle,
                         textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -3233,7 +3280,7 @@ internal fun PlayerScreenBody(
                 }
                 navigation()
                 momentActions()
-            } else {
+            } else if (!compact) {
                 transport(Modifier.fillMaxWidth().padding(vertical = 16.dp))
             }
             FlowRow(
@@ -3276,7 +3323,7 @@ private fun PlayerScreen(
     skipIntervalMs: Long,
     onOpenReader: (AppScreen.Reader) -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenGapBook: (() -> Unit)?,
+    onOpenBook: (() -> Unit)?,
     playedAfterJump: Map<Int, Set<Int>>,
     onUnmarkOffer: (Map<Int, Set<Int>>) -> Unit,
 ) {
@@ -3394,7 +3441,8 @@ private fun PlayerScreen(
         } else {
             null
         },
-        onRetry = onOpenGapBook ?: playbackController::retry,
+        onOpenBook = onOpenBook,
+        onRetry = onOpenBook?.takeIf { playerState.offlineGapChapterId != null } ?: playbackController::retry,
         onSeek = playbackController::seekTo,
         onPreviousChapter = playbackController::skipToPreviousChapter,
         onSkipBack = { playbackController.skipBy(-skipIntervalMs) },
@@ -4096,7 +4144,7 @@ private fun DestinationDivider() {
 /** Account, listening preferences and app controls have separate surfaces. */
 private val settingsGroups = listOf(
     listOf(SettingsCategory.Profile),
-    listOf(SettingsCategory.Playback, SettingsCategory.Storage, SettingsCategory.Library),
+    listOf(SettingsCategory.Playback, SettingsCategory.Appearance, SettingsCategory.Storage, SettingsCategory.Library),
     listOf(SettingsCategory.Notifications, SettingsCategory.About),
 )
 
@@ -4131,6 +4179,7 @@ private fun SettingsDestination(category: SettingsCategory, onClick: () -> Unit)
     val icon = when (category) {
         SettingsCategory.Profile -> R.drawable.ic_profile
         SettingsCategory.Playback -> R.drawable.ic_headphones
+        SettingsCategory.Appearance -> R.drawable.ic_tune
         SettingsCategory.Storage -> R.drawable.ic_download
         SettingsCategory.Library -> R.drawable.ic_books
         SettingsCategory.Notifications -> R.drawable.ic_notifications_none_outlined
@@ -4138,7 +4187,7 @@ private fun SettingsDestination(category: SettingsCategory, onClick: () -> Unit)
     }
     val tint = when (category) {
         SettingsCategory.Profile -> AarisColor.Accent
-        SettingsCategory.Playback, SettingsCategory.Storage, SettingsCategory.Library -> MaterialTheme.colorScheme.secondary
+        SettingsCategory.Playback, SettingsCategory.Appearance, SettingsCategory.Storage, SettingsCategory.Library -> MaterialTheme.colorScheme.secondary
         SettingsCategory.Notifications, SettingsCategory.About -> AarisColor.Muted
     }
     DestinationRow(category.title, category.description, icon, tint, onClick = onClick)
@@ -4417,6 +4466,55 @@ internal fun SettingsScreen(
             }
         }
 
+        if (category == SettingsCategory.Appearance) {
+            AarisCard {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val titleStyle = MaterialTheme.typography.titleMedium
+                    MetaText(
+                        text = "These settings apply across the app on this phone. Use Appearance in Read along to change the reading page.",
+                        color = AarisColor.Dim,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = MinTouchTargetSize)
+                            .toggleable(
+                                value = prefs.nightMode,
+                                role = Role.Switch,
+                                onValueChange = { scope.launch { preferences.setNightMode(it) } },
+                            )
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Night mode", style = titleStyle)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            MetaText(
+                                text = "Use dimmer text on a black background.",
+                                color = AarisColor.Dim,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = prefs.nightMode,
+                            onCheckedChange = null,
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
+
+                    ReadableTextSetting(
+                        enabled = LocalReadableText.current,
+                        onEnabledChange = { scope.launch { preferences.setReadableText(it) } },
+                    )
+                }
+            }
+        }
+
         // One band, not two. Skip silence and volume boost were their own card under their own
         // caption, which read as a second subject; they are the same one -- how a chapter sounds
         // once it is playing -- and splitting them meant the reader had to know which of two
@@ -4598,43 +4696,6 @@ internal fun SettingsScreen(
                         onCheckedChange = null,
                     )
                 }
-
-                HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = MinTouchTargetSize)
-                        .toggleable(
-                            value = prefs.nightMode,
-                            role = Role.Switch,
-                            onValueChange = { scope.launch { preferences.setNightMode(it) } },
-                        )
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Night mode", style = titleStyle)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        MetaText(
-                            text = "Use dimmer text on a black background. " + PreferenceScope.DevicePlayer,
-                            color = AarisColor.Dim,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = prefs.nightMode,
-                        onCheckedChange = null,
-                    )
-                }
-
-                HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-
-                ReadableTextSetting(
-                    enabled = LocalReadableText.current,
-                    onEnabledChange = { scope.launch { preferences.setReadableText(it) } },
-                )
 
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
 
@@ -5215,39 +5276,21 @@ internal fun SettingsScreen(
     }
 
     if (confirmDeleteDownloads) {
-        AlertDialog(
-            onDismissRequest = { confirmDeleteDownloads = false },
-            containerColor = AarisColor.BgRaise,
-            title = { Text("Delete all downloads", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetaText(text = formatStorageSize(cacheBytes), color = AarisColor.Accent)
-                    Text(
-                        text = "Every downloaded chapter on this phone is removed, from every " +
-                            "server you have signed in to, along with the audio kept from " +
-                            "streaming. Playback progress is stored on the server and is " +
-                            "not affected.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AarisColor.Muted,
-                    )
+        ConfirmDialog(
+            title = "Delete all downloads",
+            body = "${formatStorageSize(cacheBytes)}\n\nEvery downloaded chapter on this phone is removed, from every " +
+                "server you have signed in to, along with the audio kept from streaming. " +
+                "Playback progress is stored on the server and is not affected.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onDismiss = { confirmDeleteDownloads = false },
+            onConfirm = {
+                confirmDeleteDownloads = false
+                deleteDownloadsError = if (downloads.removeAll()) {
+                    null
+                } else {
+                    "Could not delete downloads: storage is not writable. Nothing was removed."
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmDeleteDownloads = false
-                        deleteDownloadsError = if (downloads.removeAll()) {
-                            null
-                        } else {
-                            "Could not delete downloads: storage is not writable. Nothing was removed."
-                        }
-                    },
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteDownloads = false }) { Text("Cancel") }
             },
         )
     }
@@ -5831,7 +5874,7 @@ private fun QueueScreen(
                         onMoveDown = {
                             mutate { repository.reorderQueue(items.moveItem(index, 1)) }
                         }.takeIf { index < items.lastIndex && !isBusy },
-                        onRemove = { mutate { repository.removeFromQueue(listOf(item.id)) } }
+                        onRemove = { mutate { repository.removeFromQueue(listOf(item.rowId)) } }
                             .takeIf { !isBusy },
                         onPlay = { play(item) }.takeIf { !isBusy },
                     )
@@ -5924,8 +5967,8 @@ internal fun queueDropIndex(from: Int, dragPx: Float, heights: List<Int>, gapPx:
  */
 internal fun List<QueueItem>.moveItem(index: Int, offset: Int): List<Int> {
     val target = index + offset
-    if (index !in indices || target !in indices) return map { it.id }
-    val ids = map { it.id }.toMutableList()
+    val ids = map { it.rowId }.toMutableList()
+    if (index !in indices || target !in indices) return ids
     ids.add(target, ids.removeAt(index))
     return ids
 }
@@ -6281,29 +6324,6 @@ private fun DeviceDetail(label: String, value: String) {
         Spacer(modifier = Modifier.width(12.dp))
         MetaText(text = value, color = AarisColor.Ink)
     }
-}
-
-/** Confirmation for the two irreversible actions on the devices screen. */
-@Composable
-internal fun ConfirmDialog(
-    title: String,
-    body: String,
-    confirmLabel: String,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = AarisColor.BgRaise,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = { MetaText(text = body, color = AarisColor.Muted) },
-        confirmButton = {
-            Button(onClick = onConfirm) { Text(confirmLabel) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
 }
 
 private fun updateStatusText(state: UpdateState): Pair<String, Boolean>? = when (state) {
@@ -8337,19 +8357,20 @@ internal fun FictionEditScreen(
     onFictionChanged: (FictionSummary) -> Unit,
     onDone: () -> Unit,
     exit: EditorExit,
+    editorSession: SessionState? = null,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val cache = remember { ServiceLocator.libraryCache(context) }
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
-    // Keyed on the fiction rather than on the whole row: an accepted cover upload hands a new
-    // FictionSummary in while the form is still open, and that must not throw away typing.
-    var title by rememberSaveable(fiction.id) { mutableStateOf(fiction.title) }
-    var author by rememberSaveable(fiction.id) { mutableStateOf(fiction.author.orEmpty()) }
-    var description by rememberSaveable(fiction.id) { mutableStateOf(fiction.description.orEmpty()) }
-    var tagText by rememberSaveable(fiction.id) { mutableStateOf(formatFictionTags(fiction.tags)) }
-    var voice by rememberSaveable(fiction.id) { mutableStateOf(fiction.voice.orEmpty()) }
-    var rate by rememberSaveable(fiction.id) { mutableStateOf(fiction.rate.orEmpty()) }
+    val fields = rememberBookEditorFields(fiction.id)
+    val title = fields.read(fiction, BookField.Title)
+    val author = fields.read(fiction, BookField.Author)
+    val description = fields.read(fiction, BookField.Synopsis)
+    val tagText = fields.read(fiction, BookField.Tags)
+    val voice = fields.read(fiction, BookField.Voice)
+    val rate = fields.read(fiction, BookField.Rate)
+    var conflicts by remember(fiction.id) { mutableStateOf(emptyList<BookConflict>()) }
     var voices by remember(fiction.id) { mutableStateOf<List<MobileVoice>?>(null) }
     // The server's own default, for the tag on its row. Null before server 1.6.1.
     var defaultVoice by remember(fiction.id) { mutableStateOf<String?>(null) }
@@ -8459,18 +8480,33 @@ internal fun FictionEditScreen(
         }
     }
 
-    fun save() {
+    fun save(reviewed: List<BookConflict> = emptyList()) {
         val changes = patch ?: return
+        if (isSaving || isUploading) return
+        isSaving = true
+        message = null
         scope.launch {
-            isSaving = true
-            message = null
-            val result = runCatching { repository.updateFiction(fiction.id, changes) }
-                .getOrElse { FictionEditResult.Refused(it.userMessage("Could not save those details.")) }
-            val saved = adopt(result, "Saved.", "This server cannot edit books.")
-            isSaving = false
-            // Only on success: a refusal has to stay on screen with the text that caused it, so it
-            // can be corrected rather than retyped.
-            if (saved) onDone()
+            try {
+                val owner = editorSession ?: repository.currentSession()
+                val latest = repository.fictionForEdit(fiction.id, owner)
+                if (!owner.isSameSession(repository.currentSession())) return@launch
+                val check = fields.check(latest, changes)
+                if (check.conflicts.isNotEmpty() && check.conflicts != reviewed) {
+                    conflicts = check.conflicts
+                    return@launch
+                }
+                val result = check.patch?.let { repository.updateFiction(fiction.id, it, owner) }
+                    ?: FictionEditResult.Saved(latest)
+                if (!owner.isSameSession(repository.currentSession())) return@launch
+                if (adopt(result, "Saved.", "This server cannot edit books.")) onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                isError = true
+                message = e.userMessage("Could not save those details.")
+            } finally {
+                isSaving = false
+            }
         }
     }
 
@@ -8580,7 +8616,7 @@ internal fun FictionEditScreen(
                 MetadataField(
                     label = "Title",
                     value = title,
-                    onValueChange = { title = it },
+                    onValueChange = { fields.change(fiction, BookField.Title, it) },
                     enabled = !isBusy,
                     isOverridden = fiction.isMetadataOverridden(MetadataFieldTitle),
                 )
@@ -8590,7 +8626,7 @@ internal fun FictionEditScreen(
                 MetadataField(
                     label = "Author",
                     value = author,
-                    onValueChange = { author = it },
+                    onValueChange = { fields.change(fiction, BookField.Author, it) },
                     enabled = !isBusy,
                     isOverridden = fiction.isMetadataOverridden(MetadataFieldAuthor),
                     supporting = "Leave it empty to clear it.",
@@ -8598,7 +8634,7 @@ internal fun FictionEditScreen(
                 MetadataField(
                     label = "Synopsis",
                     value = description,
-                    onValueChange = { description = it },
+                    onValueChange = { fields.change(fiction, BookField.Synopsis, it) },
                     enabled = !isBusy && editsEverything,
                     isOverridden = fiction.isMetadataOverridden(MetadataFieldDescription),
                     singleLine = false,
@@ -8608,7 +8644,7 @@ internal fun FictionEditScreen(
                 MetadataField(
                     label = "Tags",
                     value = tagText,
-                    onValueChange = { tagText = it },
+                    onValueChange = { fields.change(fiction, BookField.Tags, it) },
                     enabled = !isBusy && editsEverything,
                     isOverridden = fiction.isMetadataOverridden(MetadataFieldTags),
                     supporting = "Separated by commas. Up to 50, and duplicates are dropped.",
@@ -8668,7 +8704,7 @@ internal fun FictionEditScreen(
                     MetadataField(
                         label = "Rate",
                         value = rate,
-                        onValueChange = { rate = it },
+                        onValueChange = { fields.change(fiction, BookField.Rate, it) },
                         enabled = !isBusy,
                         supporting = "The synthesis rate for chapters converted from now on, for " +
                             "example +0%, +25% or -10%.",
@@ -8684,7 +8720,7 @@ internal fun FictionEditScreen(
         }
 
         Button(
-            onClick = ::save,
+            onClick = { save() },
             // Nothing changed means nothing to send: a PATCH carrying an untouched field would
             // freeze it against the source for no reason at all.
             enabled = !isBusy && patch != null && draft.hasUsableTitle && changedRateProblem == null,
@@ -8748,6 +8784,20 @@ internal fun FictionEditScreen(
         )
     }
 
+    if (conflicts.isNotEmpty()) {
+        ConfirmDialog(
+            title = "Book details changed",
+            body = conflicts.warning(),
+            confirmLabel = "Use my edits",
+            onDismiss = { conflicts = emptyList() },
+            onConfirm = {
+                val reviewed = conflicts
+                conflicts = emptyList()
+                save(reviewed)
+            },
+        )
+    }
+
     if (confirmRevert) {
         ConfirmDialog(
             title = "Use source values?",
@@ -8777,7 +8827,7 @@ internal fun FictionEditScreen(
                 voices = loaded,
                 current = voice,
                 onSelect = {
-                    voice = it
+                    fields.change(fiction, BookField.Voice, it)
                     showVoicePicker = false
                 },
                 onDismiss = { showVoicePicker = false },
@@ -9506,9 +9556,8 @@ internal fun SettingsItem(label: String, value: String) {
  * What TalkBack says for the scrubber (#351). Without it the slider was read as a bare "37
  * percent", and a swipe moved it by Compose's default 5% — two minutes of a forty-minute chapter.
  *
- * The name and a time-based state replace the percentage; the range info's step count makes one
- * swipe equal one skip interval, the same distance the transport buttons move; and the custom
- * actions offer those two buttons from the slider itself, so they are a menu away without leaving it.
+ * The named actions and directional changes both call the transport controls. Android derives
+ * the increment from the range, so convert that increment to an actual skip when necessary.
  * Applied outside the slider's own semantics so these values are the ones that win.
  */
 internal fun Modifier.seekSliderSemantics(
@@ -9517,6 +9566,7 @@ internal fun Modifier.seekSliderSemantics(
     skipIntervalMs: Long,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
+    onSeek: (Long) -> Unit,
     bufferedPercentage: Int = 0,
 ): Modifier = semantics {
     contentDescription = "Position"
@@ -9530,6 +9580,32 @@ internal fun Modifier.seekSliderSemantics(
         range = 0f..durationMs.toFloat(),
         steps = steps,
     )
+    // Android adjusts by an equal fraction of the full range. That fraction cannot express
+    // an exact skip on a 59- or 89-second recording. Route those gestures through the same
+    // clamped controls as the buttons. The slider's pointer drag stays continuous.
+    if (skipIntervalMs > 0) setProgress { requested ->
+        val current = position.toFloat()
+        val limit = durationMs.toFloat()
+        val target = requested.coerceIn(0f, limit)
+        val increment = if (steps == 0) limit / 20f else limit / (steps + 1f)
+        // Accept an endpoint Android has already clamped. A distinct absolute seek, e.g.
+        // an accessibility service explicitly setting 75%, should still reach that point.
+        when {
+            !requested.isFinite() || target == current -> false
+            kotlin.math.abs(target - (current + increment).coerceAtMost(limit)) < 1f -> {
+                onSkipForward()
+                true
+            }
+            kotlin.math.abs(target - (current - increment).coerceAtLeast(0f)) < 1f -> {
+                onSkipBack()
+                true
+            }
+            else -> {
+                onSeek(target.toLong().coerceIn(0, durationMs))
+                true
+            }
+        }
+    }
     val interval = formatSkipInterval(skipIntervalMs)
     customActions = listOf(
         CustomAccessibilityAction("Back $interval") { onSkipBack(); true },

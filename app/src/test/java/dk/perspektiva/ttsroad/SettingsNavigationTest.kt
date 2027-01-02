@@ -322,7 +322,7 @@ class SettingsNavigationTest {
         }
         for (label in listOf(
             "Skip with headset and car buttons", "Mark chapters played automatically",
-            "Skip silence", "Night mode", "Readable text",
+            "Skip silence",
         )) {
             val control = compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
                 .assertHasClickAction().assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
@@ -332,6 +332,18 @@ class SettingsNavigationTest {
         compose.onNodeWithText("30 minutes", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("05:00", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Sign out").assertDoesNotExist()
+    }
+
+    @Test
+    fun `appearance groups app wide display options separately from the reading page`() {
+        show(SettingsCategory.Appearance)
+        for (label in listOf("Night mode", "Readable text")) {
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed().assertHasClickAction()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+        }
+        compose.onNodeWithText("Use Appearance in Read along", substring = true, ignoreCase = true)
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Playback speed").assertDoesNotExist()
     }
 
     @Test

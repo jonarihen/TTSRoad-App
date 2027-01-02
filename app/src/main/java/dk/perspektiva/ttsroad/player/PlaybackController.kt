@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Looper
 import androidx.annotation.MainThread
 import androidx.annotation.VisibleForTesting
+import androidx.glance.appwidget.updateAll
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -31,6 +32,9 @@ import dk.perspektiva.ttsroad.media.TtsRoadMediaItems
 import dk.perspektiva.ttsroad.media.TtsRoadMediaService
 import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
 import dk.perspektiva.ttsroad.media.withOfflineGap
+import dk.perspektiva.ttsroad.notificationSessionKey
+import dk.perspektiva.ttsroad.core.ServiceLocator
+import dk.perspektiva.ttsroad.widget.NowPlayingWidget
 import java.time.Instant
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -258,6 +262,13 @@ class PlaybackController internal constructor(
             connecting = null
         }
         return result
+    }
+
+    internal suspend fun requestBackupFlush(ticket: String): Boolean {
+        val connected = withTimeoutOrNull(10_000) { controllerOrNull() } ?: return false
+        val args = Bundle().apply { putString("ticket", ticket) }
+        return connected.sendCustomCommand(TtsRoadSessionCommands.backupProgressCommand, args).await().resultCode ==
+            SessionResult.RESULT_SUCCESS
     }
 
     suspend fun play(chapter: ChapterSummary, fiction: FictionSummary? = chapter.fiction) {
@@ -519,6 +530,33 @@ class PlaybackController internal constructor(
         val controller = controller ?: return
         controller.setPlaybackSpeed(speed)
         publishState(controller)
+    }
+
+    /** Act on the actual current book, which may have changed since the confirmation opened. */
+    internal fun fictionDeleted(fictionId: Int, owner: SessionState) {
+        val active = controller?.takeIf { it.isConnected }
+        val command = TtsRoadSessionCommands.fictionDeletedCommand
+        val key = notificationSessionKey(owner)
+        if (active != null && active.availableSessionCommands.contains(command)) {
+            active.sendCustomCommand(command, Bundle().apply {
+                putInt("fiction_id", fictionId)
+                putString("owner", key)
+            })
+            return
+        }
+        // The service may no longer be running. Do not start it to clear a launcher note.
+        val extras = active?.currentMediaItem?.mediaMetadata?.extras
+        if (extras?.getInt("fiction_id") == fictionId && extras.getString("queue_session_key", key) == key) {
+            stop()
+        }
+        // Reserve the deletion before dispatching it. A later selection may already have
+        // published a different book by the time the launcher update reaches disk.
+        val store = ServiceLocator.nowPlayingStore(context)
+        val generation = store.nextGeneration()
+        scope.launch(Dispatchers.IO) {
+            store.removeFictionAt(generation, fictionId, historyAccountKeys(owner))
+            runCatching { NowPlayingWidget().updateAll(context) }
+        }
     }
 
     /** Stop and clear playback, e.g. on logout. */

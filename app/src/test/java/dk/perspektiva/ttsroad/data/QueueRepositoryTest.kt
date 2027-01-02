@@ -78,6 +78,39 @@ class QueueRepositoryTest {
         MockResponse().setBody(body).setHeader("Content-Type", "application/json")
 
     @Test
+    fun `a car only cold start discovers queue support once even without a library read`() = runTest {
+        val owner = SessionState(server.url("/").toString(), "login", "reader")
+        val store = FakeQueueSessionStore(owner)
+        val repository = TtsRoadRepository(store)
+        server.enqueue(json(capabilities(queue = true)))
+        server.enqueue(json("""{"status":"empty"}"""))
+        repository.ensureCurrentCapabilities()
+        repository.ensureCurrentCapabilities()
+        assertTrue(repository.currentCapabilities.value.queue)
+        assertEquals("empty", repository.advanceQueue(owner)?.status)
+        assertEquals(2, server.requestCount)
+        assertEquals("GET", server.takeRequest().method)
+        assertEquals("/api/mobile/queue", server.takeRequest().path)
+        store.clearToken()
+        assertNull(repository.advanceQueue(owner))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `car startup respects old servers and retries discovery after a temporary failure`() = runTest {
+        val owner = SessionState(server.url("/").toString(), "login", "reader")
+        val repository = TtsRoadRepository(FakeQueueSessionStore(owner))
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(404))
+        repository.ensureCurrentCapabilities()
+        assertNull(repository.advanceQueue(owner))
+        repository.ensureCurrentCapabilities()
+        repository.ensureCurrentCapabilities()
+        assertNull(repository.advanceQueue(owner))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun `the queue reads as a flat cross-fiction list`() = runTest {
         val repository = repository(queue = true)
         server.enqueue(
@@ -218,6 +251,41 @@ class QueueRepositoryTest {
         assertEquals("queue", advanced?.source)
         // A part-played chapter resumes where it was left, not at zero.
         assertEquals(12.0, advanced?.item?.positionSeconds ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun `a consumed chapter has no row id while remaining rows retain theirs`() = runTest {
+        val repository = repository(queue = true)
+        for (source in listOf("queue", "continue")) {
+            server.enqueue(json("""
+                {"status":"playing","source":"$source","item":{
+                    "id":null,"position":0,"chapter_id":3,"fiction_id":2,
+                    "chapter_title":"First","fiction_title":"B","audio_duration":600.0,
+                    "is_played":false,"position_seconds":120.0,
+                    "audio":{"url":"https://s/audio/book-b/0001.mp3"}},
+                 "items":[{"id":44,"chapter_id":91,"fiction_id":6}],"total":1}
+            """))
+            val response = requireNotNull(repository.advanceQueue())
+            val chapter = requireNotNull(response.item)
+            assertNull(chapter.id)
+            assertEquals(3, chapter.chapterId)
+            assertEquals(120.0, chapter.startPositionSeconds, 0.0)
+            assertEquals(44, response.items.single().rowId)
+            assertTrue(runCatching { chapter.rowId }.isFailure)
+        }
+    }
+
+    @Test
+    fun `a retryable reply cannot silently consume a second chapter`() = runTest {
+        val repository = repository(queue = true)
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+        server.enqueue(json("""{"status":"empty","item":null}"""))
+
+        val failure = runCatching { repository.advanceQueue() }.exceptionOrNull()
+        assertEquals(503, (failure as? retrofit2.HttpException)?.code())
+        server.takeRequest()
+        assertNull(server.takeRequest().getHeader(SingleAttemptHeader))
+        assertEquals(2, server.requestCount)
     }
 
     @Test
