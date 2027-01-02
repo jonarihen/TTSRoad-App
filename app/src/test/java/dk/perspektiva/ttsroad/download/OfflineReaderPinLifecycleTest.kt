@@ -613,6 +613,81 @@ class OfflineReaderPinLifecycleTest {
         assertEquals(2, server.requestCount)
     }
 
+    private fun inState(request: DownloadRequest, state: Int) = Download(
+        request, state, 0, 0, 4_000L, 0,
+        if (state == Download.STATE_FAILED) Download.FAILURE_REASON_UNKNOWN else Download.FAILURE_REASON_NONE,
+    )
+
+    @Test
+    fun `a replacement that started retires old timing even if it then fails and is queued again`() = runBlocking {
+        for (state in listOf(Download.STATE_DOWNLOADING, Download.STATE_FAILED)) {
+            val id = 20 + state
+            val downloads = createDownloads(replacementHash = { "new-audio" })
+            val first = synchronized(results) { results.size }
+            server.enqueue(MockResponse().setBody(body("Old narrator.", id)))
+            downloads.download(chapter(id = id), session.value.serverUrl)
+            nextService()
+            assertTrue(result(first))
+            downloads.download(chapter(id = id), session.value.serverUrl, replaceExisting = true)
+            val replacement = requireNotNull(nextService().getParcelableExtra("download_request", DownloadRequest::class.java))
+            withTimeout(5_000) { repository.readerRecordings.first { it[id]?.completed == false } }
+            assertTrue(repository.readAlong(id)?.hasTimings == true)
+
+            server.enqueue(MockResponse().setResponseCode(500))
+            downloads.recordReplacement(inState(replacement, state))
+            assertFalse(result(first + 1))
+            assertFalse(requireNotNull(repository.localReadAlong(id, session.value)).hasTimings)
+
+            // After a restart the row is queued again, but its old audio is still gone.
+            val restarted = TtsRoadRepository(sessionStore(), readAlongStore = ReadAlongFileStore(directory))
+            restarted.readerRecordingChanged(session.value, id, "new-audio", completed = false)
+            assertTrue(requireNotNull(restarted.readerRecordings.value[id]).completed)
+            server.enqueue(MockResponse().setBody(body("New narrator.", id)))
+            assertEquals("New narrator.", restarted.readAlong(id)?.text)
+            assertTrue(restarted.localReadAlong(id, session.value)?.hasTimings == true)
+            downloads.closeWithoutManagerForTest()
+        }
+    }
+
+    @Test
+    fun `a queued replacement with no saved text shows the server text without its timing`() = runBlocking {
+        repository.readerRecordingChanged(session.value, 10, "new-audio", completed = false)
+        server.enqueue(MockResponse().setBody(body("New narrator.")))
+        val shown = requireNotNull(repository.readAlong(10))
+        assertEquals("New narrator.", shown.text)
+        assertFalse(shown.hasTimings)
+        assertNull(repository.loadedReadAlong(10))
+        assertNull(disk.read(10))
+    }
+
+    @Test
+    fun `a later successful retry tells an open reader that new text was saved`() = runBlocking {
+        repository.readerRecordingChanged(session.value, 10, "new-audio", completed = true)
+        val before = repository.readerRecordings.value[10]
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertFalse(repository.pinReadAlong(10))
+        assertEquals(before, repository.readerRecordings.value[10])
+        server.enqueue(MockResponse().setBody(body("New narrator.")))
+        assertTrue(repository.pinReadAlong(10))
+        val after = repository.readerRecordings.value[10]
+        assertFalse(before == after)
+        // The index can replay the same completion without discarding the saved text.
+        repository.readerRecordingChanged(session.value, 10, "new-audio", completed = true)
+        assertEquals(after, repository.readerRecordings.value[10])
+    }
+
+    @Test
+    fun `a newer server recording cannot replace the timing saved with downloaded audio`() = runBlocking {
+        server.enqueue(MockResponse().setBody(body("Downloaded narrator.")).setHeader("ETag", "\"old\""))
+        assertTrue(repository.pinReadAlong(10))
+        server.enqueue(MockResponse().setBody(body("Newer narrator.")).setHeader("ETag", "\"new\""))
+        val shown = requireNotNull(repository.readAlong(10))
+        assertEquals("Downloaded narrator.", shown.text)
+        assertTrue(shown.hasTimings)
+        assertEquals("Downloaded narrator.", disk.read(10)?.response?.text)
+        assertEquals("\"old\"", disk.read(10)?.etag)
+    }
+
     @Test
     fun `a delayed completion cannot displace a newer pending recording`() = runBlocking {
         var hash = "earlier"

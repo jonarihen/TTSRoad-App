@@ -577,7 +577,7 @@ class OfflineDownloads(
             }
         } else emptySet()
         val request = spec.copy(id = requestIdFor(spec.chapterId, identity)).toDownloadRequest(hash, invalidationKeys)
-        // Keep the original text and cues paired until Media3 actually completes a replacement.
+        // Keep the original text and cues paired until Media3 actually starts a replacement.
         synchronized(readerPinLock) {
             // Asked for again: an earlier deletion must not keep the migration from moving it, and a
             // rekey retained for it must not later overwrite it. Dropped only once the add went out.
@@ -1073,7 +1073,7 @@ class OfflineDownloads(
                 val row = rows[requestId] ?: return@forEach
                 val hash = row.recordingHash ?: return@forEach
                 if (id !in replacementReaders && row.download.state != ChapterDownloadState.Removing) {
-                    readerReplacement(id, hash, row.download.state == ChapterDownloadState.Downloaded)
+                    readerReplacement(id, hash, completed = row.download.state != ChapterDownloadState.Queued)
                 }
             }
         }
@@ -1157,15 +1157,25 @@ class OfflineDownloads(
                 unfinishedReplacementDownloads.remove(download.request.id)
                 replacementCompleted(hashScopeFor(download.request), ids.chapterId, hash)
                 synchronized(readerPinLock) {
-                    // The index can still replay the previous completed download while a new
-                    // recording is pending. Only the matching completion can retire its cues.
-                    val pending = replacementReaders[ids.chapterId]?.takeUnless { it.second }
-                    if ((pending == null || pending.first == hash) && ownedByActiveServer(download.request)) {
-                        readerReplacement(ids.chapterId, hash, completed = true)
-                    }
+                    retireReplacedReader(download.request, ids.chapterId, hash)
                 }
             }
-            download.state != Download.STATE_REMOVING -> unfinishedReplacementDownloads.add(download.request.id)
+            download.state != Download.STATE_REMOVING -> {
+                unfinishedReplacementDownloads.add(download.request.id)
+                // The downloader clears the old bytes before it fetches, so playback streams the new
+                // recording from here on, even if the transfer then fails.
+                if (download.state == Download.STATE_DOWNLOADING || download.state == Download.STATE_FAILED) {
+                    synchronized(readerPinLock) { retireReplacedReader(download.request, ids.chapterId, hash) }
+                }
+            }
+        }
+    }
+
+    /** The index can replay an older request while a newer recording is pending. Only a match counts. */
+    private fun retireReplacedReader(request: DownloadRequest, chapterId: Int, hash: String) {
+        val pending = replacementReaders[chapterId]?.takeUnless { it.second }
+        if ((pending == null || pending.first == hash) && ownedByActiveServer(request)) {
+            readerReplacement(chapterId, hash, completed = true)
         }
     }
 

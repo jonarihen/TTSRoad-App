@@ -1481,14 +1481,21 @@ class TtsRoadRepository(
     private var readerPinGeneration = 0L
     private val readerPins = mutableMapOf<Int, Long>()
 
-    internal data class ReaderRecording(val owner: String, val hash: String, val completed: Boolean)
+    /** [completed] once the old audio is gone. [revision] tells an open reader that new text was saved. */
+    internal data class ReaderRecording(
+        val owner: String,
+        val hash: String,
+        val completed: Boolean,
+        val revision: Int = 0,
+    )
     private val recordings = MutableStateFlow<Map<Int, ReaderRecording>>(emptyMap())
     internal val readerRecordings = recordings.asStateFlow()
 
     /**
-     * A pending replacement still plays the old recording. Only after completion retire its
-     * timings, even if a network restriction or server failure delays the new transcript. Persist
-     * the text-only fallback before starting that request so it also survives a cold offline open.
+     * A queued replacement still plays the old recording. The downloader drops those bytes as soon
+     * as it starts, so [completed] means started, failed or finished. Retire the timings then, even
+     * if a network restriction or server failure delays the new transcript. Persist the text-only
+     * fallback before starting that request so it also survives a cold offline open.
      */
     internal suspend fun readerRecordingChanged(
         session: SessionState,
@@ -1497,14 +1504,15 @@ class TtsRoadRepository(
         completed: Boolean,
     ) = withContext(Dispatchers.IO) {
         val owner = readerOwner(session)
-        val change = ReaderRecording(owner, hash, completed)
         val context = kotlin.coroutines.coroutineContext
         readerAccess(session, readerGeneration) {
             context.ensureActive()
-            if (recordings.value[chapterId] == change) return@readerAccess
+            val held = storedReadAlong(chapterId, owner)
+            // A restarted download returns to the queue with its old audio already gone.
+            val change = ReaderRecording(owner, hash, completed || held?.recordingHash == hash)
+            if (recordings.value[chapterId]?.copy(revision = 0) == change) return@readerAccess
             readerPins.remove(chapterId)
-            if (completed) {
-                val held = storedReadAlong(chapterId, owner)
+            if (change.completed) {
                 if (held != null && held.recordingHash != hash) {
                     val textOnly = held.copy(
                         etag = null,
@@ -1595,8 +1603,9 @@ class TtsRoadRepository(
             val (cached, persisted, recording) = readerAccess(session, generation) {
                 Triple(cachedReadAlong(chapterId, owner), readAlongStore.holds(chapterId), recordingFor(chapterId, owner))
             }
-            // An update in progress (or one that failed) still has the previous recording.
-            if (recording?.completed == false) return@withContext cached?.document
+            // A queued update still plays the previous recording, which the held text matches.
+            val queued = recording?.completed == false
+            if (queued && cached != null) return@withContext cached.document
             try {
                 authorizedWithSession(session) { api, _ ->
                     val response = api.readAlong(chapterId, cached?.etag?.takeIf { persisted })
@@ -1624,6 +1633,9 @@ class TtsRoadRepository(
                                 null
                             }
                             body == null || document == null -> null
+                            // The server's timings belong to the recording still waiting to download.
+                            queued -> document.copy(cues = emptyList())
+                            pairedWithDownload(chapterId, owner) -> cached?.document
                             else -> {
                                 val etag = response.headers()["ETag"]
                                 val hash = recording?.hash ?: cached?.recordingHash
@@ -1739,6 +1751,9 @@ class TtsRoadRepository(
                                         readAlongCache[chapterId] = CachedReadAlongDocument(etag, document, owner, hash)
                                     }
                                 }
+                                if (pinned) recordings.value[chapterId]?.takeIf { it.owner == owner }?.let {
+                                    recordings.value = recordings.value + (chapterId to it.copy(revision = it.revision + 1))
+                                }
                                 pinned
                             }
                         } ?: false
@@ -1803,6 +1818,13 @@ class TtsRoadRepository(
             readAlongCache[chapterId]?.takeIf { it.owner == readerOwner(session) }?.document
         }
     }
+
+    /**
+     * Text saved with a download belongs to that audio. A newer transcript describes a recording
+     * the listener has not downloaded yet, so its timings must wait for the audio update.
+     */
+    private fun pairedWithDownload(chapterId: Int, owner: String): Boolean =
+        readAlongStore.isPinned(chapterId) && storedReadAlong(chapterId, owner)?.needsRefresh == false
 
     private fun storedReadAlong(chapterId: Int, owner: String): CachedReadAlong? {
         val stored = readAlongStore.read(chapterId) ?: return null
