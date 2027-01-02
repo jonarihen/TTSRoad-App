@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import dk.perspektiva.ttsroad.data.BookEnding
 import dk.perspektiva.ttsroad.data.BrowseScope
 import dk.perspektiva.ttsroad.data.FictionSort
 import dk.perspektiva.ttsroad.data.SourceOption
@@ -72,6 +74,98 @@ class BrowseControlsLayoutTest {
         // The accent rule is colour alone, so selection has to reach TalkBack some other way.
         compose.onNodeWithText("All  240").assertIsSelected()
         compose.onNodeWithText("Following  12").assertIsNotSelected()
+        compose.onNodeWithText("Stopped").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp")
+    fun `stopped opens DNF and either normal tab leaves the stopped categories`() {
+        var selected by mutableStateOf(BrowseScope.All)
+        var stopped by mutableStateOf<BookEnding?>(null)
+        val taps = mutableListOf<BrowseScope>()
+        compose.setContent {
+            TtsRoadTheme {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    BrowseScopeTabs(
+                        selected = selected,
+                        counts = mapOf(BrowseScope.Following to 12, BrowseScope.All to 240),
+                        onSelect = { taps += it; selected = it; stopped = null },
+                        stoppedCounts = mapOf(BookEnding.Dnf to 0, BookEnding.NeverAgain to 8),
+                        stopped = stopped,
+                        onStopped = { stopped = it },
+                    )
+                }
+            }
+        }
+
+        val following = compose.onNodeWithText("Following  12")
+        val all = compose.onNodeWithText("All  240")
+        val stoppedTab = compose.onNodeWithText("Stopped")
+        val dnf = compose.onNodeWithText("DNF  0")
+        val never = compose.onNodeWithText("Never again  8")
+        assertEquals(following.getUnclippedBoundsInRoot().top, stoppedTab.getUnclippedBoundsInRoot().top)
+        dnf.assertDoesNotExist()
+        never.assertDoesNotExist()
+        stoppedTab.assertIsNotSelected().performClick()
+        stoppedTab.assertIsSelected()
+        all.assertIsNotSelected()
+        following.assertIsNotSelected()
+        dnf.assertIsSelected()
+        never.assertIsNotSelected().performClick()
+        never.assertIsSelected()
+        dnf.assertIsNotSelected()
+
+        // All is still the persisted scope. Tapping it must leave Stopped even then.
+        all.performClick()
+        all.assertIsSelected()
+        dnf.assertDoesNotExist()
+        never.assertDoesNotExist()
+        stoppedTab.performClick()
+        dnf.assertIsSelected()
+        following.performClick()
+        following.assertIsSelected().performClick()
+        never.assertDoesNotExist()
+        assertEquals(listOf(BrowseScope.All, BrowseScope.Following, BrowseScope.Following), taps)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `stopped and normal tabs keep whole words and full touch targets at double text size`() {
+        compose.setContent {
+            TtsRoadTheme(readableText = true) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                    BrowseScopeTabs(
+                        selected = BrowseScope.Following,
+                        counts = mapOf(BrowseScope.Following to 1234, BrowseScope.All to 1500),
+                        onSelect = {},
+                        stoppedCounts = mapOf(BookEnding.Dnf to 117, BookEnding.NeverAgain to 122),
+                        stopped = BookEnding.NeverAgain,
+                    )
+                }
+            }
+        }
+
+        for (text in listOf("Following  1234", "All  1500", "Stopped", "DNF  117", "Never again  122")) {
+            compose.onNodeWithText(text).assertIsDisplayed()
+                .assertHeightIsAtLeast(MinimumTarget).assertWidthIsAtLeast(MinimumTarget)
+            val result = mutableListOf<TextLayoutResult>()
+            val action = compose.onNodeWithText(text, useUnmergedTree = true)
+                .fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult]
+            assertTrue(action.action?.invoke(result) == true)
+            val layout = result.single()
+            assertTrue(
+                "$text overflows ${layout.size} in ${layout.layoutInput.constraints}, " +
+                    "paragraph ${layout.multiParagraph.width} x ${layout.multiParagraph.height}, ${layout.lineCount} lines",
+                !layout.hasVisualOverflow,
+            )
+            for (word in Regex("\\S+").findAll(text)) {
+                assertEquals(text, layout.getLineForOffset(word.range.first), layout.getLineForOffset(word.range.last))
+            }
+        }
+        compose.onNodeWithText("Stopped").assertIsSelected()
+        compose.onNodeWithText("Never again  122").assertIsSelected()
+        compose.onNodeWithText("Following  1234").assertIsNotSelected()
     }
 
     @Test

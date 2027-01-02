@@ -61,6 +61,10 @@ data class StoppedBook(
 val ServerCapabilities.canStopBooks: Boolean
     get() = fictionHunt && follows && serverAtLeast(1, 8)
 
+/** Servers with the bounded shelves or the original Hunt-backed stop actions. */
+internal val ServerCapabilities.hasBrowseEndings: Boolean
+    get() = follows && (libraryEndings || canStopBooks)
+
 /** Whether this server can say, before a book is added, that this account has met it before. */
 val ServerCapabilities.canCheckKnownBooks: Boolean
     get() = fictionHunt && serverAtLeast(1, 8)

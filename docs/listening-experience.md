@@ -52,6 +52,20 @@ the books with updates. The mini player stays within reach when you leave the fu
 | --- | --- |
 | <img src="screenshots/listening/browse.png" width="300" alt="Browse with search, shelf filters and two columns of books" /> | <img src="screenshots/listening/listening.png" width="300" alt="Listening with chapter updates, queue, bookmarks, stats and the mini player" /> |
 
+## Stopped books
+
+Open **Browse → Stopped** and choose **DNF** or **Never again**. Search and filters apply
+to the list you’re viewing. Tap a book and choose **Pick back up** to put it back in All
+and Following. Press Back from Stopped to return to your previous search.
+
+These [#597](https://github.com/jonarihen/TTSRoad-App/issues/597) screenshots show the same
+13 books for one listener. Ten are followed and one is simply unfollowed. The other two
+appear only in their respective stopped lists.
+
+| All | Stopped → DNF |
+| --- | --- |
+| <img src="screenshots/browse/all.png" width="300" alt="All shows 11 books including the 10 followed by this listener" /> | <img src="screenshots/browse/stopped.png" width="300" alt="DNF shows West of the Canal. Never again has one book on its own tab." /> |
+
 ## First use and night mode
 
 The open book and waveform carry through from the launcher to sign-in. Under Settings →

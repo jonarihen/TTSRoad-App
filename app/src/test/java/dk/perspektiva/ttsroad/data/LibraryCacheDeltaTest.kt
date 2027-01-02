@@ -1,5 +1,8 @@
 package dk.perspektiva.ttsroad.data
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.StateFlow
@@ -53,8 +56,8 @@ class LibraryCacheDeltaTest {
         .setHeader("Content-Type", "application/json")
         .setBody(body)
 
-    private fun enqueueCapabilities(deltaSync: Boolean) = server.enqueue(
-        json("""{"api_version":1,"capabilities":{"delta_sync":$deltaSync},"limits":{}}"""),
+    private fun enqueueCapabilities(deltaSync: Boolean, endings: Boolean) = server.enqueue(
+        json("""{"api_version":1,"capabilities":{"delta_sync":$deltaSync,"follows":$endings,"library_endings":$endings}}"""),
     )
 
     private fun enqueueLibrary(serverTime: String, delta: Boolean = false, fictions: String = "") =
@@ -93,13 +96,11 @@ class LibraryCacheDeltaTest {
     private fun cache(
         deltaSync: Boolean = true,
         pending: List<UnsentPosition> = emptyList(),
+        endings: Boolean = false,
+        sessions: FakeSessionStore = FakeSessionStore(SessionState(serverUrl = server.url("/").toString(), token = "token")),
     ): LibraryCache = runBlocking {
-        val repository = TtsRoadRepository(
-            FakeSessionStore(
-                SessionState(serverUrl = server.url("/").toString(), token = "token"),
-            ),
-        )
-        enqueueCapabilities(deltaSync)
+        val repository = TtsRoadRepository(sessions)
+        enqueueCapabilities(deltaSync, endings)
         repository.refreshCurrentCapabilities()
         server.takeRequest()
         LibraryCache(repository, unsentPositions = { pending })
@@ -119,6 +120,158 @@ class LibraryCacheDeltaTest {
         requestUrl?.queryParameter(name)
 
     private fun nextRequest(): RecordedRequest = server.takeRequest()
+
+    private fun loadBrowse(cache: LibraryCache, endings: String = "{}"): LibraryResponse {
+        server.enqueue(json("""{"scope":"all","server_time":"t1","following_ids":[7],"fictions":[
+            {"id":7,"title":"Mine","following":true},{"id":8,"title":"Other","following":false}]}"""))
+        server.enqueue(json(endings))
+        cache.refreshBrowseAll()
+        val loaded = cache.browseAll.settled()
+        assertNull(loaded.error)
+        assertEquals("all", nextRequest().query("scope"))
+        val shelves = nextRequest()
+        assertEquals("/api/mobile/library/endings", shelves.path)
+        assertEquals("Bearer token", shelves.getHeader("Authorization"))
+        return requireNotNull(loaded.value)
+    }
+
+    @Test
+    fun `a failed endings read neither publishes an unfiltered grid nor spends the cursor`() {
+        val cache = cache(endings = true)
+        val before = loadBrowse(cache, """{"dnf":[{"memory_id":"d","fiction_id":8,"title":"Other","on_server":true}]}""")
+        assertEquals(mapOf(8 to BookEnding.Dnf), before.browseEndings)
+        val delta = """{"scope":"all","delta":true,"server_time":"t2","following_ids":[8],"fictions":[]}"""
+        server.enqueue(json(delta))
+        server.enqueue(MockResponse().setResponseCode(503))
+        cache.refreshBrowseAll()
+        val failed = cache.browseAll.settled()
+        assertTrue(failed.error != null)
+        assertEquals(before, failed.value)
+        assertEquals("t1", nextRequest().query("updated_since"))
+        nextRequest()
+
+        // No fiction rows changed, but one book came back and the other moved to Never again.
+        server.enqueue(json(delta))
+        server.enqueue(json("""{"never_again":[{"memory_id":"n","fiction_id":7,"title":"Mine","on_server":true}]}"""))
+        cache.refreshBrowseAll()
+        val retry = requireNotNull(cache.browseAll.settled().value)
+        assertEquals("t1", nextRequest().query("updated_since"))
+        assertEquals("/api/mobile/library/endings", nextRequest().path)
+        assertEquals(mapOf(7 to BookEnding.NeverAgain), retry.browseEndings)
+        assertEquals(8, retry.fictions.single { it.following }.id)
+        assertEquals("t2", retry.serverTime)
+    }
+
+    @Test
+    fun `a new login cannot receive a catalogue or endings loaded for a previous listener`() {
+        val url = server.url("/").toString()
+        val sessions = FakeSessionStore(SessionState(serverUrl = url, token = "first"))
+        val cache = cache(endings = true, sessions = sessions)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.requestUrl?.encodedPath == "/api/mobile/library/endings") {
+                    sessions.replace(SessionState(serverUrl = url, token = "second"))
+                    return json("""{"dnf":[{"memory_id":"d","fiction_id":7,"title":"Mine","on_server":true}]}""")
+                }
+                return json("""{"scope":"all","fictions":[{"id":7,"following":false}]}""")
+            }
+        }
+        cache.refreshBrowseAll()
+        assertNull(cache.browseAll.settled().value)
+        repeat(2) { assertEquals("Bearer first", nextRequest().getHeader("Authorization")) }
+    }
+
+    @Test
+    fun `a late endings response cannot roll back a book edit`() {
+        val cache = cache(endings = true)
+        loadBrowse(cache)
+        val pending = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val lookups = AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.requestUrl?.encodedPath != "/api/mobile/library/endings") {
+                    return json("""{"scope":"all","delta":true,"server_time":"t2","following_ids":[7]}""")
+                }
+                if (lookups.incrementAndGet() == 1) {
+                    pending.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+                return json("""{"dnf":[{"memory_id":"d","fiction_id":8,"title":"Other","on_server":true}]}""")
+            }
+        }
+        cache.refreshBrowseAll()
+        try {
+            assertTrue(pending.await(10, TimeUnit.SECONDS))
+            cache.applyFiction(FictionSummary(id = 7, title = "Revised"))
+        } finally {
+            release.countDown()
+        }
+        val fresh = requireNotNull(cache.browseAll.settled().value)
+        assertEquals("Revised", fresh.fictions.single { it.id == 7 }.title)
+        assertEquals(mapOf(8 to BookEnding.Dnf), fresh.browseEndings)
+    }
+
+    @Test
+    fun `a failed first endings pull cannot briefly turn every stopped book into a browse result`() {
+        val cache = cache(endings = true)
+        server.enqueue(json("""{"scope":"all","fictions":[{"id":7,"following":false}]}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+        cache.refreshBrowseAll()
+        val failed = cache.browseAll.settled()
+        assertNull(failed.value)
+        assertTrue(failed.error != null)
+        nextRequest()
+        nextRequest()
+        assertEquals(emptyMap<Int, BookEnding>(), loadBrowse(cache).browseEndings)
+    }
+
+    @Test
+    fun `unfollow stop edit pickup and removal update only the right browse list and sign-out clears it`() {
+        val cache = cache(deltaSync = false, endings = true)
+        loadBrowse(cache)
+        fun apply(
+            following: Boolean,
+            ending: BookEnding? = null,
+            removed: Boolean = false,
+            actual: BookEnding? = ending,
+        ): LibraryResponse {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when {
+                    request.requestUrl?.encodedPath == "/api/mobile/library/endings" -> {
+                        if (actual == null) json("{}")
+                        else json("""{"${actual.wire}":[{"memory_id":"s","fiction_id":7,"title":"Mine","on_server":true}]}""")
+                    }
+                    request.query("scope") == "all" -> json("""{"scope":"all","fictions":[
+                        {"id":7,"title":"Mine","following":false},{"id":8,"title":"Other","following":false}]}""")
+                    else -> json("""{"scope":"followed","fictions":[]}""")
+                }
+            }
+            cache.applyFollowing(7, following, ending, removed)
+            cache.library.settled()
+            return requireNotNull(cache.browseAll.settled().value)
+        }
+        val unfollow = apply(false)
+        assertTrue(unfollow.fictions.none { it.following })
+        assertTrue(unfollow.browseEndings.orEmpty().isEmpty())
+        val dnf = apply(false, BookEnding.Dnf)
+        assertEquals(mapOf(7 to BookEnding.Dnf), dnf.browseEndings)
+        cache.applyFiction(FictionSummary(id = 7, title = "Changed"))
+        assertEquals(dnf.browseEndings, cache.browseAll.value.value?.browseEndings)
+        val pickedUp = apply(true)
+        assertTrue(pickedUp.browseEndings.orEmpty().isEmpty())
+        assertEquals("Changed", pickedUp.fictions.single { it.following }.title)
+        val retained = apply(false, actual = BookEnding.NeverAgain)
+        assertEquals(mapOf(7 to BookEnding.NeverAgain), retained.browseEndings)
+        apply(true)
+        val preserved = apply(false, BookEnding.Dnf, actual = BookEnding.NeverAgain)
+        assertEquals(mapOf(7 to BookEnding.NeverAgain), preserved.browseEndings)
+        val removed = apply(false, BookEnding.NeverAgain, removed = true)
+        assertEquals(8, removed.fictions.single().id)
+        assertTrue(removed.browseEndings.orEmpty().isEmpty())
+        cache.clear()
+        assertNull(cache.browseAll.value.value)
+    }
 
     @Test
     fun `the first refresh has no cursor to spend and asks for everything`() {

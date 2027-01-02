@@ -504,6 +504,11 @@ interface TtsRoadApi {
     @GET("api/mobile/library/endings")
     suspend fun libraryEndings(): LibraryEndings
 
+    /** Unpaginated. Browse reads just the ending and book identity from each memory. */
+    @Streaming
+    @GET("api/me/hunt/fictions")
+    suspend fun huntFictions(): ResponseBody
+
     @POST("api/fictions/{fiction_id}/dnf")
     suspend fun dnfFiction(
         @Path("fiction_id") fictionId: Int,

@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.progressSemantics
@@ -45,6 +47,9 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +66,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dk.perspektiva.ttsroad.data.BookEnding
 import dk.perspektiva.ttsroad.data.BrowseScope
 import dk.perspektiva.ttsroad.data.FictionSort
 import dk.perspektiva.ttsroad.data.FictionSummary
@@ -73,6 +79,15 @@ import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.ThinProgress
 import kotlinx.coroutines.launch
+
+/** Temporary filters for Stopped. They never replace this listener's ordinary Browse settings. */
+internal class StoppedBrowseState {
+    var ending by mutableStateOf<BookEnding?>(null)
+    val query = mutableStateOf("")
+    var tags by mutableStateOf(emptySet<String>())
+    var sources by mutableStateOf(emptySet<String>())
+    val grid by lazy { LazyGridState() }
+}
 
 @Composable
 internal fun BrowseSearchField(query: String, onChange: (String) -> Unit) {
@@ -129,19 +144,48 @@ internal fun BrowseScopeTabs(
     selected: BrowseScope,
     counts: Map<BrowseScope, Int>,
     onSelect: (BrowseScope) -> Unit,
+    stoppedCounts: Map<BookEnding, Int>? = null,
+    stopped: BookEnding? = null,
+    onStopped: (BookEnding) -> Unit = {},
 ) {
-    BookChoiceTabs(
-        options = BrowseScope.entries,
-        selected = selected,
-        label = { option ->
-            val name = when (option) {
-                BrowseScope.Following -> "Following"
-                BrowseScope.All -> "All"
-            }
-            counts[option]?.let { "$name  $it" } ?: name
-        },
-        onSelect = onSelect,
-    )
+    // Stopped is a temporary view. Keep the two persistent scopes and their counts intact.
+    val scopes = buildList<BrowseScope?> {
+        addAll(BrowseScope.entries)
+        if (stoppedCounts != null) add(null)
+    }
+    val showingStopped = stoppedCounts != null && stopped != null
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        BoxWithConstraints {
+            // Leave five em for “Following” so only its count needs to wrap.
+            val labelSize = MaterialTheme.typography.labelLarge.fontSize
+            val tabWidth = with(LocalDensity.current) { labelSize.toDp() * 5 + 8.dp }
+            BookChoiceTabs(
+                options = scopes,
+                selected = if (showingStopped) null else selected,
+                label = { option ->
+                    val name = when (option) {
+                        BrowseScope.Following -> "Following"
+                        BrowseScope.All -> "All"
+                        null -> "Stopped"
+                    }
+                    option?.let(counts::get)?.let { "$name  $it" } ?: name
+                },
+                onSelect = { option ->
+                    if (option == null) onStopped(stopped ?: BookEnding.Dnf) else onSelect(option)
+                },
+                splitFirst = stoppedCounts != null && maxWidth < tabWidth * 3 + 6.dp,
+            )
+        }
+        if (stoppedCounts != null && stopped != null) {
+            BookChoiceTabs(
+                options = BookEnding.entries,
+                selected = stopped,
+                label = { "${it.title}  ${stoppedCounts[it] ?: 0}" },
+                onSelect = onStopped,
+                secondary = true,
+            )
+        }
+    }
 }
 
 @Composable
@@ -151,29 +195,38 @@ internal fun <T> BookChoiceTabs(
     label: (T) -> String,
     onSelect: (T) -> Unit,
     enabled: Boolean = true,
+    splitFirst: Boolean = false,
+    secondary: Boolean = false,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()
-            .background(AarisColor.BgRaise, RoundedCornerShape(18.dp)).padding(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val style = if (secondary) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
+    Column(
+        modifier = Modifier.fillMaxWidth().selectableGroup().then(
+            if (secondary) Modifier else Modifier.background(AarisColor.BgRaise, RoundedCornerShape(18.dp)).padding(3.dp),
+        ),
     ) {
-        options.forEach { option ->
-            val active = option == selected
-            Box(
-                modifier = Modifier.weight(1f).fillMaxHeight()
-                    .heightIn(min = MinTouchTargetSize)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(if (active) AarisColor.Accent.copy(alpha = 0.14f) else Color.Transparent)
-                    .selectable(selected = active, enabled = enabled, role = Role.Tab, onClick = { onSelect(option) })
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label(option),
-                    color = if (active) AarisColor.Accent else AarisColor.Muted,
-                    style = MaterialTheme.typography.labelLarge,
-                    textAlign = TextAlign.Center,
-                )
+        val rows = if (splitFirst) listOf(options.take(1), options.drop(1)) else listOf(options)
+        rows.forEach { row ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                row.forEach { option ->
+                    val active = option == selected
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                            .heightIn(min = MinTouchTargetSize)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(if (active) AarisColor.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                            .selectable(selected = active, enabled = enabled, role = Role.Tab, onClick = { onSelect(option) })
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label(option),
+                            modifier = Modifier.fillMaxWidth(),
+                            color = if (active) AarisColor.Accent else AarisColor.Muted,
+                            style = style,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
             }
         }
     }

@@ -906,6 +906,34 @@ class TtsRoadRepository(
         updatedSince: String? = null,
     ): LibraryResponse = withAuthorizedApi { it.library(scope, updatedSince) }
 
+    /**
+     * Publish one catalogue for one listener. A stop can change without a fiction row changing,
+     * so pair even an empty delta with fresh endings. Never cache the unfiltered intermediate result.
+     */
+    internal suspend fun browseLibrary(current: LibraryResponse?, cursor: String?): LibraryResponse =
+        withContext(Dispatchers.IO) {
+            authorizedWithSession { api, owner ->
+                val capabilities = _currentCapabilities.value
+                val update = api.library(LibraryScopeAll, cursor.takeIf { capabilities.deltaSync })
+                val catalogue = if (current == null) update else mergeLibraryDelta(current, update)
+                val endings = api.browseEndings(catalogue.fictions, capabilities, moshi)
+                check(owner.isSameSession(currentSession())) { "Sign-in changed. Reload your books." }
+                // A stop between the two requests can leave the older library row followed.
+                val stopped = endings.orEmpty().keys
+                if (stopped.isEmpty() || catalogue.fictions.none { it.following && it.id in stopped }) {
+                    catalogue.copy(browseEndings = endings)
+                } else {
+                    catalogue.copy(
+                        browseEndings = endings,
+                        followingIds = catalogue.followingIds - stopped,
+                        fictions = catalogue.fictions.map {
+                            if (it.following && it.id in stopped) it.copy(following = false) else it
+                        },
+                    )
+                }
+            }
+        }
+
     suspend fun exportEbook(fictionId: Int): EbookExportResult {
         if (!_currentCapabilities.value.ebookExport) return EbookExportResult.Unsupported
         val response = withAuthorizedApi {

@@ -82,6 +82,7 @@ class LibraryCache(
     val browseAll: StateFlow<Cached<LibraryResponse>> = _browseAll.asStateFlow()
 
     private var browseAllJob: Job? = null
+    private var loadingBrowseEndings = false
 
     private val chapterStates = mutableMapOf<Int, MutableStateFlow<Cached<List<ChapterSummary>>>>()
 
@@ -288,12 +289,18 @@ class LibraryCache(
     }
 
     fun ensureBrowseAll() {
-        if (_browseAll.value.hasContent || browseAllJob?.isActive == true) return
+        val existing = _browseAll.value.value
+        val needsEndings = repository.currentCapabilities.value.hasBrowseEndings
+        // Discovery may have finished while an earlier, unclassified request was in flight.
+        if (browseAllJob?.isActive == true) {
+            if (loadingBrowseEndings == needsEndings) return
+        } else if (existing != null && (existing.browseEndings != null) == needsEndings) return
         refreshBrowseAll()
     }
 
     fun refreshBrowseAll() {
         browseAllJob?.cancel()
+        loadingBrowseEndings = repository.currentCapabilities.value.hasBrowseEndings
         browseAllJob = scope.launch {
             _browseAll.value = _browseAll.value.copy(isRefreshing = true, error = null, errorDetails = null)
             val next = runCatching { refreshedBrowseAll() }.fold(
@@ -307,19 +314,8 @@ class LibraryCache(
         }
     }
 
-    /** Browse-all is one payload, so its delta is already the cheapest possible change check. */
     private suspend fun refreshedBrowseAll(): LibraryResponse = browseAllMutex.withLock {
-        val existing = _browseAll.value.value
-        val cursor = browseAllCursor
-        val refreshed = if (
-            existing != null && cursor != null && repository.currentCapabilities.value.deltaSync
-        ) {
-            val delta = repository.library(scope = LibraryScopeAll, updatedSince = cursor)
-            val latest = _browseAll.value.value ?: existing
-            mergeLibraryDelta(latest, delta)
-        } else {
-            repository.library(LibraryScopeAll)
-        }
+        val refreshed = repository.browseLibrary(_browseAll.value.value, browseAllCursor)
         browseAllCursor = refreshed.serverTime ?: browseAllCursor
         refreshed
     }
@@ -340,12 +336,23 @@ class LibraryCache(
      * gain or lose it — otherwise following something from browse leaves the home screen wrong
      * until the next refresh.
      */
-    fun applyFollowing(fictionId: Int, following: Boolean) {
+    fun applyFollowing(fictionId: Int, following: Boolean, ending: BookEnding? = null, removed: Boolean = false) {
         _browseAll.value = _browseAll.value.copy(
             value = _browseAll.value.value?.let { response ->
                 response.copy(
-                    fictions = response.fictions.map {
-                        if (it.id == fictionId) it.copy(following = following) else it
+                    fictions = response.fictions.mapNotNull {
+                        when {
+                            it.id != fictionId -> it
+                            removed -> null
+                            else -> it.copy(following = following)
+                        }
+                    },
+                    browseEndings = response.browseEndings?.let { endings ->
+                        when {
+                            following || removed -> endings - fictionId
+                            ending != null -> endings + (fictionId to ending)
+                            else -> endings // An ordinary unfollow still belongs in All.
+                        }
                     },
                     followingIds = if (following) {
                         (response.followingIds + fictionId).distinct()
@@ -355,6 +362,12 @@ class LibraryCache(
                 )
             },
         )
+        // Following hides any previous Hunt verdict. Unfollowing can uncover it, and an
+        // existing Never again takes precedence even after a DNF. Recheck those cases and
+        // restart any overlapping pull that could otherwise roll back this tap.
+        val checkEnding = !following && !removed && ending != BookEnding.NeverAgain &&
+            _browseAll.value.value?.browseEndings != null
+        if (checkEnding || _browseAll.value.isRefreshing) refreshBrowseAll()
         // The shelf cannot gain a fiction it has never loaded, so an unfollow is applied in place
         // and a follow falls back to a refetch — the server decides what the shelf contains.
         val shelf = _library.value.value
@@ -393,6 +406,8 @@ class LibraryCache(
                 response.copy(fictions = response.fictions.replacing(fiction))
             },
         )
+        // A delta in flight was merged with the pre-edit catalogue.
+        if (_browseAll.value.isRefreshing) refreshBrowseAll()
         // The fiction screen reads its header from here, so an edit must land here too or the old
         // title would show until the next pull.
         chapterFictions[fiction.id]?.let { it.value = fiction }
@@ -408,6 +423,7 @@ class LibraryCache(
                 fiction.copy(
                     following = row.following,
                     progress = fiction.progress ?: row.progress,
+                    sourceId = fiction.sourceId ?: row.sourceId,
                 )
             } else {
                 row
