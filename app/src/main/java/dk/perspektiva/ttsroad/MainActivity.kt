@@ -6847,7 +6847,7 @@ internal fun FictionsScreen(
                                 onAdd = { url, options ->
                                     repository.addFiction(url, options, importSession)
                                 },
-                                checkKnown = { url -> repository.knownBook(url) },
+                                checkKnown = { url -> repository.knownBook(url, importSession) },
                                 onUploadEpub = { book, strip -> repository.uploadEpub(book, strip, importSession) },
                                 onAdded = refresh,
                                 searchField = search,
