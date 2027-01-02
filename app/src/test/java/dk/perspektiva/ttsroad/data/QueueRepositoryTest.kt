@@ -1,8 +1,10 @@
 package dk.perspektiva.ttsroad.data
 
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,7 +14,7 @@ import org.junit.Before
 import org.junit.Test
 
 private class FakeQueueSessionStore(
-    private var state: SessionState = SessionState(),
+    @Volatile private var state: SessionState = SessionState(),
 ) : SessionStore {
     override suspend fun current(): SessionState = state
 
@@ -24,7 +26,9 @@ private class FakeQueueSessionStore(
         )
     }
 
-    override suspend fun clearToken() {
+    override suspend fun clearToken() = endLogin()
+
+    fun endLogin() {
         state = state.copy(token = null)
     }
 }
@@ -107,6 +111,46 @@ class QueueRepositoryTest {
         repository.ensureCurrentCapabilities()
         repository.ensureCurrentCapabilities()
         assertNull(repository.advanceQueue(owner))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a previous login cannot read play or change the current queue`() = runTest {
+        val repository = repository(queue = true)
+        val old = repository.currentSession().copy(token = "earlier")
+        val reads = server.requestCount
+        // Every stale call should stop before HTTP. Bound even an unexpected call in a regression.
+        repeat(7) { server.enqueue(MockResponse().setResponseCode(409)) }
+        suspend fun rejected(action: suspend () -> Unit) {
+            val failure = runCatching { action() }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+        }
+        rejected { repository.queue(old) }
+        rejected { repository.chapters(4, playableOnly = true, asSession = old) }
+        rejected { repository.addToQueue(listOf(8), owner = old) }
+        rejected { repository.removeFromQueue(listOf(1), old) }
+        rejected { repository.reorderQueue(listOf(2, 1), old) }
+        rejected { repository.clearQueue(old) }
+        assertFalse(repository.setQueueWhenEmpty("continue", old))
+        assertEquals(reads, server.requestCount)
+    }
+
+    @Test
+    fun `a queue reply arriving after sign out cannot be displayed by the next login`() = runTest {
+        val owner = SessionState(server.url("/").toString(), "login", "reader")
+        val store = FakeQueueSessionStore(owner)
+        val repository = TtsRoadRepository(store)
+        server.enqueue(json(capabilities(queue = true)))
+        repository.refreshCurrentCapabilities()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                store.endLogin()
+                return json("""{"items":[{"id":2,"chapter_id":8,"fiction_id":4}],"total":1}""")
+            }
+        }
+        val failure = runCatching { repository.queue(owner) }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertFalse(store.current().isLoggedIn)
         assertEquals(2, server.requestCount)
     }
 

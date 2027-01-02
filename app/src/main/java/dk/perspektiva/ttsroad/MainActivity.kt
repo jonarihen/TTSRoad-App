@@ -1025,6 +1025,7 @@ internal fun MainScaffold(
 
                 AppScreen.Queue -> QueueScreen(
                     padding = padding,
+                    session = session,
                     repository = repository,
                     playbackController = playbackController,
                     onOpenPlayer = { onScreenChange(AppScreen.Player) },
@@ -2094,6 +2095,7 @@ private fun FictionScreen(
                                     val result = checkNotNull(repository.addToQueue(
                                         listOf(target.resolvedChapterId),
                                         playNext = playNext,
+                                        owner = session,
                                     )) { "Up Next is unavailable." }
                                     val index = result.items.indexOfFirst { it.chapterId == target.resolvedChapterId }
                                     check(index >= 0) { "Up Next did not include this chapter. Refresh the queue to check it." }
@@ -5625,6 +5627,7 @@ private fun PronunciationReportCard(
 @Composable
 private fun QueueScreen(
     padding: PaddingValues,
+    session: SessionState,
     repository: TtsRoadRepository,
     playbackController: PlaybackController,
     onOpenPlayer: () -> Unit,
@@ -5641,7 +5644,7 @@ private fun QueueScreen(
 
     val policy = remember(requests) { QueueEndChoice(requests) }
     fun load() {
-        requests.load("Could not load the queue", { repository.queue() }) { result ->
+        requests.load("Could not load the queue", { repository.queue(session) }) { result ->
             unsupported = result == null
             queue = result
         }
@@ -5663,13 +5666,15 @@ private fun QueueScreen(
 
     fun play(item: QueueItem) {
         requests.write("Could not play that chapter") {
-            val response = repository.chapters(item.fictionId, playableOnly = true)
+            val response = repository.chapters(item.fictionId, playableOnly = true, asSession = session)
+            check(response.fiction.id == item.fictionId) { "Refresh Up Next to try this chapter again." }
             check(playbackController.playQueue(
                 chapters = response.chapters,
                 startChapterId = item.chapterId,
                 fiction = response.fiction,
+                expectedSession = session,
             )) { "That chapter is no longer available." }
-            onOpenPlayer()
+            if (session.isSameSession(repository.currentSession())) onOpenPlayer()
         }
     }
 
@@ -5709,8 +5714,8 @@ private fun QueueScreen(
                 )
                 QueueRows(
                     items, isBusy,
-                    onReorder = { ids -> mutate { repository.reorderQueue(ids) } },
-                    onRemove = { item -> mutate { repository.removeFromQueue(listOf(item.rowId)) } },
+                    onReorder = { ids -> mutate { repository.reorderQueue(ids, session) } },
+                    onRemove = { item -> mutate { repository.removeFromQueue(listOf(item.rowId), session) } },
                     onPlay = ::play,
                 )
             }
@@ -5724,7 +5729,7 @@ private fun QueueScreen(
                 onSelect = { choice ->
                     policy.select(
                         value = choice,
-                        save = repository::setQueueWhenEmpty,
+                        save = { repository.setQueueWhenEmpty(it, session) },
                         saved = { queue = queue?.copy(whenEmpty = it) },
                         refresh = ::load,
                     )
@@ -5764,7 +5769,7 @@ private fun QueueScreen(
             confirmLabel = "Clear it",
             onConfirm = {
                 confirmClear = false
-                mutate { repository.clearQueue() }
+                mutate { repository.clearQueue(session) }
             },
             onDismiss = { confirmClear = false },
         )

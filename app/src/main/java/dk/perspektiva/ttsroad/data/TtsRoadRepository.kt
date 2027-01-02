@@ -1360,7 +1360,8 @@ class TtsRoadRepository(
         playableOnly: Boolean = false,
         includeExcluded: Boolean = false,
         updatedSince: String? = null,
-    ): ChaptersResponse = withAuthorizedApi {
+        asSession: SessionState? = null,
+    ): ChaptersResponse = withOwnedApi(asSession) {
         it.chapters(
             fictionId = fictionId,
             playableOnly = playableOnly,
@@ -1701,16 +1702,20 @@ class TtsRoadRepository(
      * Null is not an empty queue: it means this server has no cross-library queue at all, so the
      * browse node and the queue controls should not be offered.
      */
-    suspend fun queue(): QueueResponse? {
+    suspend fun queue(owner: SessionState? = null): QueueResponse? {
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi { it.queue() }
+        return withOwnedApi(owner) { it.queue() }
     }
 
     /** Append chapters to the queue, or slot them in right after what is playing. */
-    suspend fun addToQueue(chapterIds: List<Int>, playNext: Boolean = false): QueueAdvanceResponse? {
+    suspend fun addToQueue(
+        chapterIds: List<Int>,
+        playNext: Boolean = false,
+        owner: SessionState? = null,
+    ): QueueAdvanceResponse? {
         if (chapterIds.isEmpty()) return null
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi {
+        return withOwnedApi(owner) {
             it.updateQueue(
                 QueueRequest(
                     action = QueueActionAdd,
@@ -1722,10 +1727,10 @@ class TtsRoadRepository(
     }
 
     /** Remove by *queue row* id — the item's `id`, not its chapter id. */
-    suspend fun removeFromQueue(itemIds: List<Int>): QueueAdvanceResponse? {
+    suspend fun removeFromQueue(itemIds: List<Int>, owner: SessionState? = null): QueueAdvanceResponse? {
         if (itemIds.isEmpty()) return null
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi {
+        return withOwnedApi(owner) {
             it.updateQueue(QueueRequest(action = QueueActionRemove, itemIds = itemIds))
         }
     }
@@ -1737,17 +1742,17 @@ class TtsRoadRepository(
      * because it is the only shape that survives two clients touching the same queue: a move
      * instruction applied to an order that has since changed lands somewhere nobody asked for.
      */
-    suspend fun reorderQueue(itemIds: List<Int>): QueueAdvanceResponse? {
+    suspend fun reorderQueue(itemIds: List<Int>, owner: SessionState? = null): QueueAdvanceResponse? {
         if (itemIds.isEmpty()) return null
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi {
+        return withOwnedApi(owner) {
             it.updateQueue(QueueRequest(action = QueueActionReorder, itemIds = itemIds))
         }
     }
 
-    suspend fun clearQueue(): QueueAdvanceResponse? {
+    suspend fun clearQueue(owner: SessionState? = null): QueueAdvanceResponse? {
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi { it.updateQueue(QueueRequest(action = QueueActionClear)) }
+        return withOwnedApi(owner) { it.updateQueue(QueueRequest(action = QueueActionClear)) }
     }
 
     /**
@@ -1779,11 +1784,11 @@ class TtsRoadRepository(
      * Gated on `queue` rather than on `player_preferences`: a server with a queue is a server whose
      * `advance` reads this key, and the app has no use for the setting on one without.
      */
-    suspend fun setQueueWhenEmpty(value: String): Boolean {
+    suspend fun setQueueWhenEmpty(value: String, owner: SessionState? = null): Boolean {
         if (!_currentCapabilities.value.queue) return false
         val patch = queueWhenEmptyPatch(value)
         return try {
-            val result = withAuthorizedApi { it.updateAccountPreferences(patch) }
+            val result = withOwnedApi(owner) { it.updateAccountPreferences(patch) }
             result.preferences[AccountPreferenceKeys.QueueWhenEmpty] == patch[AccountPreferenceKeys.QueueWhenEmpty]
         } catch (e: CancellationException) {
             throw e
@@ -2614,6 +2619,18 @@ class TtsRoadRepository(
         withAuthorizedApi(block)
     } catch (e: HttpException) {
         if (e.code() == 404) null else throw e
+    }
+
+    /** A screen's row IDs and delayed responses belong to the login that displayed them. */
+    private suspend fun <T> withOwnedApi(owner: SessionState?, block: suspend (TtsRoadApi) -> T): T {
+        if (owner == null) return withAuthorizedApi(block)
+        return withContext(Dispatchers.IO) {
+            val current = tokenStore.current()
+            check(owner.isSameSession(current)) { "Sign-in changed. Try again." }
+            val result = authorizedWithSession(current) { api, _ -> block(api) }
+            check(owner.isSameSession(tokenStore.current())) { "Sign-in changed. Try again." }
+            result
+        }
     }
 
     private suspend fun <T> withAuthorizedApi(block: suspend (TtsRoadApi) -> T): T =
