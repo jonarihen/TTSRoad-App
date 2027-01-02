@@ -90,7 +90,6 @@ import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.lastErrorDetailsFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import retrofit2.HttpException
 
 /** The whole list waits for one request. Only its originating control shows progress. */
 private sealed interface NoticeAction {
@@ -431,7 +430,11 @@ internal fun NewChaptersScreen(
                         onRetry = if (library.chapterMaintenance && entry.canRetryConversion) {
                             {
                                 runAction(NoticeAction.Retry(entry.id)) {
-                                    runCatching { repository.retryChapter(entry.chapter.id) }
+                                    runCatching {
+                                        repository.retryFailedChapter(
+                                            entry.fiction.id, entry.chapter.id, repository.currentSession(),
+                                        )
+                                    }
                                         .onSuccess { result ->
                                             if (result == null) {
                                                 actionError = "This server cannot retry conversions"
@@ -441,11 +444,7 @@ internal fun NewChaptersScreen(
                                         }
                                         .onFailure {
                                             if (it is CancellationException) throw it
-                                            actionError = if ((it as? HttpException)?.code() == 409) {
-                                                "That chapter is already converting, or is excluded"
-                                            } else {
-                                                it.userMessage("Could not retry that chapter")
-                                            }
+                                            actionError = it.userMessage("Could not retry that chapter")
                                         }
                                 }
                             }
