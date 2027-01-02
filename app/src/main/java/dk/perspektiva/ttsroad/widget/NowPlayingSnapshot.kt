@@ -9,7 +9,9 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import dk.perspektiva.ttsroad.core.deleteUnderLock
 import dk.perspektiva.ttsroad.core.readUtf8OrNull
 import dk.perspektiva.ttsroad.core.writeUtf8
+import dk.perspektiva.ttsroad.player.PendingProgress
 import java.io.File
+import kotlin.math.roundToLong
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,9 +48,21 @@ data class NowPlayingSnapshot(
     val updatedAt: Long = 0L,
     /** Only an account-stamped note is eligible for offline playback. */
     val ownerKey: String? = null,
-    /** When a stopped note reuses an older position. Fresh captures use [updatedAt]. */
+    /** When the position was observed. Zero means display only. Fresh playback uses [updatedAt]. */
     val positionRecordedAt: Long? = null,
 )
+
+/**
+ * A redraw of a paused chapter (metadata, speed, yielding to a different device) is not
+ * listening. Only a matching pause or intentional seek can supply an offline position. A
+ * delayed write for the chapter just left must never lend its timestamp to the current one.
+ */
+internal fun NowPlayingSnapshot.observedPositionTime(saved: PendingProgress?): Long? = when {
+    isPlaying -> null
+    saved != null && saved.chapterId == chapterId && saved.fictionId == fictionId &&
+        (saved.positionSeconds * 1_000.0).roundToLong() == positionMs -> saved.recordedAtMillis
+    else -> 0L
+}
 
 /**
  * Take the small, durable slice of the real player that a launcher is able to render later.
@@ -116,6 +130,31 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
     /** Guarded by [mutex]: the newest generation that has actually reached the disk. */
     private var appliedGeneration = 0L
 
+    /**
+     * A correction is narrower than a sign-out. It can arrive before a captured pause reaches
+     * disk, while another book is visible or before the first note has been written at all.
+     * Keep its per-chapter cutoffs only until a newer capture makes those writes obsolete.
+     */
+    private class Correction(
+        val throughGeneration: Long,
+        private val owners: Set<String>,
+        private val fictionId: Int,
+        private val throughMillis: Map<Int, Long>,
+    ) {
+        fun retires(note: NowPlayingSnapshot): Boolean {
+            val cutoff = throughMillis[note.chapterId] ?: return false
+            return note.ownerKey in owners && note.fictionId == fictionId &&
+                (note.positionRecordedAt ?: note.updatedAt) <= cutoff
+        }
+    }
+
+    private val corrections = mutableListOf<Correction>()
+
+    private fun advance(generation: Long) {
+        appliedGeneration = generation
+        corrections.removeAll { it.throughGeneration <= generation }
+    }
+
     fun read(): NowPlayingSnapshot? =
         runCatching { persistence.read()?.let { adapter.fromJson(it) } }
             .getOrNull()
@@ -148,7 +187,10 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
     suspend fun publish(generation: Long, snapshot: NowPlayingSnapshot?, stoppedAt: Long) {
         mutex.withLock {
             if (generation <= appliedGeneration) return@withLock
-            appliedGeneration = generation
+            if (snapshot != null && corrections.any { generation <= it.throughGeneration && it.retires(snapshot) }) {
+                return@withLock
+            }
+            advance(generation)
             if (snapshot != null) {
                 write(snapshot)
             } else {
@@ -167,11 +209,42 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
         }
     }
 
+    /** A manual correction or server reset invalidates only this account's old observation. */
+    internal suspend fun clearSuperseded(
+        ownerKeys: Collection<String>,
+        fictionId: Int,
+        throughMillis: Map<Int, Long>,
+    ): Boolean {
+        val correction = Correction(generation.get(), ownerKeys.toSet(), fictionId, throughMillis.toMap())
+        return mutex.withLock {
+            if (correction.throughGeneration > appliedGeneration) corrections += correction
+            val note = read() ?: return@withLock false
+            if (!correction.retires(note)) return@withLock false
+            // Do not advance the global cursor: an unrelated capture may still be in flight.
+            clear()
+            true
+        }
+    }
+
+    /**
+     * A normal empty queue keeps "last heard". A deleted book must disappear, including when
+     * only its paused note is left after a process restart. Fence publishes captured before
+     * deletion just as on sign-out, preserving a newer book or another account's note.
+     */
+    internal suspend fun removeFictionAt(generation: Long, fictionId: Int, owners: Collection<String>) {
+        mutex.withLock {
+            if (generation <= appliedGeneration) return@withLock
+            advance(generation)
+            val note = read() ?: return@withLock
+            if (note.fictionId == fictionId && (note.ownerKey == null || note.ownerKey in owners)) clear()
+        }
+    }
+
     /** Remove the note as [generation]. Ordered against [publish], so neither can undo the other. */
     suspend fun clearAt(generation: Long) {
         mutex.withLock {
             if (generation <= appliedGeneration) return@withLock
-            appliedGeneration = generation
+            advance(generation)
             clear()
         }
     }

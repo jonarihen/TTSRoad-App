@@ -42,6 +42,8 @@ data class PendingProgress(
      */
     val ownerServerUrl: String? = null,
     val ownerAccount: String? = null,
+    /** Local to PlayedMarks in this process. A restored entry precedes every mark in the new process. */
+    @Transient val playedRevision: Long = 0L,
 )
 
 /**
@@ -135,6 +137,7 @@ class PendingProgressStore(
         owner: SessionState,
         /** When the position was read off the player; the stamp the server orders by (#526). */
         observedAtMillis: Long = clock(),
+        playedRevision: Long = 0L,
     ): PendingProgress {
         return synchronized(lock) {
             val now = observedAtMillis.coerceAtLeast(lastRecordedMillis + 1)
@@ -148,6 +151,7 @@ class PendingProgressStore(
                 recordedAtMillis = now,
                 ownerServerUrl = owner.serverUrl,
                 ownerAccount = owner.username,
+                playedRevision = playedRevision,
             )
             // Coalesced per chapter *and owner*: another account's position for the same chapter
             // id is a different listener's, and waits for that account to come back.
@@ -182,12 +186,14 @@ class PendingProgressStore(
      * Keyed on the record identity: a tick that landed *while* the flush was in flight has already
      * replaced the entry being acknowledged, even if both share the same millisecond timestamp.
      */
-    fun resolve(resolved: Collection<PendingProgress>) {
-        if (resolved.isEmpty()) return
+    fun resolve(resolved: Collection<PendingProgress>): List<PendingProgress> {
+        if (resolved.isEmpty()) return emptyList()
         val keys = resolved.map { it.recordId }.toSet()
-        synchronized(lock) {
-            val removed = entries.removeAll { it.recordId in keys }
-            if (removed) persist()
+        return synchronized(lock) {
+            // Callers must also avoid updating the shelf for replies that lost this race.
+            val removed = entries.filter { it.recordId in keys }
+            if (entries.removeAll { it.recordId in keys }) persist()
+            removed
         }
     }
 

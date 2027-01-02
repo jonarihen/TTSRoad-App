@@ -105,6 +105,7 @@ internal fun DownloadsOverview(
             body = "Remove ${savedChapterCount(cleanup.chapterIds.size)} from this phone? " +
                 "You can stream the audio from the server again.",
             confirmLabel = "Delete",
+            destructive = true,
             onConfirm = {
                 pending = null
                 val failed = cleanup.chapterIds.count { !downloads.remove(it) }

@@ -78,6 +78,22 @@ class LibrarySnapshotStoreTest {
     }
 
     @Test
+    fun `a car refresh started before deletion cannot restore the removed book to disk`() {
+        val car = LibrarySnapshotStore(file)
+        val pending = LibrarySnapshotStore.removalGeneration
+        store.write("account-a", library, savedAt = 1_000L)
+        store.removeFiction("account-a", emptyList(), 3)
+        car.writeAfterRefresh("account-a", library, pending)
+        val saved = store.read("account-a")
+        assertEquals(1_000L, saved?.savedAt)
+        assertEquals(library.withoutFiction(3), saved?.library)
+
+        val fresh = library.copy(serverTime = "2026-10-16T08:00:00Z")
+        car.writeAfterRefresh("account-a", fresh, LibrarySnapshotStore.removalGeneration)
+        assertEquals(fresh, store.read("account-a")?.library)
+    }
+
+    @Test
     fun `another account never sees it`() {
         store.write("account-a", library)
 

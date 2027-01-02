@@ -1,7 +1,10 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
@@ -371,12 +374,48 @@ class PlayerLayoutTest {
     /** 200 %, the largest font Android offers and the size WCAG 1.4.4 asks to survive (#354). */
     @Test
     @Config(sdk = [34], qualifiers = "w320dp-h640dp", fontScale = 2f)
-    fun `the largest font on a narrow phone still reaches every transport control`() {
-        renderPlayer()
-
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `the largest font keeps transport in view on first entry even with bars and long titles`() {
+        renderPlayer(
+            fictionTitle = "The Clockwork Forest and the Astonishing Return of the Lost Cartographer",
+            onOpenBook = {},
+            availableHeight = 440,
+        )
         compose.onNode(hasScrollAction()).assertExists()
-        compose.onNodeWithContentDescription("Pause").performScrollTo().assertIsDisplayed()
-            .assertHeightIsAtLeast(48.dp)
+        checkTransportBounds()
+        for (description in transportControls) {
+            compose.onNodeWithContentDescription(description).assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        }
+        compose.onNodeWithContentDescription("Skip silence").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun `the single chapter player opens the book separately from the cover and play control`() {
+        val actions = mutableListOf<String>()
+        renderPlayer(
+            onOpenBook = { actions += "book" },
+            onOpenCover = { actions += "cover" },
+            onTogglePlayPause = { actions += "play" },
+            queueSize = 1,
+        )
+        compose.onNodeWithText("Some Very Long Serial Indeed")
+            .assertHasClickAction().assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf("book"), actions)
+        compose.onNodeWithContentDescription(CoverLabel).performClick()
+        assertEquals(listOf("book", "cover"), actions)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp")
+    fun `a short book title still has a full size touch target`() {
+        var opened = false
+        renderPlayer(fictionTitle = "It", onOpenBook = { opened = true })
+        compose.onNodeWithText("It")
+            .assertIsDisplayed().assertHasClickAction()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            .performClick()
+        assertTrue(opened)
     }
 
     /**
@@ -436,6 +475,9 @@ class PlayerLayoutTest {
         onNextChapter: () -> Unit = {},
         skipSilence: Boolean = false,
         onOpenCover: (() -> Unit)? = null,
+        onOpenBook: (() -> Unit)? = null,
+        availableHeight: Int? = null,
+        queueSize: Int = 12,
         waitingForAudio: Boolean = false,
         onSeek: (Long) -> Unit = {},
         speed: Float = 1f,
@@ -449,6 +491,8 @@ class PlayerLayoutTest {
         compose.setContent {
             TtsRoadTheme {
                 PlayerScreenBody(
+                    modifier = availableHeight?.let { Modifier.height(it.dp) } ?: Modifier,
+                    onOpenBook = onOpenBook,
                     playerState = PlayerUiState(
                         title = ChapterTitle,
                         fictionTitle = fictionTitle,
@@ -459,9 +503,9 @@ class PlayerLayoutTest {
                         positionMs = 61_000L,
                         durationMs = 1_800_000L,
                         bufferedPercentage = 40,
-                        queue = List(12) { QueueItem(mediaId = "chapter:$it", title = "Chapter $it") },
-                        currentIndex = 1,
-                        hasNext = true,
+                        queue = List(queueSize) { QueueItem(mediaId = "chapter:$it", title = "Chapter $it") },
+                        currentIndex = if (queueSize == 1) 0 else 1,
+                        hasNext = queueSize > 1,
                     ),
                     skipIntervalMs = 30_000L,
                     sleepTimerState = sleepTimerState,

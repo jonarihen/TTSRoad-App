@@ -24,6 +24,7 @@ internal class GrowingPlaybackQueue(
     private val advance: suspend () -> MediaItem?,
     private val allowContinuation: () -> Boolean,
     private val saveEndedProgress: suspend (MediaItem, Long, Long?) -> Unit = { _, _, _ -> },
+    private val onAdvanceFailed: () -> Unit = {},
 ) {
     private val mutex = Mutex()
     private var advancedEnd: Pair<Any?, Any>? = null
@@ -263,7 +264,12 @@ internal class GrowingPlaybackQueue(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                null
+                // The server may already have removed the head. Keep advancedEnd set even
+                // for a lost reply so polls and duplicate end events can't take the next row.
+                if (sessionKey() == requestedSession && queueIdentity() == beforeAdvance &&
+                    currentEntry() == requestedEntry && player.playbackState == Player.STATE_ENDED
+                ) onAdvanceFailed()
+                return reconciled
             } ?: return reconciled
             if (sessionKey() != requestedSession || queueIdentity() != beforeAdvance) return null
             if (player.playbackState != Player.STATE_ENDED ||
