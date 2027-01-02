@@ -864,8 +864,7 @@ integer fields and required nulls in the v1 Hunt format.
 
 ### Fiction Hunt report
 
-Gate on `fiction_hunt`, treating a missing key as false. The app uses one Hunt route, and only reads
-it:
+Gate on `fiction_hunt`, treating a missing key as false. The app reads the report with this route.
 
 ```http
 GET /api/me/hunt/report?include_notes=true&include_timestamps=true&detailed=false&window_days=30
@@ -882,7 +881,9 @@ The app treats the report as opaque. It accepts the document only if `schema` is
 are arrays, which is the check the web export makes. It saves the document with two-space
 indentation and keeps every key, null and number literal as sent. It never caches the report.
 Editing the profile, ratings or notes, Forget, and activity capture (`hunt_activity`) all stay on
-the web. The full contract is in the backend's `build.md` under "Fiction Hunt".
+the web. The book page labels the source rating separately and opens the listener’s review at
+`/fiction/{id}#hunt-feedback-title`. The browser uses its own sign-in. The link carries no token.
+The full contract is in the backend's `build.md` under "Fiction Hunt".
 
 ### Stopping a book: DNF, Never again, Pick back up (server 1.8.0+)
 
@@ -967,6 +968,20 @@ Apply the feedback rule above to unfollowed books. For a memory with no linked
 `fiction_id`, resolve `identity` and its `aliases` by `(source_type, source_id)` against
 the catalogue's `(source_type, fiction_id)`. Only a unique match counts. Never match titles.
 Keep this lookup in memory for the current account and clear it on sign-out.
+
+### Search in Browse
+
+With the `search` capability, `GET /api/mobile/search?q=<term>&offset=<n>` pages across
+`fictions`, `chapters` and `text`. Each group has `items`, `total`, `capped` and `has_more`.
+The default page has up to 20 results **per group**. The common offset advances by a server
+page, including hits outside the current view. At the count cap, a full page can still have
+a successor even when `has_more` is false. Browse continues in bounded batches and offers
+Search more while further hits are possible. Only local eligible rows contribute to displayed
+counts. Returning from a book keeps the current search and scroll position for this login.
+
+A passage may have a zero-based `char_offset` in Unicode code points in the chapter’s cleaned
+text. Convert it to a UTF-16 index when looking up an Android paragraph. Opening the hit
+positions the reader without seeking the player. A missing offset opens the chapter normally.
 
 ### A book met before (server 1.8.0+)
 

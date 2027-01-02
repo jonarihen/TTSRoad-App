@@ -971,12 +971,14 @@ class TtsRoadRepository(
      * A 404 means the fiction is gone from the server — not a failure to report as one, but it
      * cannot be followed either, so the caller is told what is true: it is not followed.
      */
-    suspend fun setFollowing(fictionId: Int, following: Boolean): Boolean? {
+    suspend fun setFollowing(fictionId: Int, following: Boolean, owner: SessionState? = null): Boolean? {
         if (!_currentCapabilities.value.follows) return null
         return try {
-            withAuthorizedApi {
+            val result = withBookSession(owner) {
                 if (following) it.followFiction(fictionId) else it.unfollowFiction(fictionId)
-            }.following
+            }
+            check(result.fictionId == fictionId) { "The server did not confirm the shelf change for this book." }
+            result.following
         } catch (e: HttpException) {
             if (e.code() == 404) false else throw e
         }
@@ -997,6 +999,15 @@ class TtsRoadRepository(
         }
     }
 
+    /** The book's ID and an administrator's confirmation belong to one signed-in server. */
+    private suspend fun <T> withBookSession(
+        owner: SessionState?,
+        block: suspend (TtsRoadApi) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        check(owner == null || owner.isSameSession(currentSession())) { "Sign-in changed. Open the book again." }
+        authorizedWithSession(owner) { api, _ -> block(api) }
+    }
+
     suspend fun libraryEndings(): LibraryEndings? =
         if (_currentCapabilities.value.libraryEndings) withAuthorizedApi { it.libraryEndings() } else null
 
@@ -1007,11 +1018,13 @@ class TtsRoadRepository(
         owner: SessionState? = null,
     ): FictionEndingResponse? {
         if (!_currentCapabilities.value.canStopBooks && !_currentCapabilities.value.libraryEndings) return null
-        return withContext(Dispatchers.IO) {
-            authorizedWithSession(owner) { api, _ ->
-                api.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
-            }
+        val result = withBookSession(owner) { api ->
+            api.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
         }
+        check(result.fictionId == fictionId && result.following && !result.removed) {
+            "The server did not confirm that this book is on your shelf."
+        }
+        return result
     }
 
     /**
@@ -2314,6 +2327,15 @@ class TtsRoadRepository(
         if (!_currentCapabilities.value.search) return null
         return withAuthorizedApi { it.search(query = trimmed, fictionId = fictionId) }
     }
+
+    /** Every page of this search belongs to the account that submitted the term. */
+    internal suspend fun browseSearchPage(term: String, offset: Int, owner: SessionState): SearchResponse =
+        withContext(Dispatchers.IO) {
+            check(owner.isSameSession(currentSession())) { "Sign-in changed. Search again." }
+            authorizedWithSession(owner) { api, _ ->
+                api.search(query = term, offset = offset.takeIf { it > 0 })
+            }
+        }
 
     /**
      * The account's stored preference blob, or null when this server cannot hold one.

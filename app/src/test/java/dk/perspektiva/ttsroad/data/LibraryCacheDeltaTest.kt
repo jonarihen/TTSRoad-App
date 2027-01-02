@@ -244,6 +244,8 @@ class LibraryCacheDeltaTest {
                     }
                     request.query("scope") == "all" -> json("""{"scope":"all","fictions":[
                         {"id":7,"title":"Mine","following":false},{"id":8,"title":"Other","following":false}]}""")
+                    following -> json("""{"scope":"followed","following_ids":[7],"fictions":[
+                        {"id":7,"title":"Changed","following":true}]}""")
                     else -> json("""{"scope":"followed","fictions":[]}""")
                 }
             }

@@ -188,12 +188,24 @@ class LibraryCache(
     // authoritative Continue rows, including a newer position from another device.
     // A car-only session should not start loading a phone shelf that nobody opened.
     internal fun refreshAfterProgressSync() {
-        if (!_library.value.hasContent && !_library.value.isRefreshing) return
-        // A rejected save changes nothing in the server's sync index. Reusing the
-        // displayed shelf would keep its old local overlay even after it was dropped.
-        // Leave the cursor invalid on failure so the next retry also pulls the shelf.
+        // A rejected save changes nothing in the sync index. Drop local overlays on every
+        // warm shelf, including the ordinary unfollowed books available only in Browse.
+        if (_library.value.hasContent || _library.value.isRefreshing) {
+            libraryCursor = null
+            refreshLibrary()
+        }
+        if (_browseAll.value.hasContent || _browseAll.value.isRefreshing) {
+            browseAllCursor = null
+            refreshBrowseAll()
+        }
+    }
+
+    /** Both URL and EPUB imports add a followed book, even when Home was previously empty. */
+    fun refreshAfterImport() {
         libraryCursor = null
+        browseAllCursor = null
         refreshLibrary()
+        if (repository.currentCapabilities.value.follows) refreshBrowseAll()
     }
 
     /** Refetch, keeping whatever is on screen until the new data arrives. */
@@ -207,8 +219,12 @@ class LibraryCache(
                     // runCatching swallows the cancellation from clear(), so a sign-out mid-write must
                     // be re-checked here or the previous account's shelf is put back (#444).
                     ensureActive()
-                    runCatching { writeSnapshot(library) }
-                    Cached(value = library.withPositions(offline = false))
+                    val catalogue = _browseAll.value.value
+                    val reconciled = if (catalogue?.scope == LibraryScopeAll && library.olderShelfThan(catalogue)) {
+                        library.withCatalogueMembership(catalogue)
+                    } else library
+                    runCatching { writeSnapshot(reconciled) }
+                    Cached(value = reconciled.withPositions(offline = false))
                 },
                 onFailure = { failure ->
                     // Keep the stale content: a failed refresh should not throw away a library the
@@ -225,7 +241,25 @@ class LibraryCache(
                 },
             )
             ensureActive()
-            _library.value = next
+            val fresh = next.value
+            val catalogue = _browseAll.value.value
+            if (next.error == null && fresh != null && catalogue != null && catalogue.scope == LibraryScopeAll) {
+                if (fresh.olderShelfThan(catalogue)) {
+                    _library.value = next.copy(value = fresh.withCatalogueMembership(catalogue))
+                } else {
+                    val lost = if (catalogue.browseEndings == null) emptySet() else {
+                        catalogue.followedBooks() - fresh.followedBooks()
+                    }
+                    _library.value = next
+                    _browseAll.value = _browseAll.value.copy(value = catalogue.withHomeMembership(fresh, lost))
+                    if (lost.isNotEmpty()) {
+                        browseAllCursor = null
+                        refreshBrowseAll()
+                    }
+                }
+            } else {
+                _library.value = next
+            }
             // A server or VPN can return without a change of Android network.
             if (recovering && next.error == null) repository.recoverDiscovery()
         }
@@ -304,14 +338,39 @@ class LibraryCache(
         browseAllJob = scope.launch {
             _browseAll.value = _browseAll.value.copy(isRefreshing = true, error = null, errorDetails = null)
             val next = runCatching { refreshedBrowseAll() }.fold(
-                onSuccess = { Cached(value = it) },
+                onSuccess = { Cached(value = it.withPositions(offline = false)) },
                 onFailure = { failure ->
                     _browseAll.value.failedWith(failure, "Could not load books")
                 },
             )
             ensureActive()
-            _browseAll.value = next
+            val fresh = next.value
+            val home = _library.value.value
+            if (next.error == null && fresh != null && home != null && fresh.scope == LibraryScopeAll) {
+                if (_library.value.error == null && fresh.olderShelfThan(home)) {
+                    val lost = if (fresh.browseEndings == null) emptySet() else fresh.followedBooks() - home.followedBooks()
+                    _browseAll.value = next.copy(value = fresh.withHomeMembership(home, lost))
+                } else {
+                    _browseAll.value = next
+                    _library.value = _library.value.copy(value = home.withCatalogueMembership(fresh))
+                }
+            } else {
+                _browseAll.value = next
+            }
         }
+    }
+
+    /** A successful Hunt lookup supersedes a cached verdict. A failed read never calls this. */
+    internal fun applyEnding(fictionId: Int, ending: BookEnding?) {
+        val current = _browseAll.value
+        val catalogue = current.value ?: return
+        val endings = catalogue.browseEndings ?: return
+        val updated = if (ending == null || fictionId in catalogue.followedBooks()) {
+            endings - fictionId
+        } else {
+            endings + (fictionId to ending)
+        }
+        _browseAll.value = current.copy(value = catalogue.copy(browseEndings = updated))
     }
 
     private suspend fun refreshedBrowseAll(): LibraryResponse = browseAllMutex.withLock {
@@ -566,14 +625,16 @@ class LibraryCache(
         scope.launch {
             val position = UnsentPosition(chapterId, positionSeconds, played, listenedAt, fictionId)
             val state = chapterStates[fictionId]
-            val rows = state?.value?.value?.withUnsent(listOf(position))
-            if (state != null && rows != null) state.value = state.value.copy(value = rows)
-            val shelf = _library.value
-            val library = shelf.value ?: return@launch
-            val updated = library.withLocalListening(listOf(position)) {
-                if (rows?.any { it.resolvedChapterId == chapterId } == true) rows else listOfNotNull(playingChapter)
+            val before = state?.value?.value
+            if (state != null && before != null) state.value = state.value.copy(value = before.withUnsent(listOf(position)))
+            for (shelf in listOf(_library, _browseAll)) {
+                val previous = shelf.value
+                val library = previous.value ?: continue
+                val updated = library.withLocalListening(listOf(position)) {
+                    if (before?.any { it.resolvedChapterId == chapterId } == true) before else listOfNotNull(playingChapter)
+                }
+                shelf.value = previous.copy(value = updated)
             }
-            _library.value = shelf.copy(value = updated)
         }
     }
 

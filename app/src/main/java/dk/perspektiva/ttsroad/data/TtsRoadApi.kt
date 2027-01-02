@@ -172,6 +172,7 @@ interface TtsRoadApi {
         @Query("q") query: String,
         @Query("fiction_id") fictionId: Int? = null,
         @Query("limit") limit: Int? = null,
+        @Query("offset") offset: Int? = null,
     ): SearchResponse
 
     /**

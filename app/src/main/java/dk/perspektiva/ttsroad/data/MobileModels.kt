@@ -188,6 +188,8 @@ data class LibraryProgress(
      * grouped query as the totals, so ordering a shelf by it does not fetch every chapter list.
      */
     @param:Json(name = "last_listened_at") val lastListenedAt: String? = null,
+    /** Chapter contributions already reflected in this local copy. A fresh aggregate replaces them. */
+    @Transient internal val appliedPlayback: Map<Int, PlaybackInfo> = emptyMap(),
 ) {
     /**
      * The share of known listening time still unheard, or null when there is no duration to divide.
@@ -1175,6 +1177,8 @@ data class SearchHit(
     /** The matching passage, for chapter-title and narration-text hits. */
     val snippet: String? = null,
     val playable: Boolean = false,
+    /** Zero-based Unicode code-point position in the same cleaned text used by read-along. */
+    @param:Json(name = "char_offset") val charOffset: Int? = null,
 ) {
     /** Never blank, so every row has something to show. */
     val resolvedTitle: String

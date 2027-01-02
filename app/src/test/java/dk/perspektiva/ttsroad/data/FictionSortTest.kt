@@ -102,6 +102,16 @@ class FictionSortTest {
     }
 
     @Test
+    fun `recent listening orders local subsecond timestamps and server offsets chronologically`() {
+        val rows = listOf(
+            fiction(id = 1, progress = LibraryProgress(lastListenedAt = "2026-07-01T09:15:00Z")),
+            fiction(id = 2, progress = LibraryProgress(lastListenedAt = "2026-07-01T09:15:00.900Z")),
+            fiction(id = 3, progress = LibraryProgress(lastListenedAt = "2026-07-01T10:14:59+01:00")),
+        )
+        assertEquals(listOf(2, 1, 3), rows.sortedForBrowsing(FictionSort.RecentlyListened).map { it.id })
+    }
+
+    @Test
     fun `recently listened puts never heard and old-server rows last without disturbing them`() {
         // Null covers two wire-identical cases: this account never heard the fiction, and a server
         // predating TTSRoad#339 that never sent the key. Neither is an epoch, and stable sorting

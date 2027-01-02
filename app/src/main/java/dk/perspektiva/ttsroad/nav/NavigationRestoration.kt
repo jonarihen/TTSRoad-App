@@ -46,6 +46,11 @@ private fun restoreScreen(key: String): AppScreen? {
         "Fiction" -> id?.let { AppScreen.Fiction(FictionSummary(id = it, title = "Loading…"), reload = true) }
         "FictionEdit" -> id?.let { AppScreen.FictionEdit(FictionSummary(id = it, title = "Loading…"), reload = true) }
         "Reader" -> id?.let { AppScreen.Reader(it, argument.substringAfter(':', "Reader")) }
+        "SearchReader" -> id?.let {
+            val passage = argument.substringAfter(':', "")
+            val offset = passage.substringBefore(':').toIntOrNull()?.takeIf { value -> value >= 0 }
+            AppScreen.Reader(it, passage.substringAfter(':', "Reader"), searchOffset = offset)
+        }
         "Player" -> AppScreen.Player
         "Settings" -> if (argument.isEmpty()) AppScreen.Settings else {
             SettingsCategory.entries.find { it.name == argument }?.let { AppScreen.SettingsDetail(it) }

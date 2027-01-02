@@ -28,6 +28,7 @@ class NavigationRestorationTest {
         val stack = listOf(
             AppScreen.Library, AppScreen.Fictions, AppScreen.Listening, AppScreen.Fiction(book),
             AppScreen.FictionEdit(book), AppScreen.Player, AppScreen.Reader(11, "Two: Return"),
+            AppScreen.Reader(12, "Three: The beginning", searchOffset = 2321),
             AppScreen.Settings, AppScreen.Devices, AppScreen.Bookmarks, AppScreen.PronunciationReports,
             AppScreen.Queue, AppScreen.Stats, AppScreen.Wrapped, AppScreen.Logs, AppScreen.NewChapters,
             AppScreen.NewChapterBook("fiction:7"),

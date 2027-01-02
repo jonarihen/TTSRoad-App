@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dk.perspektiva.ttsroad.data.BookEnding
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionNotificationSettings
 import dk.perspektiva.ttsroad.data.FictionSummary
@@ -68,6 +71,32 @@ import dk.perspektiva.ttsroad.ui.AarisTag
 import dk.perspektiva.ttsroad.ui.MetaText
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.ThinProgress
+
+/**
+ * Stopping may leave the player paused hundreds of rows down. Show the decision and pickup action
+ * first, even while the note loads. Active books jump to the current chapter only once so auto-advance
+ * cannot move the list under the listener's finger. Item zero is the book header.
+ */
+@Composable
+internal fun ChapterListOpeningEffect(
+    fictionId: Int,
+    listState: LazyListState,
+    currentRow: Int,
+    stopped: BookEnding?,
+    statusKnown: Boolean,
+) {
+    var positioned by remember(fictionId, listState) { mutableStateOf(false) }
+    LaunchedEffect(fictionId, listState, currentRow, stopped, statusKnown) {
+        if (positioned) return@LaunchedEffect
+        val index = when {
+            stopped != null -> 0
+            statusKnown && currentRow >= 0 -> currentRow + 1
+            else -> return@LaunchedEffect
+        }
+        positioned = true
+        listState.scrollToItem(index)
+    }
+}
 
 /** The same target drives the chapter preview, offline estimate and play action. */
 @Composable
@@ -94,6 +123,7 @@ internal fun FictionDetailHeader(
     onOpenCover: (() -> Unit)? = null,
     importScanNote: String? = null,
     stoppedBanner: (@Composable () -> Unit)? = null,
+    onReview: (() -> Unit)? = null,
 ) {
     // Match Android Auto and the offline queue, including the next unread chapter after a
     // finished one. The chapter list here can be fresher than the library's saved progress.
@@ -104,7 +134,7 @@ internal fun FictionDetailHeader(
     val notifications = onNotificationSettings.takeIf { isFollowing }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BookIdentity(fiction, onOpenCover, onMore, isMaintaining)
+        BookIdentity(fiction, onOpenCover, onMore, isMaintaining, onReview)
 
         if (stoppedBanner != null) {
             stoppedBanner()
@@ -200,6 +230,7 @@ private fun BookIdentity(
     onOpenCover: (() -> Unit)?,
     onMore: (() -> Unit)?,
     isMaintaining: Boolean,
+    onReview: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -245,12 +276,17 @@ private fun BookIdentity(
                     fiction.rating?.let { rating ->
                         MetaText(
                             text = buildString {
-                                append("★ ")
+                                append("Source rating ★ ")
                                 append("%.2f".format(rating))
                                 fiction.ratingCount?.takeIf { it > 0 }?.let { append("  ·  $it ratings") }
                             },
                             color = AarisColor.Warning,
                         )
+                    }
+                    onReview?.let { open ->
+                        TextButton(onClick = open, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
+                            Text("My review on the web")
+                        }
                     }
                     MetaText(
                         text = buildString {
