@@ -420,6 +420,55 @@ class SleepTimerControllerTest {
     }
 
     @Test
+    fun `normal taps while playing cycle the displayed presets all the way to off`() {
+        var clock = 0L
+        for (next in listOf(30, 45, 60, 0)) {
+            controller.cyclePreset(defaultMinutes = 30)
+            val state = controller.state.value
+            assertEquals(next * 60_000L, state.remainingMs)
+            val expected = if (next == 0) "off" else "$next min"
+            assertEquals("Sleep timer: $expected", SleepTimerController.buttonLabel(state))
+            run(fromMs = clock, forMs = 2_000L)
+            clock += 2_000L
+        }
+        assertFalse(controller.state.value.isArmed)
+    }
+
+    @Test
+    fun `a custom default cycles while paused and a minute boundary follows the new visible label`() {
+        controller.cyclePreset(defaultMinutes = 20)
+        run(0, 5_000L, isPlaying = false)
+        controller.cyclePreset(defaultMinutes = 20)
+        assertEquals(30 * 60_000L, controller.state.value.remainingMs)
+        run(5_000L, 59_999L, stepMs = 59_999L)
+        assertEquals("Sleep timer: 30 min", SleepTimerController.buttonLabel(controller.state.value))
+        assertEquals(45, SleepTimerController.nextPresetMinutes(controller.state.value, 20))
+        controller.tick(65_000L, true, null)
+        assertEquals("Sleep timer: 29 min", SleepTimerController.buttonLabel(controller.state.value))
+        controller.cyclePreset(defaultMinutes = 20)
+        assertEquals(30 * 60_000L, controller.state.value.remainingMs)
+    }
+
+    @Test
+    fun `a deliberate new start after an overnight manual pause survives even while buffering`() {
+        controller.armDuration(10 * 60_000L)
+        controller.tick(0L, false, null, waitingForAudio = false)
+        val action = controller.tick(SleepTimerController.PausedExpiryMs, false, null, waitingForAudio = true)
+        assertEquals(SleepTimerAction.None, action)
+        assertFalse(controller.state.value.isArmed)
+    }
+
+    @Test
+    fun `a stream that recovers before the first tick after overnight doze still expires`() {
+        controller.armEndOfChapter(120_000L)
+        controller.tick(0L, false, 120_000L, waitingForAudio = true)
+        val expiry = controller.tick(SleepTimerController.PausedExpiryMs, true, 120_000L)
+        assertEquals(SleepTimerAction.Expire, expiry)
+        assertFalse(controller.state.value.isArmed)
+        assertEquals(SleepTimerAction.None, controller.tick(SleepTimerController.PausedExpiryMs + 1, true, 100_000L))
+    }
+
+    @Test
     fun `a timer that has run down steps to the preset just above what is left`() {
         controller.armDuration(30 * 60_000L)
         run(fromMs = 0L, forMs = 20 * 60_000L)

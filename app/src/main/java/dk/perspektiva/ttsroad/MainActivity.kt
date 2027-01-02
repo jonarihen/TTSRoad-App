@@ -3195,7 +3195,7 @@ internal fun PlayerScreenBody(
                     modifier = Modifier.semantics { contentDescription = "${spokenDuration(positionMs)} played" },
                 )
                 if (playerState.waitingForAudio) {
-                    Text("Buffering", style = MaterialTheme.typography.labelLarge, color = AarisColor.Accent)
+                    Text(playerState.waitingDescription, style = MaterialTheme.typography.labelLarge, color = AarisColor.Accent)
                 } else if (durationMs > 0) {
                     val remaining = remainingMs(positionMs, durationMs)
                     val atSpeed = remainingMsAtSpeed(positionMs, durationMs, playerState.speed)
@@ -3567,7 +3567,7 @@ private fun PlayerScreen(
                         title = row.item.title,
                         status = when {
                             row.index != playerState.currentIndex -> null
-                            playerState.waitingForAudio -> "Buffering"
+                            playerState.waitingForAudio -> playerState.waitingDescription
                             playerState.isPlaying -> "Playing"
                             playerState.error != null -> "Stopped"
                             else -> "Paused"

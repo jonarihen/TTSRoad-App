@@ -66,7 +66,7 @@ internal fun PlayPauseControl(state: PlayerUiState, onClick: () -> Unit, compact
             .clickable(enabled = state.hasMedia, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = if (state.canPause) "Pause" else "Play"
-                if (state.waitingForAudio) stateDescription = "Buffering"
+                if (state.waitingForAudio) stateDescription = state.waitingDescription
             },
         contentAlignment = Alignment.Center,
     ) {

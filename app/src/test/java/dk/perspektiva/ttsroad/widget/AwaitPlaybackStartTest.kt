@@ -7,8 +7,14 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
+import dk.perspektiva.ttsroad.media.DownloadIndexWaitMs
+import dk.perspektiva.ttsroad.media.ResumeDeadlineMs
+import dk.perspektiva.ttsroad.media.WidgetPlaybackStartWaitMs
+import dk.perspektiva.ttsroad.media.resumeDeadlineMs
+import dk.perspektiva.ttsroad.media.withinResumeDeadline
 import dk.perspektiva.ttsroad.player.FakePlayer
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -88,6 +94,45 @@ class AwaitPlaybackStartTest {
             listeners -= listener
             super.removeListener(listener)
         }
+    }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun `a cold widget stays bound through network timeout and the full download index wait`() = runTest {
+        val budgets = mutableListOf<Long>()
+        session = MediaSession.Builder(context, FakePlayer())
+            .setCallback(object : MediaSession.Callback {
+                override fun onConnect(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): MediaSession.ConnectionResult {
+                    budgets += controller.resumeDeadlineMs()
+                    return super.onConnect(session, controller)
+                }
+            })
+            .build()
+        val regular = MediaController.Builder(context, session.token).buildAsync().get()
+        try {
+            assertEquals(ResumeDeadlineMs, budgets.last())
+        } finally {
+            regular.release()
+        }
+        controller = widgetControllerBuilder(context, session.token).buildAsync().get()
+        val widgetBudget = budgets.last()
+        assertTrue(widgetBudget > 0L && widgetBudget + DownloadIndexWaitMs < WidgetPlaybackStartWaitMs)
+
+        val player = ListenerCapturingPlayer()
+        val binding = launch(start = CoroutineStart.UNDISPATCHED) { player.awaitPlaybackStart() }
+        val source = withinResumeDeadline(
+            deadlineMs = widgetBudget,
+            online = { delay(ResumeDeadlineMs); "network" },
+            offline = { delay(DownloadIndexWaitMs); "download" },
+        )
+        assertEquals("download", source)
+        assertTrue(binding.isActive)
+        player.listeners.single().onPlaybackStateChanged(Player.STATE_BUFFERING)
+        binding.join()
+        assertTrue(player.listeners.isEmpty())
     }
 
     @Test

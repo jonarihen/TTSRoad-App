@@ -90,6 +90,8 @@ data class PlayerUiState(
     val pausedForResume: Boolean = false,
     /** Wall clock of an explicit local pause or seek. Merely connecting to a queue cannot date it. */
     val pausedPositionAtMs: Long? = null,
+    /** Shown and spoken alongside Pause only while [waitingForAudio]. */
+    val waitingDescription: String = "Buffering",
 ) {
     val canPause: Boolean get() = isPlaying || waitingForAudio
     internal val currentMediaId: String? get() = queue.getOrNull(currentIndex)?.mediaId

@@ -99,7 +99,7 @@ class NetworkReturnWatcher(
  *
  * There is only ever one pending retry, and it re-checks before preparing that the same error is
  * still on the same player for the same session. Everything that means "stop trying" ends the loop
- * outright: a non-retryable failure, a pause during the slow phase, a different chapter, a stop or
+ * outright: a non-retryable failure, cancelling a pending start, a different chapter, a stop or
  * recovery, a signed-out session ([sessionActive]), or [scope] being cancelled with the service.
  */
 internal class TransientPlaybackRetry(
@@ -111,17 +111,28 @@ internal class TransientPlaybackRetry(
     private var attempt = 0
     private var failure: PlaybackException? = null
     private var failedMediaId: String? = null
+    private var lastFailureTransient = false
 
-    /** A player error, already classified; only a [retryable] one is retried. */
-    fun onFailure(error: PlaybackException, retryable: Boolean) {
+    /** Only a transient stream failure may retry without another explicit Play. */
+    fun onFailure(error: PlaybackException, kind: PlaybackFailure) {
         retry?.cancel()
         retry = null
-        if (!retryable) {
+        if (kind == PlaybackFailure.Unauthorized) {
+            // The service handles rejected credentials, including a possible token rotation.
             reset()
             return
         }
         failure = error
         failedMediaId = player.currentMediaItem?.mediaId
+        lastFailureTransient = kind is PlaybackFailure.Transient
+        if (!lastFailureTransient) {
+            // A missing recording leaves ExoPlayer idle with playWhenReady still true. Clear
+            // that request so the phone, car and widget stop offering Pause. Keep the error
+            // and position so a deliberate Play can prepare this same item again.
+            attempt = 0
+            if (player.playerError === error && player.playWhenReady) player.pause()
+            return
+        }
         if (!scope.isActive || !sessionActive()) return
         val next = attempt + 1
         val wait = transientRetryDelayMs(next, player.playWhenReady) ?: return
@@ -137,7 +148,7 @@ internal class TransientPlaybackRetry(
     /** A network came back: retry now with a fresh backoff, instead of waiting out the timer. */
     fun onNetworkReturned() {
         val error = failure ?: return
-        if (!stillFailing(error) || !shouldRecoverOnNetworkReturn(player, lastFailureTransient = true)) return
+        if (!stillFailing(error) || !shouldRecoverOnNetworkReturn(player, lastFailureTransient)) return
         retry?.cancel()
         retry = null
         attempt = 0
@@ -150,6 +161,7 @@ internal class TransientPlaybackRetry(
         attempt = 0
         failure = null
         failedMediaId = null
+        lastFailureTransient = false
     }
 
     private fun stillFailing(error: PlaybackException): Boolean =
@@ -161,14 +173,14 @@ internal class TransientPlaybackRetry(
             player.currentMediaItem?.mediaId == failedMediaId
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-        // The fast backoff re-prepares a paused player too, which stays paused; only the open-ended
-        // slow loop depends on playback being wanted. Pressing play again is a fresh start.
+        // A pause command cancels a pending start, including the first fast retry. Keep the
+        // failure so a later deliberate Play can prepare immediately.
         if (playWhenReady) {
             attempt = 0
-            // A pause in the slow phase dropped the timer but kept the failure; nobody else will prepare.
+            // No timer remains after a pause.
             val error = failure
             if (error != null && retry?.isActive != true && stillFailing(error)) player.prepare()
-        } else if (attempt > MaxAutomaticRetries) {
+        } else {
             retry?.cancel()
             retry = null
         }

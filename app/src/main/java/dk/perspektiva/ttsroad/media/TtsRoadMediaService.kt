@@ -85,6 +85,7 @@ import dk.perspektiva.ttsroad.player.historyAccountKey
 import dk.perspektiva.ttsroad.player.historyAccountKeys
 import dk.perspektiva.ttsroad.player.NetworkReturnWatcher
 import dk.perspektiva.ttsroad.player.TransientPlaybackRetry
+import dk.perspektiva.ttsroad.player.waitingForAudio
 import dk.perspektiva.ttsroad.player.PendingProgressStore
 import dk.perspektiva.ttsroad.player.OwnerProgressFlush
 import dk.perspektiva.ttsroad.player.adSkipTarget
@@ -142,10 +143,10 @@ private const val SpeechMinBufferMs = 120_000
 private const val SpeechMaxBufferMs = 300_000
 
 // How long an offline resume waits for the download index to load (#327).
-private const val DownloadIndexWaitMs = 2_000L
+internal const val DownloadIndexWaitMs = 2_000L
 
 /** How long a cold-start resume waits on the network before serving the saved library (#483). */
-private const val ResumeDeadlineMs = 12_000L
+internal const val ResumeDeadlineMs = 12_000L
 
 @OptIn(UnstableApi::class)
 class TtsRoadMediaService : MediaLibraryService() {
@@ -454,6 +455,11 @@ class TtsRoadMediaService : MediaLibraryService() {
                     serviceScope.launch { publishNowPlaying(forcePlaying = null) }
                 }
 
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    // A cancelled pending start changes neither isPlaying nor the playback state.
+                    serviceScope.launch { publishNowPlaying(forcePlaying = null) }
+                }
+
                 override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
                     // Extrapolation uses speed, so changing it invalidates the stored baseline.
                     serviceScope.launch { publishNowPlaying(forcePlaying = null) }
@@ -475,8 +481,9 @@ class TtsRoadMediaService : MediaLibraryService() {
                 response.chapters.mapNotNull { TtsRoadMediaItems.chapter(it, response.fiction, url) }
                     .map { withAudioAccount(it, account) }
             },
-            advance = {
+            advance = advance@{ canAdvance ->
                 val account = audioAuth.account
+                if (!canAdvance()) return@advance null
                 val response = repository.advanceQueue()
                 if (response?.status == QueueStatusPlaying) {
                     response.item?.let { TtsRoadMediaItems.queueItem(it, serverUrl()) }
@@ -705,7 +712,7 @@ class TtsRoadMediaService : MediaLibraryService() {
             .firstOrNull()
 
         val failure = classifyPlaybackError(error.errorCode, httpFailure?.responseCode)
-        transientRetry.onFailure(error, failure is PlaybackFailure.Transient)
+        transientRetry.onFailure(error, failure)
         when (failure) {
             PlaybackFailure.Unauthorized -> {
                 // Same conclusion as a 401 on an API call: the stored token cannot be used again,
@@ -735,7 +742,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 }
             }
 
-            // Retried by transientRetry, above; the backoff here is only for a rotated credential.
+            // Stream recovery owns these. The backoff here is only for a rotated credential.
             is PlaybackFailure.Transient, is PlaybackFailure.Permanent -> {
                 retryJob?.cancel()
                 retryAttempt = 0
@@ -762,6 +769,10 @@ class TtsRoadMediaService : MediaLibraryService() {
             while (isActive) {
                 delay(15_000)
                 if (player.isPlaying) saveCurrentProgress(queueEnded = false)
+                else if (player.waitingForAudio) {
+                    // A long recovery still needs a live Pause action, without saving progress.
+                    publishNowPlaying(forcePlaying = false)
+                }
             }
         }
     }
@@ -931,6 +942,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 nowMs = android.os.SystemClock.elapsedRealtime(),
                 isPlaying = player.isPlaying,
                 chapterRemainingMs = chapterRemainingMs(),
+                waitingForAudio = player.waitingForAudio,
             ),
         )
     }
@@ -1600,12 +1612,12 @@ class TtsRoadMediaService : MediaLibraryService() {
     }
 
     /** The queue to resume when the car (or a media button) asks to play with nothing loaded. */
-    private suspend fun resumeQueue(): MediaSession.MediaItemsWithStartPosition? {
+    private suspend fun resumeQueue(deadlineMs: Long): MediaSession.MediaItemsWithStartPosition? {
         val session = librarySessionGeneration
         // On weak signal each network call waits up to its own connect/read timeout, one after the
         // other; the car would show a spinner for a minute. Past the deadline, serve what is on disk (#483).
         return withinResumeDeadline(
-            deadlineMs = ResumeDeadlineMs,
+            deadlineMs = deadlineMs,
             online = {
                 val library = afterPendingProgress(
                     flush = { progressSync.flush() },
@@ -1742,7 +1754,11 @@ class TtsRoadMediaService : MediaLibraryService() {
                 // The timer is the same one the app's sheets drive, so the player screen shows a
                 // timer armed from the lockscreen and vice versa.
                 service.sleepTimer.cyclePreset(service.sleepTimerDefaultMinutes)
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                val label = SleepTimerController.buttonLabel(service.sleepTimer.state.value)
+                service.publishPlaybackFeedback(label)
+                return Futures.immediateFuture(
+                    SessionResult(SessionResult.RESULT_SUCCESS, Bundle().apply { putString(PlaybackFeedbackMessage, label) }),
+                )
             }
             val delta = when (customCommand.customAction) {
                 TtsRoadSessionCommands.SkipBack -> -service.skipIntervalMs
@@ -1903,7 +1919,7 @@ class TtsRoadMediaService : MediaLibraryService() {
             service.serviceScope.future {
                 val origin = service.currentAudioAuth()
                 try {
-                    service.resumeQueue()?.forAudioAccount(origin.account)
+                    service.resumeQueue(controller.resumeDeadlineMs())?.forAudioAccount(origin.account)
                         ?: throw PlaybackRequestFailure(SessionError(SessionError.ERROR_INVALID_STATE, "Nothing to resume"))
                 } catch (failure: PlaybackRequestFailure) {
                     // The session may be released by the time a slow library load fails.

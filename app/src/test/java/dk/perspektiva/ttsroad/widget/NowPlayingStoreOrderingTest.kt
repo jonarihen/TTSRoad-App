@@ -132,6 +132,27 @@ class NowPlayingStoreOrderingTest {
     }
 
     @Test
+    fun `a long retry keeps Pause fresh without making the position newer than a server reset`() = runTest {
+        val store = NowPlayingStore(RecordingSnapshotPersistence())
+        val paused = playing.copy(isPlaying = false)
+        val pending = paused.copy(waitingForAudio = true, updatedAt = 120_000L)
+        store.publish(store.nextGeneration(), paused, stoppedAt = paused.updatedAt)
+        store.publish(store.nextGeneration(), pending, stoppedAt = pending.updatedAt)
+        val waiting = requireNotNull(store.read())
+        assertTrue((widgetView(waiting, true, pending.updatedAt) as WidgetView.Playback).canPause)
+        assertEquals(paused.updatedAt, waiting.positionRecordedAt)
+        val cancelled = paused.copy(updatedAt = 125_000L)
+        store.publish(store.nextGeneration(), cancelled, stoppedAt = cancelled.updatedAt)
+        assertFalse(requireNotNull(store.read()).waitingForAudio)
+        assertEquals(paused.updatedAt, store.read()?.positionRecordedAt)
+        // A different chapter has never played, so its cold wait cannot supply progress.
+        store.publish(store.nextGeneration(), pending.copy(mediaId = "chapter:11", chapterId = 11), stoppedAt = 0L)
+        assertEquals(0L, store.read()?.positionRecordedAt)
+        store.publish(store.nextGeneration(), playing, stoppedAt = playing.updatedAt)
+        assertEquals(playing, store.read())
+    }
+
+    @Test
     fun `an empty-queue publish that arrives after a sign-out does not resurrect the record`() = runTest {
         val persistence = RecordingSnapshotPersistence()
         val store = NowPlayingStore(persistence)

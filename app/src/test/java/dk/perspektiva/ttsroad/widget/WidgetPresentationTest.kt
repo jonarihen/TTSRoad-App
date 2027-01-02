@@ -1,5 +1,7 @@
 package dk.perspektiva.ttsroad.widget
 
+import dk.perspektiva.ttsroad.data.SessionState
+import dk.perspektiva.ttsroad.player.historyAccountKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -29,6 +31,26 @@ class WidgetPresentationTest {
         speed = 1f,
         updatedAt = 1_000_000L,
     )
+
+    @Test
+    fun `launcher rechecks the note owner even on direct account switches and missing ownership`() {
+        val owner = SessionState("https://reading.test", "local", "one")
+        val note = base.copy(ownerKey = historyAccountKey(owner))
+        assertTrue(widgetView(note, owner, base.updatedAt) is WidgetView.Playback)
+        assertEquals(WidgetView.NothingPlayed, widgetView(base, owner, base.updatedAt))
+        assertEquals(WidgetView.NothingPlayed, widgetView(note, owner.copy(username = "two"), base.updatedAt))
+        assertEquals(WidgetView.NothingPlayed, widgetView(note, owner.copy(serverUrl = "https://other.test"), base.updatedAt))
+        assertEquals(WidgetView.SignedOut, widgetView(note, owner.copy(token = null), base.updatedAt))
+        assertEquals(WidgetView.SignedOut, widgetView(note, null, base.updatedAt))
+    }
+
+    @Test
+    fun `a listener who switched to another known address keeps their own note`() {
+        val owner = SessionState("https://reading.test", "local", "one")
+        val note = base.copy(ownerKey = historyAccountKey(owner))
+        val moved = owner.copy(serverUrl = "https://second.test", alternateUrls = listOf(owner.serverUrl))
+        assertTrue(widgetView(note, moved, base.updatedAt) is WidgetView.Playback)
+    }
 
     @Test
     fun `signed out never shows the previous account's book`() {
@@ -134,6 +156,25 @@ class WidgetPresentationTest {
     }
 
     // --- estimatedPositionMs ---
+
+    @Test
+    fun `pending playback offers Pause without advancing the clock and then ages out`() {
+        val pending = base.copy(isPlaying = false, waitingForAudio = true)
+        val live = widgetView(pending, signedIn = true, now = pending.updatedAt + 5_000L) as WidgetView.Playback
+        assertTrue(live.canPause)
+        assertFalse(live.isPlaying)
+        assertEquals(pending.positionMs, estimatedPositionMs(pending, pending.updatedAt + 5_000L))
+        val stale = widgetView(pending, true, pending.updatedAt + StalePlayingThresholdMs + 1L) as WidgetView.Playback
+        assertFalse(stale.canPause)
+        assertTrue(stale.wentQuiet)
+        assertFalse(widgetRedrawKey(pending) == widgetRedrawKey(pending.copy(waitingForAudio = false)))
+    }
+
+    @Test
+    fun `remaining time follows the current listening speed`() {
+        val note = base.copy(positionMs = 120_000L, speed = 2f)
+        assertEquals("4m left", (widgetView(note, true, note.updatedAt) as WidgetView.Playback).remainingLabel)
+    }
 
     @Test
     fun `a paused snapshot does not advance`() {

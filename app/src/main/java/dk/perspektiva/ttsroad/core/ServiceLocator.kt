@@ -144,6 +144,9 @@ object ServiceLocator {
                         // The offline copy of the library is this account's too (#327).
                         LibrarySnapshotStore(context.applicationContext).clear()
                         ChapterListStore(context.applicationContext).clear()
+                    }
+                    // A direct account switch also invalidates the title already on the launcher.
+                    if (previous != null && previous != key) {
                         runCatching { NowPlayingWidget().updateAll(context) }
                     }
                     previous = key

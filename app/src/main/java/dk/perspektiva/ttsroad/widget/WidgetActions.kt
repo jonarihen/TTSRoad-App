@@ -3,6 +3,7 @@ package dk.perspektiva.ttsroad.widget
 import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
+import android.widget.Toast
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
@@ -11,8 +12,12 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import dk.perspektiva.ttsroad.media.PlaybackFeedbackMessage
 import dk.perspektiva.ttsroad.media.TtsRoadMediaService
 import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
+import dk.perspektiva.ttsroad.media.WidgetControllerHint
+import dk.perspektiva.ttsroad.media.WidgetPlaybackStartWaitMs
+import dk.perspektiva.ttsroad.player.waitingForAudio
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -40,32 +45,38 @@ import kotlinx.coroutines.withTimeoutOrNull
  * The controller is released in a `finally`. A leaked one keeps a bound service alive for a widget
  * that has already finished drawing.
  */
-private suspend fun <T> withController(context: Context, block: suspend (MediaController) -> T): T? =
+private suspend fun dispatchWidgetAction(context: Context, command: suspend (MediaController) -> Unit) {
+    // The Glance receiver must finish promptly, including binding and the final redraw.
+    withTimeoutOrNull(9_000L) {
+        withController(context, command)
+        runCatching { NowPlayingWidget().updateAll(context) }
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun widgetControllerBuilder(context: Context, token: SessionToken): MediaController.Builder =
+    MediaController.Builder(context.applicationContext, token)
+        .setConnectionHints(Bundle().apply { putBoolean(WidgetControllerHint, true) })
+
+private suspend fun withController(context: Context, block: suspend (MediaController) -> Unit) {
     withContext(Dispatchers.Main) {
         val token = SessionToken(
             context.applicationContext,
             ComponentName(context.applicationContext, TtsRoadMediaService::class.java),
         )
         val controller = runCatching {
-            MediaController.Builder(context.applicationContext, token).buildAsync().await()
-        }.getOrNull() ?: return@withContext null
+            widgetControllerBuilder(context, token).buildAsync().await()
+        }.getOrNull() ?: return@withContext
         try {
             block(controller)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
-            null
+            // A disconnected session cannot accept commands. Redraw from its last note.
         } finally {
             controller.release()
         }
     }
-
-/**
- * Redraw every placed widget after an action, so the button reflects what it just did.
- *
- * The service publishes its own refresh once the player has actually changed state; this is the
- * immediate one, so the button does not sit on its old label waiting for a listener to fire.
- */
-private suspend fun refresh(context: Context) {
-    runCatching { NowPlayingWidget().updateAll(context) }
 }
 
 /**
@@ -84,8 +95,8 @@ private suspend fun refresh(context: Context) {
  *
  * Declared on [Player] rather than [MediaController] so a test can fire the events itself.
  */
-internal suspend fun Player.awaitPlaybackStart(timeoutMs: Long = 7_000L) {
-    if (isPlaying) return
+internal suspend fun Player.awaitPlaybackStart(timeoutMs: Long = WidgetPlaybackStartWaitMs) {
+    if (isPlaying || playbackState == Player.STATE_BUFFERING) return
     withTimeoutOrNull(timeoutMs) {
         suspendCancellableCoroutine { cont ->
             val listener = object : Player.Listener {
@@ -108,20 +119,19 @@ internal suspend fun Player.awaitPlaybackStart(timeoutMs: Long = 7_000L) {
     }
 }
 
+/** Ask the live session, as the widget note may have been drawn before playback was requested. */
+internal suspend fun Player.toggleWidgetPlayback() {
+    if (isPlaying || waitingForAudio) {
+        pause()
+    } else {
+        play()
+        awaitPlaybackStart()
+    }
+}
+
 class TogglePlayPauseAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        withController(context) { controller ->
-            // Asked of the live player rather than of the stored note: by the time a tap arrives the
-            // snapshot may be minutes old, and toggling from a stale reading would pause a player
-            // the user just started somewhere else.
-            if (controller.isPlaying) {
-                controller.pause()
-            } else {
-                controller.play()
-                controller.awaitPlaybackStart()
-            }
-        }
-        refresh(context)
+        dispatchWidgetAction(context) { it.toggleWidgetPlayback() }
     }
 }
 
@@ -133,10 +143,9 @@ class TogglePlayPauseAction : ActionCallback {
  * drift into meaning different amounts.
  */
 private suspend fun sendSkip(context: Context, command: SessionCommand) {
-    withController(context) { controller ->
+    dispatchWidgetAction(context) { controller ->
         controller.sendCustomCommand(command, Bundle.EMPTY).await()
     }
-    refresh(context)
 }
 
 class SkipBackAction : ActionCallback {
@@ -154,6 +163,12 @@ class SkipForwardAction : ActionCallback {
 /** Same button the notification has: arms the default, steps up through presets, then turns off (#500). */
 class SleepTimerToggleAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        sendSkip(context, TtsRoadSessionCommands.sleepTimerCommand)
+        // The widget has no persistent notification label. Confirm this exact command's result.
+        dispatchWidgetAction(context) { controller ->
+            val result = controller.sendCustomCommand(TtsRoadSessionCommands.sleepTimerCommand, Bundle.EMPTY).await()
+            result.extras.getString(PlaybackFeedbackMessage)?.let {
+                Toast.makeText(context.applicationContext, it, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 }

@@ -9,6 +9,7 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import dk.perspektiva.ttsroad.core.deleteUnderLock
 import dk.perspektiva.ttsroad.core.readUtf8OrNull
 import dk.perspektiva.ttsroad.core.writeUtf8
+import dk.perspektiva.ttsroad.player.waitingForAudio
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.sync.Mutex
@@ -48,6 +49,8 @@ data class NowPlayingSnapshot(
     val ownerKey: String? = null,
     /** When a stopped note reuses an older position. Fresh captures use [updatedAt]. */
     val positionRecordedAt: Long? = null,
+    /** Buffering or recovering. The Pause button is live but the position is stationary. */
+    val waitingForAudio: Boolean = false,
 )
 
 /**
@@ -77,6 +80,7 @@ internal fun nowPlayingSnapshotOf(
         positionMs = player.currentPosition.coerceAtLeast(0L),
         durationMs = duration,
         isPlaying = isPlaying,
+        waitingForAudio = player.waitingForAudio,
         speed = player.playbackParameters.speed.takeIf { it > 0f } ?: 1f,
         updatedAt = updatedAt,
     )
@@ -150,7 +154,20 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
             if (generation <= appliedGeneration) return@withLock
             appliedGeneration = generation
             if (snapshot != null) {
-                write(snapshot)
+                // A fresh Pause button during a long wait does not mean this position was heard
+                // again. Keep its original time through retries and cancellation so it cannot
+                // supersede a later server rewind. A cold pending start has no observation yet.
+                val previous = if (snapshot.isPlaying) null else read()?.takeIf {
+                    it.ownerKey == snapshot.ownerKey && it.mediaId == snapshot.mediaId &&
+                        it.positionMs == snapshot.positionMs && !it.isPlaying
+                }
+                val captured = when {
+                    (snapshot.positionRecordedAt ?: 0L) > 0L -> snapshot.positionRecordedAt
+                    previous != null -> previous.positionRecordedAt ?: previous.updatedAt
+                    snapshot.waitingForAudio -> 0L
+                    else -> snapshot.positionRecordedAt
+                }
+                write(snapshot.copy(positionRecordedAt = captured))
             } else {
                 read()?.let { previous ->
                     // A cold start can restore the preferred speed before a queue exists.
@@ -158,6 +175,7 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
                     write(
                         previous.copy(
                             isPlaying = false,
+                            waitingForAudio = false,
                             updatedAt = stoppedAt,
                             positionRecordedAt = previous.positionRecordedAt ?: previous.updatedAt,
                         ),

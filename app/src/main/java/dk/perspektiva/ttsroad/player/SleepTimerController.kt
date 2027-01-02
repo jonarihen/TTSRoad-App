@@ -65,6 +65,7 @@ class SleepTimerController {
 
     /** When the player was first seen paused with this timer armed, or null while it plays. */
     private var pausedSinceMs: Long? = null
+    private var wasWaitingForAudio = false
 
     // Arming, cancelling, and extending only move the state; [tick] is the single place that
     // decides what the player's volume should be, so the UI can call these without a player.
@@ -128,7 +129,12 @@ class SleepTimerController {
      * Advance the timer. Called by the service on a short tick with the player's current
      * [isPlaying] and, when a duration is known, how much of the chapter is left.
      */
-    fun tick(nowMs: Long, isPlaying: Boolean, chapterRemainingMs: Long?): SleepTimerAction {
+    fun tick(
+        nowMs: Long,
+        isPlaying: Boolean,
+        chapterRemainingMs: Long?,
+        waitingForAudio: Boolean = false,
+    ): SleepTimerAction {
         val current = _state.value
         if (!current.isArmed) {
             // Covers a cancel (or a shake-extend) landing mid-fade: undo the ducking.
@@ -149,9 +155,15 @@ class SleepTimerController {
         // first tick after a long pause may already see the player running again.
         val pausedSince = pausedSinceMs
         if (pausedSince != null && nowMs - pausedSince >= PausedExpiryMs) {
-            lastTickMs = null
-            pausedSinceMs = null
-            _state.value = SleepTimerState()
+            // A stalled stream still wants to play. Dropping its timer while leaving the retry
+            // armed could wake the listener when Wi-Fi comes back. The first tick after doze
+            // may already see the recovered audio. An ordinary manual pause stays silent.
+            val pending = wasWaitingForAudio && (waitingForAudio || isPlaying)
+            cancel()
+            if (pending) {
+                appliedVolume = 1f
+                return SleepTimerAction.Expire
+            }
             return restoreVolumeIfFaded()
         }
 
@@ -159,6 +171,7 @@ class SleepTimerController {
             // A manual pause freezes the countdown rather than spending it, and calls off any
             // fade in progress — pressing play again should not be met with silence. A short
             // pause (the bathroom, a sip of water) keeps the timer; a long one drops it above.
+            wasWaitingForAudio = waitingForAudio
             if (pausedSinceMs == null) pausedSinceMs = nowMs
             return restoreVolumeIfFaded()
         }
@@ -223,8 +236,11 @@ class SleepTimerController {
         fun nextPresetMinutes(state: SleepTimerState, defaultMinutes: Int): Int? = when (state.mode) {
             SleepTimerMode.Off -> defaultMinutes.takeIf { it > 0 } ?: ButtonFallbackMinutes
             SleepTimerMode.EndOfChapter -> null
-            SleepTimerMode.Duration -> DurationOptionsMinutes.firstOrNull { it * 60_000L > state.remainingMs }
+            SleepTimerMode.Duration -> DurationOptionsMinutes.firstOrNull { it > displayedMinutes(state) }
         }
+
+        // A 29:58 countdown is still the 30-minute button. Compare what the listener sees.
+        private fun displayedMinutes(state: SleepTimerState) = (state.remainingMs + 59_999L) / 60_000L
 
         /**
          * The button's name, which is the only place its state shows on the notification or car:
@@ -233,7 +249,7 @@ class SleepTimerController {
         fun buttonLabel(state: SleepTimerState): String = when (state.mode) {
             SleepTimerMode.Off -> "Sleep timer: off"
             SleepTimerMode.EndOfChapter -> "Sleep timer: end of chapter"
-            SleepTimerMode.Duration -> "Sleep timer: ${(state.remainingMs + 59_999L) / 60_000L} min"
+            SleepTimerMode.Duration -> "Sleep timer: ${displayedMinutes(state)} min"
         }
 
         /**

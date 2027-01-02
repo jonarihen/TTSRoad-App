@@ -27,6 +27,7 @@ import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
 import java.time.Duration
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicReference
+import dk.perspektiva.ttsroad.widget.toggleWidgetPlayback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -596,6 +597,31 @@ class PlaybackControllerConnectionTest {
     }
 
     @Test
+    fun `Pause cancels the request to start a late chapter after a fiction ends`() = runTest {
+        val extras = Bundle().apply {
+            putInt("fiction_id", 7)
+            putInt("chapter_id", 10)
+        }
+        player.entries = listOf(FakePlayer.item("chapter:10", extras = extras))
+        player.publish()
+        val controller = connectedController()
+        try {
+            player.playback = Player.STATE_ENDED
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(controller.state.value.canPause)
+            assertFalse(controller.state.value.isPlaying)
+            assertEquals("Waiting for next chapter", controller.state.value.waitingDescription)
+            controller.togglePlayPause()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(player.playWhenReady)
+            assertFalse(controller.state.value.canPause)
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
     fun `pause while buffering cancels autoplay and play can request it again`() = runTest {
         val controller = connectedController()
         try {
@@ -711,6 +737,28 @@ class PlaybackControllerConnectionTest {
             assertTrue(after.discontinuityGeneration > before.discontinuityGeneration)
         } finally {
             controller.release()
+        }
+    }
+
+    @Test
+    fun `the real widget controller cancels requested playback before the simulated buffer fills`() = runTest {
+        player.playback = Player.STATE_BUFFERING
+        player.publish()
+        val widget = createRealController()
+        try {
+            assertTrue(widget.waitingForAudio)
+            widget.toggleWidgetPlayback()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(player.playWhenReady)
+            player.playback = Player.STATE_READY
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(player.isPlaying)
+            widget.toggleWidgetPlayback()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(player.isPlaying)
+        } finally {
+            widget.release()
         }
     }
 
