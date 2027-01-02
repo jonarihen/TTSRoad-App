@@ -778,8 +778,10 @@ Rules the client depends on:
 - Where a pronunciation rule applies, cues point at the **original** term, not what was spoken: the
   reader sees "INT" while the listener hears "Intelligence", and the highlight covers "INT" for the
   whole spoken word.
-- The `ETag` is strong, and chapter text never changes after conversion, so `If-None-Match` should
-  `304` approximately forever. Treat revalidation as the normal path for any chapter reopened.
+- Open a saved document for this account first, then revalidate its strong `ETag` with
+  `If-None-Match`. A `304` keeps the same document. After a recording replacement completes, the old
+  text can still be read, but its timings and `ETag` are retired until the new document is fetched.
+  The automatic download uses the same network requirements as the audio.
 - A `404` is an ordinary answer meaning this chapter has no read-along. It is not an error and must
   not be surfaced as one.
 

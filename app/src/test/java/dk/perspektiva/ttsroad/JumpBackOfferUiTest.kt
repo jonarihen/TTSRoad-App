@@ -2,6 +2,8 @@ package dk.perspektiva.ttsroad
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
+import android.os.Bundle
 import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +14,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.session.MediaController
@@ -21,12 +25,14 @@ import androidx.test.core.app.ApplicationProvider
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dk.perspektiva.ttsroad.core.ServiceLocator
+import dk.perspektiva.ttsroad.core.audioAuthSnapshot
 import dk.perspektiva.ttsroad.data.LoginResponse
 import dk.perspektiva.ttsroad.data.MobileUser
+import dk.perspektiva.ttsroad.data.SessionState
+import dk.perspektiva.ttsroad.media.withAudioOrigin
 import dk.perspektiva.ttsroad.nav.AppRoot
 import dk.perspektiva.ttsroad.nav.AppScreen
 import dk.perspektiva.ttsroad.player.ControllerConnector
-import dk.perspektiva.ttsroad.player.FakePlayer
 import dk.perspektiva.ttsroad.player.PlaybackController
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import kotlinx.coroutines.CoroutineScope
@@ -47,7 +53,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-private class JumpOfferPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
+private class JumpOfferPlayer(private val owner: SessionState) : SimpleBasePlayer(Looper.getMainLooper()) {
     private var index = 1
     private var position = 55_000L
     private var playing = false
@@ -56,7 +62,18 @@ private class JumpOfferPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
     override fun getState(): State = State.Builder()
         .setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
         .setPlaylist(listOf(10, 11).map {
-            FakePlayer.item("chapter:$it", "Chapter $it").buildUpon().setIsSeekable(true).build()
+            val id = it
+            val uri = Uri.parse("${owner.serverUrl.trimEnd('/')}/audio/$id.mp3")
+            val extras = Bundle().apply {
+                putInt("fiction_id", 7)
+                putInt("chapter_id", id)
+                putString("queue_session_key", notificationSessionKey(owner))
+            }
+            val metadata = MediaMetadata.Builder().setTitle("Chapter $id").setExtras(extras).build()
+            val item = MediaItem.Builder().setMediaId("chapter:$id").setUri(uri).setMediaMetadata(metadata)
+                .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build()).build()
+            MediaItemData.Builder(item.mediaId).setMediaItem(withAudioOrigin(item, owner.audioAuthSnapshot()))
+                .setDurationUs(60_000_000L).setIsSeekable(true).build()
         })
         .setCurrentMediaItemIndex(index)
         .setContentPositionMs(position)
@@ -124,7 +141,7 @@ class JumpBackOfferUiTest {
                 )
             }
         }
-        player = JumpOfferPlayer()
+        player = JumpOfferPlayer(runBlocking { ServiceLocator.tokenStore(context).current() })
         mediaSession = MediaSession.Builder(context, player).build()
         controller = PlaybackController(context, ServiceLocator.tokenStore(context),
             ServiceLocator.playbackPreferences(context), ServiceLocator.fictionSpeedPreferences(context),

@@ -261,7 +261,7 @@ class TouchTargetTest {
             }
         }
 
-        compose.onNodeWithText("Follow along").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Highlight").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Off").performScrollTo().assertIsDisplayed()
             .assertIsAtLeastATouchTarget().performClick()
         assertEquals(HighlightGranularity.Off, chosen)

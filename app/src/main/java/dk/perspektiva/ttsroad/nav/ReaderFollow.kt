@@ -8,10 +8,9 @@ package dk.perspektiva.ttsroad.nav
  * finished chapter's text under a highlight that has stopped moving, and the only way out is to
  * leave and re-enter it mid-listen.
  *
- * Following is not a stored mode, because a stored mode has to be reset correctly and this does
- * not: it is re-derived every time the playing chapter changes, from whether the reader and the
- * player *already agreed* immediately beforehand. That single condition covers the cases that
- * matter without any of them being special:
+ * A manual scroll or an explicitly opened saved passage detaches this reader until the listener
+ * chooses Back to current. While [following], a matching chapter just before the transition
+ * distinguishes reading along from reading an unrelated book.
  *
  * - Reading along and the chapter ends. [previousPlayingChapterId] is what the reader is showing,
  *   so the reader moves on with the audio. The point of the fix.
@@ -35,8 +34,9 @@ fun readerFollowTarget(
     readerChapterId: Int,
     previousPlayingChapterId: Int?,
     playingChapterId: Int?,
+    following: Boolean = true,
 ): Int? {
-    if (playingChapterId == null) return null
+    if (!following || playingChapterId == null) return null
     // Already showing it — the ordinary case on every tick, and on the first composition.
     if (playingChapterId == readerChapterId) return null
     // The one condition: the reader was showing what the player was playing.

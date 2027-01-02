@@ -1,8 +1,16 @@
 package dk.perspektiva.ttsroad.download
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.scheduler.Requirements
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * What the network has to look like before the manager will run the queue.
@@ -20,3 +28,28 @@ import androidx.media3.exoplayer.scheduler.Requirements
 fun downloadRequirements(wifiOnly: Boolean): Requirements = Requirements(
     if (wifiOnly) Requirements.NETWORK_UNMETERED else Requirements.NETWORK,
 )
+
+/** Use Media3's exact test for companion downloads too. Null means no usable network. */
+@OptIn(UnstableApi::class)
+internal fun downloadNetworkUnmetered(context: Context): Flow<Boolean?> = callbackFlow<Boolean?> {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    fun publish() {
+        trySend(
+            runCatching {
+                when {
+                    downloadRequirements(true).checkRequirements(context) -> true
+                    downloadRequirements(false).checkRequirements(context) -> false
+                    else -> null
+                }
+            }.getOrNull(),
+        )
+    }
+    val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = publish()
+        override fun onLost(network: Network) = publish()
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = publish()
+    }
+    runCatching { manager?.registerDefaultNetworkCallback(callback) }
+    publish()
+    awaitClose { runCatching { manager?.unregisterNetworkCallback(callback) } }
+}.distinctUntilChanged()

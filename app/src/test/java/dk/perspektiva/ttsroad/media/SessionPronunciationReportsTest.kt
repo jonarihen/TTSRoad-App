@@ -1,15 +1,19 @@
 package dk.perspektiva.ttsroad.media
 
 import android.os.Bundle
+import androidx.media3.common.MediaItem
 import androidx.media3.session.SessionError
+import dk.perspektiva.ttsroad.core.audioAuthSnapshot
 import dk.perspektiva.ttsroad.data.PronunciationReport
 import dk.perspektiva.ttsroad.data.ReadAlongCue
 import dk.perspektiva.ttsroad.data.ReadAlongDocument
+import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TextSpan
 import dk.perspektiva.ttsroad.player.FakePlayer
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,6 +57,20 @@ class SessionPronunciationReportsTest {
     private fun httpError(code: Int, body: String) = HttpException(
         Response.error<Any>(code, body.toResponseBody("application/json".toMediaType())),
     )
+
+    @Test
+    fun `a car or lockscreen action uses the captured audio owner even without a phone queue ticket`() {
+        val owner = SessionState("https://listener.test/", "token", "Reader")
+        val item = withAudioOrigin(
+            MediaItem.Builder().setMediaId("chapter:10").setUri("https://listener.test/audio/10.mp3").build(),
+            owner.audioAuthSnapshot(),
+        )
+        assertTrue(playbackItemBelongsToSession(item, owner))
+        assertFalse(playbackItemBelongsToSession(item, owner.copy(username = "Other", token = "new")))
+        assertFalse(playbackItemBelongsToSession(item, owner.copy(serverUrl = "https://other.test/")))
+        assertFalse(playbackItemBelongsToSession(item, owner.copy(token = null)))
+        assertFalse(playbackItemBelongsToSession(null, owner))
+    }
 
     @Test
     fun `a press captures the chapter, the book and the second it landed on`() {

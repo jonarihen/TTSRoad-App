@@ -30,6 +30,7 @@ import dk.perspektiva.ttsroad.data.TokenStore
 import dk.perspektiva.ttsroad.media.TtsRoadMediaIds
 import java.io.File
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -37,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +49,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,6 +115,8 @@ class OfflineDownloads(
      * hashes are per server for the same reason request ids are.
      */
     private val audioHashScope: (scope: String?, legacyOwned: Set<Int>) -> Unit = { _, _ -> },
+    private val readerRecordingChanged: suspend (SessionState, Int, String, Boolean) -> Unit = { _, _, _, _ -> },
+    readerNetworkUnmetered: Flow<Boolean?> = if (initializeManager) downloadNetworkUnmetered(context) else flowOf(null),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val readerPinLock = Any()
@@ -123,6 +128,12 @@ class OfflineDownloads(
      */
     private val readerPinsRequested = mutableSetOf<Int>()
     private val readAlongReady = MutableStateFlow(false)
+    private var readerSession = SessionState()
+    private var readerNetworkAllowed = false
+    private val waitingForReader = mutableSetOf<Int>()
+    private val readersRemoved = mutableSetOf<Int>()
+    private val replacementReaders = mutableMapOf<Int, Pair<String, Boolean>>()
+    private val replacementJobs = mutableMapOf<Int, Job>()
 
     // Same contract as the player's resolver: read the latest header per request, so signing out
     // and back in does not require rebuilding the cache, the manager or the player.
@@ -189,6 +200,7 @@ class OfflineDownloads(
         val chapterId: Int?,
         val owner: String?,
         val uri: String,
+        val recordingHash: String?,
     )
 
     /** Every row in the index, keyed by request id. Touched on the main thread only. */
@@ -378,12 +390,39 @@ class OfflineDownloads(
                     activeCapabilities = discovered
                     cacheIdentities.forServer(current.serverUrl, discovered)
                     audioAuth = snapshot
-                    readAlongSupported = discovered.discoveryBaseUrl == current.serverUrl && discovered.readAlong
-                    readAlongReady.value = current.isLoggedIn && readAlongSupported
-                    republish()
+                    synchronized(readerPinLock) {
+                        if (readerSession != current) {
+                            readerPins.values.forEach { it.cancel() }
+                            replacementJobs.values.forEach { it.cancel() }
+                            replacementJobs.clear()
+                            replacementReaders.clear()
+                            readerPins.clear()
+                            readerPinsRequested.clear()
+                            readersRemoved.clear()
+                            waitingForReader.clear()
+                            readerSession = current
+                            readAlongReady.value = false
+                        }
+                        readAlongSupported = current.isLoggedIn && discovered.discoveryBaseUrl == current.serverUrl &&
+                            discovered.readAlong
+                        republish()
+                        readAlongReady.value = readAlongSupported && readerNetworkAllowed
+                    }
                     val identity = cacheIdentities.advertisedForServer(current.serverUrl, discovered)
                     if (current.isLoggedIn) adoptServerIdentity(identity) else pendingMigration = null
                 }
+        }
+        // A non-Media3 transfer has to enforce the same policy itself, including after a
+        // network handoff. Default to the restrictive setting until preferences are available.
+        scope.launch {
+            combine(downloadPrefs.onStart { emit(DownloadPrefs()) }, readerNetworkUnmetered) { prefs, unmetered ->
+                unmetered != null && (!prefs.wifiOnly || unmetered)
+            }.distinctUntilChanged().collect { allowed ->
+                synchronized(readerPinLock) {
+                    readerNetworkAllowed = allowed
+                    readAlongReady.value = readAlongSupported && allowed
+                }
+            }
         }
         // Sign-out and a 401 delete every pinned document but keep the audio, and a download queued
         // before discovery resolved was never pinned at all (#447): pin whatever is on the list once
@@ -393,14 +432,20 @@ class OfflineDownloads(
                 .collect { (ready, downloads) ->
                     synchronized(readerPinLock) {
                         if (!ready) {
+                            readerPins.forEach { (id, job) ->
+                                if (job.isActive) {
+                                    job.cancel()
+                                    waitingForReader += id
+                                }
+                            }
                             readerPinsRequested.clear()
                             return@collect
                         }
                         val present = downloads.filterValues {
                             it.state != ChapterDownloadState.Failed && it.state != ChapterDownloadState.Removing
                         }.keys.mapNotNullTo(mutableSetOf()) { TtsRoadMediaIds.chapterId(it) }
-                        readerPinsRequested.retainAll(present)
-                        (present - readerPinsRequested).forEach(::pinReadAlongFor)
+                        readerPinsRequested.retainAll(present + waitingForReader)
+                        (present + waitingForReader - readerPinsRequested - readersRemoved).forEach(::pinReadAlongFor)
                     }
                 }
         }
@@ -532,23 +577,98 @@ class OfflineDownloads(
             }
         } else emptySet()
         val request = spec.copy(id = requestIdFor(spec.chapterId, identity)).toDownloadRequest(hash, invalidationKeys)
-        // A replacement re-pins rather than unpinning: the chapter stays downloaded throughout, so
-        // its read-along document must stay held while the new audio bytes arrive.
+        // Keep the original text and cues paired until Media3 actually starts a replacement.
         synchronized(readerPinLock) {
             // Asked for again: an earlier deletion must not keep the migration from moving it, and a
             // rekey retained for it must not later overwrite it. Dropped only once the add went out.
             identityMigration.restore(request.id, retainedScope()) { send(request, queueWhenRefused) }
-            chapter.resolvedChapterId.takeIf { it > 0 }?.let(::pinReadAlongFor)
+            if (serverUrl == readerSession.serverUrl && readerSession.isLoggedIn) {
+                val id = spec.chapterId
+                readersRemoved -= id
+                if (hash == null) pinReadAlongFor(id) else readerReplacement(id, hash, completed = false)
+            }
         }
     }
 
+    /** Called under readerPinLock. Keep a request made before the first index callback, too. */
     private fun pinReadAlongFor(chapterId: Int) {
-        if (!readAlongSupported) return
+        if (chapterId in readersRemoved || replacementReaders[chapterId]?.second == false) return
+        if (!readAlongReady.value || replacementJobs[chapterId]?.isActive == true) {
+            waitingForReader += chapterId
+            return
+        }
+        waitingForReader -= chapterId
         readerPinsRequested += chapterId
         readerPins.remove(chapterId)?.cancel()
-        val job = scope.launch(start = CoroutineStart.LAZY) { runCatching { pinReadAlong(chapterId) } }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val current = coroutineContext[Job]
+            // Give brief interruptions a second chance. A persisting failure is also retried
+            // when the network returns, without resubmitting the audio download.
+            repeat(2) { attempt ->
+                if (attempt > 0) delay(30_000)
+                val held = try {
+                    pinReadAlong(chapterId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                synchronized(readerPinLock) {
+                    if (readerPins[chapterId] !== current) return@launch
+                    if (held) {
+                        waitingForReader -= chapterId
+                        return@launch
+                    }
+                    waitingForReader += chapterId
+                }
+            }
+        }
         readerPins[chapterId] = job
         job.start()
+    }
+
+    /** The transition retires stale cues even with downloads paused or the network unavailable. */
+    private fun readerReplacement(chapterId: Int, hash: String, completed: Boolean) {
+        val session = readerSession
+        if (!session.isLoggedIn || chapterId in readersRemoved) return
+        val version = hash to completed
+        if (replacementReaders[chapterId] == version) return
+        replacementReaders[chapterId] = version
+        readerPins.remove(chapterId)?.cancel()
+        waitingForReader -= chapterId
+        readerPinsRequested -= chapterId
+        replacementJobs.remove(chapterId)?.cancel()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                readerRecordingChanged(session, chapterId, hash, completed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                synchronized(readerPinLock) {
+                    if (replacementJobs[chapterId] === coroutineContext[Job]) {
+                        replacementJobs.remove(chapterId)
+                        replacementReaders.remove(chapterId)
+                    }
+                }
+                return@launch
+            }
+            synchronized(readerPinLock) {
+                if (replacementJobs[chapterId] !== coroutineContext[Job]) return@launch
+                replacementJobs.remove(chapterId)
+                if (completed) pinReadAlongFor(chapterId)
+            }
+        }
+        replacementJobs[chapterId] = job
+        job.start()
+    }
+
+    private fun removeReader(chapterId: Int) {
+        readersRemoved += chapterId
+        waitingForReader -= chapterId
+        readerPins.remove(chapterId)?.cancel()
+        replacementJobs.remove(chapterId)?.cancel()
+        replacementReaders.remove(chapterId)
+        unpinReadAlong(chapterId)
     }
 
     /** Queue several chapters in one go — the fiction header's "download next N". */
@@ -650,8 +770,7 @@ class OfflineDownloads(
                 )
             }
             if (!removed) return false
-            readerPins.remove(chapterId)?.cancel()
-            unpinReadAlong(chapterId)
+            removeReader(chapterId)
         }
         return true
     }
@@ -665,13 +784,11 @@ class OfflineDownloads(
      */
     fun removeAll(): Boolean {
         synchronized(readerPinLock) {
-            val chapterIds = readerPins.keys + rows.values.mapNotNull { it.chapterId }
+            val chapterIds = readerPins.keys + rows.values.mapNotNull { it.chapterId } + waitingForReader + replacementReaders.keys
             // Global, like the remove-all command and the cache sweep below: every server's retained
             // rekeys go too, or one stranded on another server would re-download what was deleted.
             if (!identityMigration.forgetAll { sendRemoveAllDownloads() }) return false
-            readerPins.values.forEach { it.cancel() }
-            readerPins.clear()
-            chapterIds.forEach(unpinReadAlong)
+            chapterIds.forEach(::removeReader)
             forgetAllAudioHashes()
         }
         scope.launch(Dispatchers.IO) {
@@ -949,6 +1066,17 @@ class OfflineDownloads(
             visible[TtsRoadMediaIds.chapter(chapterId)] = row.download
         }
         visibleRequestIds = ids
+        synchronized(readerPinLock) {
+            // Covers a cold index read that finished before session discovery, and a later
+            // switch back to a server whose replacement finished while another was active.
+            ids.forEach { (id, requestId) ->
+                val row = rows[requestId] ?: return@forEach
+                val hash = row.recordingHash ?: return@forEach
+                if (id !in replacementReaders && row.download.state != ChapterDownloadState.Removing) {
+                    readerReplacement(id, hash, completed = row.download.state != ChapterDownloadState.Queued)
+                }
+            }
+        }
         _downloads.value = visible
         // Before scoping every download had a bare id, so a legacy hash is the bare row owner's.
         audioHashScope(activeHashScope(), ids.filterValues { !isScopedDownloadId(it) }.keys)
@@ -1020,7 +1148,7 @@ class OfflineDownloads(
         return cacheIdentities.rememberedForServer(address) ?: cacheIdentities.fallbackForServer(address)
     }
 
-    private fun recordReplacement(download: Download) {
+    internal fun recordReplacement(download: Download) {
         val ids = decodeDownloadIds(download.request.data)
         val hash = ids?.replacementHash
         when {
@@ -1028,8 +1156,26 @@ class OfflineDownloads(
             download.state == Download.STATE_COMPLETED -> {
                 unfinishedReplacementDownloads.remove(download.request.id)
                 replacementCompleted(hashScopeFor(download.request), ids.chapterId, hash)
+                synchronized(readerPinLock) {
+                    retireReplacedReader(download.request, ids.chapterId, hash)
+                }
             }
-            download.state != Download.STATE_REMOVING -> unfinishedReplacementDownloads.add(download.request.id)
+            download.state != Download.STATE_REMOVING -> {
+                unfinishedReplacementDownloads.add(download.request.id)
+                // The downloader clears the old bytes before it fetches, so playback streams the new
+                // recording from here on, even if the transfer then fails.
+                if (download.state == Download.STATE_DOWNLOADING || download.state == Download.STATE_FAILED) {
+                    synchronized(readerPinLock) { retireReplacedReader(download.request, ids.chapterId, hash) }
+                }
+            }
+        }
+    }
+
+    /** The index can replay an older request while a newer recording is pending. Only a match counts. */
+    private fun retireReplacedReader(request: DownloadRequest, chapterId: Int, hash: String) {
+        val pending = replacementReaders[chapterId]?.takeUnless { it.second }
+        if ((pending == null || pending.first == hash) && ownedByActiveServer(request)) {
+            readerReplacement(chapterId, hash, completed = true)
         }
     }
 
@@ -1038,6 +1184,7 @@ class OfflineDownloads(
         chapterId = decodeDownloadIds(request.data)?.chapterId ?: chapterIdOfDownload(request.id),
         owner = request.ownerIdentity(),
         uri = request.uri.toString(),
+        recordingHash = decodeDownloadIds(request.data)?.replacementHash,
     )
 
     private fun DownloadRequest.ownerIdentity(): String? = customCacheKey?.let(DownloadCacheKeys::identityOf)

@@ -6,11 +6,13 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.offline.ProgressiveDownloader
 import dk.perspektiva.ttsroad.data.AudioInfo
 import dk.perspektiva.ttsroad.data.ChapterSummary
+import dk.perspektiva.ttsroad.data.DownloadPrefs
 import dk.perspektiva.ttsroad.data.LoginResponse
 import dk.perspektiva.ttsroad.data.ReadAlongFileStore
 import dk.perspektiva.ttsroad.data.ServerCapabilities
@@ -27,8 +29,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -66,6 +69,8 @@ class OfflineReaderPinLifecycleTest {
     private val release = CountDownLatch(1)
     private val results = mutableListOf<CompletableDeferred<Boolean>>()
     private val capabilities = MutableStateFlow(ServerCapabilities(readAlong = true))
+    private val network = MutableStateFlow<Boolean?>(true)
+    private val preferences = MutableStateFlow(DownloadPrefs())
     private val session = MutableStateFlow(SessionState())
     private val context get() = RuntimeEnvironment.getApplication()
 
@@ -107,7 +112,9 @@ class OfflineReaderPinLifecycleTest {
         context = context,
         tokenStore = TokenStore(context),
         capabilities = capabilities,
-        downloadPrefs = emptyFlow(),
+        downloadPrefs = preferences,
+        readerNetworkUnmetered = network,
+        readerRecordingChanged = repository::readerRecordingChanged,
         pinReadAlong = { chapterId ->
             val result = CompletableDeferred<Boolean>()
             synchronized(results) { results += result }
@@ -146,6 +153,7 @@ class OfflineReaderPinLifecycleTest {
     """.trimIndent()
 
     private suspend fun result(index: Int = 0): Boolean = withTimeout(10_000) {
+        while (synchronized(results) { results.size } <= index) delay(5)
         synchronized(results) { results[index] }.await()
     }
 
@@ -501,7 +509,9 @@ class OfflineReaderPinLifecycleTest {
         downloads.download(chapter(), server.url("/").toString(), replaceExisting = true)
         val replacement = requireNotNull(nextService().getParcelableExtra("download_request", DownloadRequest::class.java))
         assertEquals("replacement-hash", decodeDownloadIds(replacement.data)?.replacementHash)
-        assertTrue(result(1))
+        withTimeout(5_000) { repository.readerRecordings.first { it[10]?.completed == false } }
+        assertEquals("Original text.", repository.readAlong(10)?.text)
+        assertEquals(1, synchronized(results) { results.size })
 
         assertTrue(unpinned.isEmpty())
         assertEquals(1, server.requestCount)
@@ -511,7 +521,7 @@ class OfflineReaderPinLifecycleTest {
     }
 
     @Test
-    fun `a replacement issued while the first pin is in flight keeps its own pin`() = runBlocking {
+    fun `a replacement issued while the first pin is in flight pins only after completion`() = runBlocking {
         deferFirstResponse()
         val downloads = createDownloads(ignoreCancellation = true, replacementHash = { "replacement-hash" })
         downloads.download(chapter(), server.url("/").toString())
@@ -519,7 +529,10 @@ class OfflineReaderPinLifecycleTest {
         awaitReaderRequest()
 
         downloads.download(chapter(), server.url("/").toString(), replaceExisting = true)
-        nextService()
+        val replacement = requireNotNull(nextService().getParcelableExtra("download_request", DownloadRequest::class.java))
+        withTimeout(5_000) { repository.readerRecordings.first { it[10]?.completed == false } }
+        assertEquals(1, server.requestCount)
+        downloads.recordReplacement(completed(replacement))
         assertTrue(result(1))
         release.countDown()
 
@@ -527,6 +540,206 @@ class OfflineReaderPinLifecycleTest {
         val restarted = ReadAlongFileStore(directory)
         assertTrue(restarted.isPinned(10))
         assertEquals("New intent.", restarted.read(10)?.response?.text)
+    }
+
+    private fun completed(request: DownloadRequest) =
+        Download(request, Download.STATE_COMPLETED, 0, 0, 4_000L, 0, Download.FAILURE_REASON_NONE)
+
+    @Test
+    fun `wifi policy defers text and retries after a transient failure without repeating audio`() = runBlocking {
+        network.value = false
+        val downloads = createDownloads()
+        downloads.download(chapter(), session.value.serverUrl)
+        nextService()
+        assertTrue(results.isEmpty())
+        server.enqueue(MockResponse().setResponseCode(503))
+        network.value = true
+        assertFalse(result())
+        network.value = null
+        network.value = false
+        assertEquals(1, synchronized(results) { results.size })
+        server.enqueue(MockResponse().setBody(body("On Wi-Fi.")))
+        network.value = true
+        assertTrue(result(1))
+        assertEquals("On Wi-Fi.", ReadAlongFileStore(directory).read(10)?.response?.text)
+        assertNull(shadowOf(context).nextStartedService)
+    }
+
+    @Test
+    fun `mobile data opt in starts waiting text but never resurrects a removed chapter`() = runBlocking {
+        network.value = false
+        val downloads = createDownloads()
+        downloads.download(chapter(), session.value.serverUrl)
+        downloads.download(chapter(id = 11), session.value.serverUrl)
+        nextService()
+        nextService()
+        assertTrue(results.isEmpty())
+        downloads.remove(11)
+        nextService()
+        server.enqueue(MockResponse().setBody(body()))
+        preferences.value = DownloadPrefs(wifiOnly = false)
+        assertTrue(result())
+        assertEquals(1, synchronized(results) { results.size })
+        assertNull(disk.read(11))
+    }
+
+    @Test
+    fun `recording completion replaces pinned and memory cues before a cold offline opening`() = runBlocking {
+        val downloads = createDownloads(replacementHash = { "new-audio" })
+        server.enqueue(MockResponse().setBody(body("Old narrator.")))
+        downloads.download(chapter(), session.value.serverUrl)
+        nextService()
+        assertTrue(result())
+        assertEquals("Old narrator.", repository.localReadAlong(10, session.value)?.text)
+        awaitReaderRequest()
+
+        downloads.download(chapter(), session.value.serverUrl, replaceExisting = true)
+        val replacement = requireNotNull(nextService().getParcelableExtra("download_request", DownloadRequest::class.java))
+        withTimeout(5_000) { repository.readerRecordings.first { it[10]?.completed == false } }
+        assertEquals("Old narrator.", repository.readAlong(10)?.text)
+        assertEquals(1, server.requestCount)
+        server.enqueue(MockResponse().setBody(body("New narrator.")))
+        downloads.recordReplacement(completed(replacement))
+        assertTrue(result(1))
+        val restarted = TtsRoadRepository(sessionStore(), readAlongStore = ReadAlongFileStore(directory))
+        val fresh = requireNotNull(restarted.localReadAlong(10, session.value))
+        assertEquals("New narrator.", fresh.text)
+        assertTrue(fresh.hasTimings)
+        assertEquals(fresh, repository.loadedReadAlong(10))
+        assertEquals(fresh, repository.localReadAlong(10, session.value))
+        assertEquals("new-audio", disk.read(10)?.recordingHash)
+        assertTrue(disk.isPinned(10))
+        downloads.recordReplacement(completed(replacement))
+        assertEquals(2, server.requestCount)
+    }
+
+    private fun inState(request: DownloadRequest, state: Int) = Download(
+        request, state, 0, 0, 4_000L, 0,
+        if (state == Download.STATE_FAILED) Download.FAILURE_REASON_UNKNOWN else Download.FAILURE_REASON_NONE,
+    )
+
+    @Test
+    fun `a replacement that started retires old timing even if it then fails and is queued again`() = runBlocking {
+        for (state in listOf(Download.STATE_DOWNLOADING, Download.STATE_FAILED)) {
+            val id = 20 + state
+            val downloads = createDownloads(replacementHash = { "new-audio" })
+            val first = synchronized(results) { results.size }
+            server.enqueue(MockResponse().setBody(body("Old narrator.", id)))
+            downloads.download(chapter(id = id), session.value.serverUrl)
+            nextService()
+            assertTrue(result(first))
+            downloads.download(chapter(id = id), session.value.serverUrl, replaceExisting = true)
+            val replacement = requireNotNull(nextService().getParcelableExtra("download_request", DownloadRequest::class.java))
+            withTimeout(5_000) { repository.readerRecordings.first { it[id]?.completed == false } }
+            assertTrue(repository.readAlong(id)?.hasTimings == true)
+
+            server.enqueue(MockResponse().setResponseCode(500))
+            downloads.recordReplacement(inState(replacement, state))
+            assertFalse(result(first + 1))
+            assertFalse(requireNotNull(repository.localReadAlong(id, session.value)).hasTimings)
+
+            // After a restart the row is queued again, but its old audio is still gone.
+            val restarted = TtsRoadRepository(sessionStore(), readAlongStore = ReadAlongFileStore(directory))
+            restarted.readerRecordingChanged(session.value, id, "new-audio", completed = false)
+            assertTrue(requireNotNull(restarted.readerRecordings.value[id]).completed)
+            server.enqueue(MockResponse().setBody(body("New narrator.", id)))
+            assertEquals("New narrator.", restarted.readAlong(id)?.text)
+            assertTrue(restarted.localReadAlong(id, session.value)?.hasTimings == true)
+            downloads.closeWithoutManagerForTest()
+        }
+    }
+
+    @Test
+    fun `a queued replacement with no saved text shows the server text without its timing`() = runBlocking {
+        repository.readerRecordingChanged(session.value, 10, "new-audio", completed = false)
+        server.enqueue(MockResponse().setBody(body("New narrator.")))
+        val shown = requireNotNull(repository.readAlong(10))
+        assertEquals("New narrator.", shown.text)
+        assertFalse(shown.hasTimings)
+        assertNull(repository.loadedReadAlong(10))
+        assertNull(disk.read(10))
+    }
+
+    @Test
+    fun `a later successful retry tells an open reader that new text was saved`() = runBlocking {
+        repository.readerRecordingChanged(session.value, 10, "new-audio", completed = true)
+        val before = repository.readerRecordings.value[10]
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertFalse(repository.pinReadAlong(10))
+        assertEquals(before, repository.readerRecordings.value[10])
+        server.enqueue(MockResponse().setBody(body("New narrator.")))
+        assertTrue(repository.pinReadAlong(10))
+        val after = repository.readerRecordings.value[10]
+        assertFalse(before == after)
+        // The index can replay the same completion without discarding the saved text.
+        repository.readerRecordingChanged(session.value, 10, "new-audio", completed = true)
+        assertEquals(after, repository.readerRecordings.value[10])
+    }
+
+    @Test
+    fun `a newer server recording cannot replace the timing saved with downloaded audio`() = runBlocking {
+        server.enqueue(MockResponse().setBody(body("Downloaded narrator.")).setHeader("ETag", "\"old\""))
+        assertTrue(repository.pinReadAlong(10))
+        server.enqueue(MockResponse().setBody(body("Newer narrator.")).setHeader("ETag", "\"new\""))
+        val shown = requireNotNull(repository.readAlong(10))
+        assertEquals("Downloaded narrator.", shown.text)
+        assertTrue(shown.hasTimings)
+        assertEquals("Downloaded narrator.", disk.read(10)?.response?.text)
+        assertEquals("\"old\"", disk.read(10)?.etag)
+    }
+
+    @Test
+    fun `a delayed completion cannot displace a newer pending recording`() = runBlocking {
+        var hash = "earlier"
+        val downloads = createDownloads(replacementHash = { hash })
+        downloads.download(chapter(), session.value.serverUrl, replaceExisting = true)
+        val earlier = requireNotNull(nextService().getParcelableExtra("download_request", DownloadRequest::class.java))
+        withTimeout(5_000) { repository.readerRecordings.first { it[10]?.hash == hash } }
+
+        hash = "current"
+        downloads.download(chapter(), session.value.serverUrl, replaceExisting = true)
+        val current = requireNotNull(nextService().getParcelableExtra("download_request", DownloadRequest::class.java))
+        withTimeout(5_000) { repository.readerRecordings.first { it[10]?.hash == hash } }
+
+        server.enqueue(MockResponse().setBody(body("Current text.")))
+        downloads.recordReplacement(completed(earlier))
+        assertEquals(hash, repository.readerRecordings.value[10]?.hash)
+        assertFalse(requireNotNull(repository.readerRecordings.value[10]).completed)
+        downloads.recordReplacement(completed(current))
+        assertTrue(result())
+        assertEquals("current", disk.read(10)?.recordingHash)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `failed transcript refresh retains text without stale timing across restart until wifi returns`() = runBlocking {
+        val downloads = createDownloads(replacementHash = { "new-audio" })
+        server.enqueue(MockResponse().setBody(body("Old narrator.")).setHeader("ETag", "\"old\""))
+        downloads.download(chapter(), session.value.serverUrl)
+        nextService()
+        assertTrue(result())
+        assertTrue(repository.localReadAlong(10, session.value)?.hasTimings == true)
+        awaitReaderRequest()
+        downloads.download(chapter(), session.value.serverUrl, replaceExisting = true)
+        val replacement = requireNotNull(nextService().getParcelableExtra("download_request", DownloadRequest::class.java))
+        server.enqueue(MockResponse().setResponseCode(500))
+        downloads.recordReplacement(completed(replacement))
+        assertFalse(result(1))
+        assertNull(server.takeRequest(5, SECONDS)?.getHeader("If-None-Match"))
+        val restarted = TtsRoadRepository(sessionStore(), readAlongStore = ReadAlongFileStore(directory))
+        val offline = requireNotNull(restarted.localReadAlong(10, session.value))
+        assertEquals("Old narrator.", offline.text)
+        assertFalse(offline.hasTimings)
+        assertEquals(offline, repository.loadedReadAlong(10))
+        assertEquals(offline, repository.localReadAlong(10, session.value))
+        assertTrue(disk.read(10)?.needsRefresh == true)
+        network.value = false
+        server.enqueue(MockResponse().setBody(body("New narrator.")))
+        network.value = true
+        assertTrue(result(2))
+        assertEquals("New narrator.", repository.loadedReadAlong(10)?.text)
+        assertTrue(repository.loadedReadAlong(10)?.hasTimings == true)
+        assertTrue(disk.read(10)?.needsRefresh == false)
     }
 
     @Test

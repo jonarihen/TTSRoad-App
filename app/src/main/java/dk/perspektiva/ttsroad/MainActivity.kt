@@ -132,6 +132,7 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
@@ -140,6 +141,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -810,6 +812,11 @@ internal fun MainScaffold(
     discoveryFinished: Boolean = true,
 ) {
     val context = LocalContext.current
+    suspend fun playSavedMoment(target: HistorySnapshot): String? {
+        val error = jumpToSnapshot(context, target, playbackController, repository, session)
+        if (error == null && session.isSameSession(repository.currentSession())) onScreenChange(AppScreen.Player)
+        return error
+    }
     // Chapters playback went on to finish after the moment just jumped back to, by fiction (#342).
     // Held here rather than by the player so it outlives a trip away from the player and back:
     // the jump-back sheet raises it and the player answers it whenever it is next on screen
@@ -1007,6 +1014,7 @@ internal fun MainScaffold(
                         NewChapterNotifier(context).removeNotices(session, ids, fictionId = screen.fiction.id)
                         newChapters.refreshRequest++
                     },
+                    onPlayMoment = ::playSavedMoment,
                     repository = repository,
                     playbackController = playbackController,
                     isAdmin = session.isAdmin,
@@ -1036,6 +1044,7 @@ internal fun MainScaffold(
                 AppScreen.Player -> PlayerScreen(
                     padding = padding,
                     session = session,
+                    repository = repository,
                     playerState = playerState,
                     playbackController = playbackController,
                     skipIntervalMs = skipIntervalMs,
@@ -1050,6 +1059,7 @@ internal fun MainScaffold(
 
                 is AppScreen.Reader -> ReaderScreen(
                     padding = padding,
+                    session = session,
                     screen = screen,
                     playerState = playerState,
                     playbackController = playbackController,
@@ -1085,13 +1095,17 @@ internal fun MainScaffold(
 
                 AppScreen.Bookmarks -> BookmarksScreen(
                     padding = padding,
+                    onPlay = ::playSavedMoment,
                     repository = repository,
+                    session = session,
                     onOpenReader = { onScreenChange(it) },
                 )
 
                 AppScreen.PronunciationReports -> PronunciationReportsScreen(
                     padding = padding,
+                    onPlay = ::playSavedMoment,
                     repository = repository,
+                    session = session,
                     onOpenReader = { onScreenChange(it) },
                 )
 
@@ -1433,6 +1447,7 @@ private fun FictionScreen(
     fiction: FictionSummary,
     session: SessionState,
     onBookNoticesChanged: () -> Unit,
+    onPlayMoment: PlaySavedMoment,
     repository: TtsRoadRepository,
     playbackController: PlaybackController,
     isAdmin: Boolean = false,
@@ -1739,9 +1754,9 @@ private fun FictionScreen(
 
     /** Both deletion routes must retire the book before returning to the shelves. */
     fun bookDeleted(ending: BookEnding? = null) {
+        onBookNoticesChanged()
         cache.removeFiction(fiction.id, session, ending)
         playbackController.fictionDeleted(fiction.id, session)
-        onBookNoticesChanged()
         onDeleted()
     }
 
@@ -1770,8 +1785,8 @@ private fun FictionScreen(
                 if (stoppedPlayback(playerState.fictionId, fiction.id, removed = false) == StoppedPlayback.Pause) {
                     playbackController.pause()
                 }
-                cache.applyFollowing(fiction.id, response.following, choice.ending)
                 onBookNoticesChanged()
+                cache.applyFollowing(fiction.id, response.following, choice.ending)
                 // Shown at once, then replaced by the server's own record of it.
                 huntMemory = HuntMemory(
                     feedback = HuntFeedback(
@@ -2125,13 +2140,14 @@ private fun FictionScreen(
                             Spacer(modifier = Modifier.height(16.dp))
                             FictionBookmarksSection(
                                 bookmarks = fictionBookmarks,
-                                // Read-along is where a bookmark leads: the point of marking a line
-                                // is going back to read it. Same gate the Settings list uses.
+                                fictionId = fiction.id,
+                                onPlay = onPlayMoment,
                                 onOpen = if (capabilities.readAlong) {
                                     { bookmark ->
                                         onOpenReader(
                                             AppScreen.Reader(
                                                 chapterId = bookmark.chapterId,
+                                                savedPositionMs = savedMillis(bookmark.positionSeconds),
                                                 title = bookmark.chapterTitle
                                                     ?: bookmark.resolvedLabel,
                                             ),
@@ -3083,7 +3099,7 @@ private fun PlayerTitleBlock(
  *   nothing marked looks exactly as it did.
  */
 @Composable
-private fun BookmarkMarkerLane(markers: List<BookmarkMarker>, onSeek: (Long) -> Unit) {
+internal fun BookmarkMarkerLane(markers: List<BookmarkMarker>, onSeek: (Long) -> Unit) {
     if (markers.isEmpty()) return
     // The tap has to be resolved against the bar's own width, which is only known once measured.
     BoxWithConstraints(
@@ -3108,8 +3124,16 @@ private fun BookmarkMarkerLane(markers: List<BookmarkMarker>, onSeek: (Long) -> 
                 }
                 // One description for the lane rather than one per mark: the marks overlap at a
                 // finger's width, so per-mark nodes would be a set of targets a screen reader user
-                // could not separate. The list in Settings is the accessible route to a given mark.
+                // could not separate. Each named action still seeks to the exact saved position.
                 .semantics {
+                    customActions = markers.mapIndexed { index, marker ->
+                        CustomAccessibilityAction(
+                            label = "Seek to bookmark ${index + 1} at ${formatDuration(marker.positionMs)}, ${marker.label}",
+                        ) {
+                            onSeek(marker.positionMs)
+                            true
+                        }
+                    }
                     contentDescription = if (markers.size == 1) {
                         "1 bookmark in this chapter"
                     } else {
@@ -3502,6 +3526,7 @@ internal fun PlayerScreenBody(
 private fun PlayerScreen(
     padding: PaddingValues,
     session: SessionState,
+    repository: TtsRoadRepository,
     playerState: PlayerUiState,
     playbackController: PlaybackController,
     skipIntervalMs: Long,
@@ -3515,7 +3540,6 @@ private fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val repository = remember { ServiceLocator.repository(context) }
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
     // Only the chapter id is known here — the player has no chapter row, so whether this one has
     // timings is settled by the document once the reader loads it.
@@ -3553,7 +3577,7 @@ private fun PlayerScreen(
         historyLoading = true
         historyError = null
         try {
-            remoteBreadcrumbs = repository.breadcrumbs().orEmpty().mapNotNull { breadcrumbSnapshot(it) }
+            remoteBreadcrumbs = repository.breadcrumbs(owner = session).orEmpty().mapNotNull { breadcrumbSnapshot(it) }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -3662,56 +3686,55 @@ private fun PlayerScreen(
             }
         },
         onBookmark = {
-            val chapterId = playingChapterId ?: return@PlayerScreenBody
+            val moment = playbackController.captureMoment(session)
+            if (moment == null) {
+                actionFeedback = PlayerActionFeedback("No chapter to bookmark", danger = true)
+                return@PlayerScreenBody
+            }
             scope.launch {
-                // Deliberately does not touch playback: marking a line worth keeping is
-                // something you do *while* listening.
-                actionFeedback = runCatching {
-                    repository.createBookmark(
-                        chapterId = chapterId,
-                        positionSeconds = playerState.positionMs / 1000.0,
-                        label = playerState.title.takeIf { it.isNotBlank() },
-                    )
-                }.fold(
-                    onSuccess = {
-                        bookmarkWrites++
-                        PlayerActionFeedback("Bookmarked at ${formatDuration(playerState.positionMs)}")
-                    },
-                    onFailure = { PlayerActionFeedback("Could not save the bookmark", danger = true) },
-                )
+                actionFeedback = try {
+                    checkNotNull(repository.createBookmark(
+                        chapterId = moment.chapterId,
+                        positionSeconds = moment.positionSeconds,
+                        label = moment.title,
+                        owner = session,
+                    ))
+                    bookmarkWrites++
+                    PlayerActionFeedback("Bookmarked at ${formatDuration(moment.positionMs)}")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    PlayerActionFeedback(error.userMessage("Could not save the bookmark"), danger = true)
+                }
             }
         },
         onReportPronunciation = {
-            val chapterId = playingChapterId ?: return@PlayerScreenBody
-            // Captured here, off the state the screen is already drawing, so the report lands where
-            // the tap did rather than wherever the round trip finished. The word comes from the
-            // read-along document only if one is already in memory — usually it is not, and the
-            // contract is explicit that a report without one is still worth filing.
-            val positionMs = playerState.positionMs
-            val positionSeconds = positionMs / 1000.0
+            val moment = playbackController.captureMoment(session)
+            if (moment == null) {
+                actionFeedback = PlayerActionFeedback("No chapter to report", danger = true)
+                return@PlayerScreenBody
+            }
+            val word = pronunciationWordAt(
+                repository.memoryReadAlong(moment.chapterId, session), moment.positionSeconds,
+            )
             scope.launch {
-                val word = pronunciationWordAt(
-                    document = repository.loadedReadAlong(chapterId),
-                    positionSeconds = positionSeconds,
-                )
-                // Playback is untouched, exactly as for a bookmark: you flag a mispronunciation
-                // because you are still listening to the sentence after it.
                 val outcome = pronunciationReportOutcomeFor(
                     runCatching {
                         repository.createPronunciationReport(
-                            chapterId = chapterId,
-                            positionSeconds = positionSeconds,
-                            fictionId = playerState.fictionId,
+                            chapterId = moment.chapterId,
+                            positionSeconds = moment.positionSeconds,
+                            fictionId = moment.fictionId,
                             word = word,
+                            owner = session,
                         )
-                    },
+                    }.onFailure { if (it is CancellationException) throw it },
                 )
                 actionFeedback = when (outcome) {
                     PronunciationReportOutcome.Filed -> PlayerActionFeedback(
                         if (word == null) {
-                            "Reported at ${formatDuration(positionMs)}"
+                            "Reported at ${formatDuration(moment.positionMs)}"
                         } else {
-                            "Reported \"$word\" at ${formatDuration(positionMs)}"
+                            "Reported \"$word\" at ${formatDuration(moment.positionMs)}"
                         },
                     )
                     else -> PlayerActionFeedback(outcome.message, danger = true)
@@ -3957,7 +3980,7 @@ private fun PlayerScreen(
             jumpError = null
             scope.launch {
                 val failure = jumpBackAndOffer(snap, history, onUnmarkOffer) {
-                    jumpToSnapshot(context, it, playbackController, repository)
+                    jumpToSnapshot(context, it, playbackController, repository, session)
                 }
                 jumping = false
                 if (failure == null) {
@@ -4107,19 +4130,20 @@ private suspend fun jumpToSnapshot(
     snap: HistorySnapshot,
     playbackController: PlaybackController,
     repository: TtsRoadRepository,
+    session: SessionState,
 ): String? {
+    if (!session.isSameSession(repository.currentSession())) return "Sign-in changed. Open the list again."
     val connected = context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null
     return jumpBackTo(
         snap,
-        seekInQueue = playbackController::seekToMediaId,
+        seekInQueue = { mediaId, positionMs -> playbackController.seekToMediaId(mediaId, positionMs, session) },
         connected = connected,
         reload = { target ->
-            val session = repository.currentSession()
             val local = ServiceLocator.libraryCache(context)
             val plan = reloadMoment(
                 target = target,
                 connected = connected,
-                load = { repository.chapters(it, playableOnly = false) },
+                load = { repository.chapters(it, playableOnly = false, asSession = session) },
                 saved = { local.savedBooks(session, listOf(it)).singleOrNull() },
                 downloads = {
                     val index = ServiceLocator.offlineDownloads(context).downloads
@@ -5531,7 +5555,9 @@ internal fun SettingsScreen(
 @Composable
 private fun BookmarksScreen(
     padding: PaddingValues,
+    onPlay: PlaySavedMoment,
     repository: TtsRoadRepository,
+    session: SessionState,
     onOpenReader: (AppScreen.Reader) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -5581,13 +5607,13 @@ private fun BookmarksScreen(
                 loaded.forEach { bookmark ->
                     BookmarkCard(
                         bookmark = bookmark,
-                        // Read-along is where a bookmark actually leads: the point of marking a
-                        // line is going back to read it.
+                        onPlay = onPlay,
                         onOpen = if (capabilities.readAlong && bookmark.chapterId > 0) {
                             {
                                 onOpenReader(
                                     AppScreen.Reader(
                                         chapterId = bookmark.chapterId,
+                                        savedPositionMs = savedMillis(bookmark.positionSeconds),
                                         title = bookmark.chapterTitle ?: bookmark.resolvedLabel,
                                     ),
                                 )
@@ -5617,7 +5643,7 @@ private fun BookmarksScreen(
             onConfirm = {
                 confirmDelete = null
                 requests.write("Could not delete the bookmark", after = ::load) {
-                    check(repository.deleteBookmark(bookmark.id)) { "Bookmarks are unavailable." }
+                    check(repository.deleteBookmark(bookmark.id, owner = session)) { "Bookmarks are unavailable." }
                 }
             },
             onDismiss = { confirmDelete = null },
@@ -5626,8 +5652,9 @@ private fun BookmarksScreen(
 }
 
 @Composable
-private fun BookmarkCard(
+internal fun BookmarkCard(
     bookmark: Bookmark,
+    onPlay: PlaySavedMoment,
     onOpen: (() -> Unit)?,
     onDelete: (() -> Unit)?,
 ) {
@@ -5652,6 +5679,7 @@ private fun BookmarkCard(
                 bookmark.chapterNumber?.let { AarisTag(text = "Ch. ${chapterNumberLabel(it)}") }
             }
             bookmark.note?.let { MetaText(text = it, color = AarisColor.Dim) }
+            SavedMomentActions(bookmark.savedMoment(), onPlay, onOpen)
             if (onDelete != null) {
                 TextButton(onClick = onDelete) {
                     Text("Delete", color = AarisColor.Danger)
@@ -5677,7 +5705,9 @@ private fun BookmarkCard(
 @Composable
 private fun PronunciationReportsScreen(
     padding: PaddingValues,
+    onPlay: PlaySavedMoment,
     repository: TtsRoadRepository,
+    session: SessionState,
     onOpenReader: (AppScreen.Reader) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -5713,6 +5743,7 @@ private fun PronunciationReportsScreen(
             padding = padding,
             reports = if (includeResolved) loaded else loaded.filterNot { it.resolved },
             onDismissError = requests::dismiss,
+            onPlay = onPlay,
             isLoading = isLoading,
             error = error,
             includeResolved = includeResolved,
@@ -5730,6 +5761,7 @@ private fun PronunciationReportsScreen(
                     onOpenReader(
                         AppScreen.Reader(
                             chapterId = report.chapterId,
+                            savedPositionMs = savedMillis(report.positionSeconds),
                             title = report.chapterTitle ?: "Chapter",
                         ),
                     )
@@ -5751,7 +5783,7 @@ private fun PronunciationReportsScreen(
             onConfirm = {
                 confirmDelete = null
                 requests.write("Could not delete the report", after = ::load) {
-                    check(repository.deletePronunciationReport(report.id)) { "Reports are unavailable." }
+                    check(repository.deletePronunciationReport(report.id, owner = session)) { "Reports are unavailable." }
                 }
             },
             onDismiss = { confirmDelete = null },
@@ -5776,6 +5808,7 @@ internal fun PronunciationReportsBody(
     isBusy: Boolean,
     onSetIncludeResolved: (Boolean) -> Unit,
     onOpenReader: ((PronunciationReport) -> Unit)?,
+    onPlay: PlaySavedMoment? = null,
     onDelete: (PronunciationReport) -> Unit,
     onRefresh: () -> Unit,
     onDismissError: () -> Unit = {},
@@ -5809,6 +5842,7 @@ internal fun PronunciationReportsBody(
             reports.forEach { report ->
                 PronunciationReportCard(
                     report = report,
+                    onPlay = onPlay,
                     onOpen = onOpenReader?.takeIf { report.chapterId > 0 }?.let { open ->
                         { open(report) }
                     },
@@ -5834,8 +5868,9 @@ internal fun PronunciationReportsBody(
  * and nothing else, and that second is still the whole value of it.
  */
 @Composable
-private fun PronunciationReportCard(
+internal fun PronunciationReportCard(
     report: PronunciationReport,
+    onPlay: PlaySavedMoment?,
     onOpen: (() -> Unit)?,
     onDelete: (() -> Unit)?,
 ) {
@@ -5866,6 +5901,7 @@ private fun PronunciationReportCard(
                 }
             }
             report.note?.let { MetaText(text = it, color = AarisColor.Dim) }
+            SavedMomentActions(report.savedMoment(), onPlay, onOpen)
             if (onDelete != null) {
                 TextButton(onClick = onDelete) {
                     Text("Delete", color = AarisColor.Danger)
@@ -6636,8 +6672,10 @@ private fun chapterNumberLabel(number: Double): String = chapterNumberText(numbe
  * push the chapters off the screen entirely.
  */
 @Composable
-private fun FictionBookmarksSection(
+internal fun FictionBookmarksSection(
     bookmarks: List<Bookmark>,
+    fictionId: Int,
+    onPlay: PlaySavedMoment,
     onOpen: ((Bookmark) -> Unit)?,
 ) {
     var expanded by rememberSaveable(bookmarks.size) { mutableStateOf(false) }
@@ -6679,6 +6717,7 @@ private fun FictionBookmarksSection(
                             ?: formatDuration((bookmark.positionSeconds * 1000).toLong()),
                     ).joinToString("  ·  ")
                     MetaText(text = meta, color = AarisColor.Dim, maxLines = 1)
+                    SavedMomentActions(bookmark.savedMoment(fictionId), onPlay, onOpen?.let { open -> { open(bookmark) } })
                 }
             }
         }
@@ -9105,8 +9144,9 @@ internal fun EmptyCard(
  * re-arms the highlight and resets the scroll without any of them needing to know it happened.
  */
 @Composable
-private fun ReaderScreen(
+internal fun ReaderScreen(
     padding: PaddingValues,
+    session: SessionState,
     screen: AppScreen.Reader,
     playerState: PlayerUiState,
     playbackController: PlaybackController,
@@ -9131,15 +9171,25 @@ private fun ReaderScreen(
     var loading by remember(screen.chapterId) { mutableStateOf(true) }
     var reloadToken by remember(screen.chapterId) { mutableStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
+    // A background response can refine timing while someone is writing a note. Keep the
+    // selection whenever the underlying text is unchanged.
+    var passage by remember(screen.chapterId, document?.text) { mutableStateOf<ReaderPassage?>(null) }
 
-    LaunchedEffect(screen.chapterId, reloadToken) {
+    val recordings by repository.readerRecordings.collectAsStateWithLifecycle()
+    LaunchedEffect(screen.chapterId, reloadToken, session, recordings[screen.chapterId], capabilities.readAlong) {
         loading = true
         error = null
-        runCatching { repository.readAlong(screen.chapterId) }
-            .onSuccess { document = it }
-            // A 404 is not an error and never lands here: the repository answers it with null.
-            .onFailure { error = it.userMessage("Could not load the chapter text") }
-        loading = false
+        try {
+            document = repository.localReadAlong(screen.chapterId, session)
+            // While fresh data is loading, keep the same LazyListState and saved passage.
+            if (capabilities.readAlong) document = repository.readAlong(screen.chapterId, asSession = session)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.userMessage("Could not load the chapter text")
+        } finally {
+            loading = false
+        }
     }
 
     // Only highlight when this is the chapter actually playing. Opening the reader for a different
@@ -9152,18 +9202,21 @@ private fun ReaderScreen(
     // Seeded with whatever was playing when this entry was composed, which is what makes a reader
     // opened on an unrelated chapter stay there: it never matches, so it never follows. A re-target
     // recomposes this whole subtree under a new save key, and the seed matches again on the way in.
-    var followPlayback by rememberSaveable(screen.chapterId) { mutableStateOf(screen.searchOffset == null) }
+    var followPlayback by rememberSaveable(screen.chapterId, screen.searchOffset, screen.savedPositionMs) {
+        mutableStateOf(screen.searchOffset == null && screen.savedPositionMs == null)
+    }
     var previousPlayingChapterId by remember { mutableStateOf(playingChapterId) }
-    LaunchedEffect(playingChapterId) {
+    val modalOpen = showSettings || passage != null
+    LaunchedEffect(playingChapterId, modalOpen) {
+        if (modalOpen) return@LaunchedEffect
         val target = readerFollowTarget(
             readerChapterId = screen.chapterId,
             previousPlayingChapterId = previousPlayingChapterId,
             playingChapterId = playingChapterId,
+            following = followPlayback,
         )
         previousPlayingChapterId = playingChapterId
-        // A drag only pauses scrolling within this chapter. An opened search passage stays put
-        // until the listener chooses to follow.
-        if ((screen.searchOffset == null || followPlayback) && target != null) {
+        if (target != null) {
             // The queue row is where the id came from, so its title describes the same chapter.
             // Keep it as a fallback for documents without a title.
             onFollowChapter(
@@ -9186,6 +9239,17 @@ private fun ReaderScreen(
         val paragraph = loaded.paragraphForSearch(offset)
         if (paragraph >= 0) listState.scrollToItem(paragraphListIndex(paragraph))
         searchPositioned = true
+    }
+    var positioned by rememberSaveable(screen.chapterId, screen.savedPositionMs) { mutableStateOf(false) }
+    LaunchedEffect(document, screen.savedPositionMs) {
+        val loaded = document ?: return@LaunchedEffect
+        val time = screen.savedPositionMs ?: return@LaunchedEffect
+        if (positioned || followPlayback) return@LaunchedEffect
+        val word = loaded.highlightAtMillis(time).word ?: return@LaunchedEffect
+        val paragraph = loaded.paragraphIndexAt(word.start)
+        // The title lives at index zero. Opening saved text never seeks the audio.
+        if (paragraph >= 0) listState.scrollToItem(paragraph + 1)
+        positioned = true
     }
     val activeParagraph = remember(highlight, document) {
         val loaded = document
@@ -9221,7 +9285,10 @@ private fun ReaderScreen(
     // irritating thing an auto-scrolling reader can do, so it offers to catch up instead.
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start) followPlayback = false
+            if (interaction is DragInteraction.Start) {
+                followPlayback = false
+                positioned = true
+            }
         }
     }
 
@@ -9257,8 +9324,8 @@ private fun ReaderScreen(
 
     // Keyed on the spoken *line*, not the spoken word: inside a line there is nothing to correct,
     // and re-deciding once per cue would start an animation over itself three times a second.
-    LaunchedEffect(activeParagraph, activeLine, followPlayback) {
-        if (!followPlayback || activeParagraph < 0) return@LaunchedEffect
+    LaunchedEffect(activeParagraph, activeLine, followPlayback, modalOpen) {
+        if (!followPlayback || activeParagraph < 0 || modalOpen) return@LaunchedEffect
         scrollToActiveLine()
     }
 
@@ -9290,69 +9357,102 @@ private fun ReaderScreen(
         followPlayback = true
     }
 
-    Box(
+    val loaded = document
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding)
             .background(palette.background),
     ) {
-        val loaded = document
-        when {
-            loading && loaded == null -> LoadingPane(PaddingValues(0.dp))
+        Box(modifier = Modifier.weight(1f)) {
+            when {
+                loading && loaded == null -> LoadingPane(PaddingValues(0.dp))
 
-            loaded == null && error != null -> ErrorPane(
-                padding = PaddingValues(0.dp),
-                message = error ?: "Could not load the chapter text",
-                onRetry = { reloadToken++ },
-            )
+                loaded == null && error != null -> ErrorPane(
+                    padding = PaddingValues(0.dp),
+                    message = error ?: "Could not load the chapter text",
+                    onRetry = { reloadToken++ },
+                )
 
-            // Null with no error is the 404: this chapter simply has no read-along.
-            loaded == null -> Column(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                MetaHeading(text = "No text for this chapter", color = palette.muted)
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "This chapter was converted before read-along text was recorded.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.muted,
-                    textAlign = TextAlign.Center,
+                // A 404 is an ordinary answer for a chapter without read-along text.
+                loaded == null -> Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    MetaHeading(text = "No text for this chapter", color = palette.muted)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "This chapter was converted before read-along text was recorded.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.muted,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                else -> ReaderPage(
+                    document = loaded,
+                    chapterTitle = loaded.title.ifBlank { screen.title },
+                    highlight = highlight,
+                    palette = palette,
+                    prefs = prefs,
+                    listState = listState,
+                    isPlayingThisChapter = isPlayingThisChapter,
+                    activeParagraph = activeParagraph,
+                    onActiveLayout = { paragraph, layout -> activeLayout = paragraph to layout },
+                    onSeekToOffset = ::seekToOffset,
+                    onChoose = { passage = it },
                 )
             }
+        }
 
-            else -> ReaderPage(
-                document = loaded,
-                chapterTitle = loaded.title.ifBlank { screen.title },
-                highlight = highlight,
+        if (loaded != null) {
+            ReaderTools(
                 palette = palette,
-                prefs = prefs,
-                listState = listState,
-                isPlayingThisChapter = isPlayingThisChapter,
-                activeParagraph = activeParagraph,
-                onActiveLayout = { paragraph, layout -> activeLayout = paragraph to layout },
-                onSeekToOffset = ::seekToOffset,
-                onOpenSettings = { showSettings = true },
+                following = followPlayback,
+                canFollow = isPlayingThisChapter && loaded.hasTimings,
+                hasPlayback = playingChapterId != null && (!isPlayingThisChapter || loaded.hasTimings),
+                onAppearance = { showSettings = true },
+                onPauseFollowing = { followPlayback = false },
+                onCatchUp = {
+                    followPlayback = true
+                    if (playingChapterId != null && !isPlayingThisChapter) {
+                        onFollowChapter(AppScreen.Reader(playingChapterId, playingItem.title))
+                    }
+                },
             )
         }
+    }
 
-        // Offered rather than forced: the user scrolled away deliberately, so catching up is a tap.
-        if (!followPlayback && activeParagraph >= 0) {
-            TextButton(
-                onClick = {
-                    followPlayback = true
-                    scope.launch { scrollToActiveLine() }
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 20.dp)
-                    .background(palette.background)
-                    .border(1.dp, palette.accent),
-            ) {
-                Text("Back to current", color = palette.accent)
-            }
-        }
+    val selection = passage
+    if (loaded != null && selection != null) {
+        ReaderPassageDialog(
+            document = loaded,
+            passage = selection,
+            onSave = if (!capabilities.bookmarks) null else { chosen, note ->
+                checkNotNull(
+                    repository.createBookmark(
+                        chapterId = loaded.chapterId,
+                        positionSeconds = (chosen.positionMs ?: 0L) / 1000.0,
+                        label = chosen.text,
+                        note = note,
+                        owner = session,
+                    ),
+                )
+            },
+            onReport = if (!capabilities.pronunciationReports) null else { chosen ->
+                checkNotNull(
+                    repository.createPronunciationReport(
+                        chapterId = loaded.chapterId,
+                        fictionId = loaded.fictionId.takeIf { it > 0 },
+                        positionSeconds = requireNotNull(chosen.positionMs) / 1000.0,
+                        word = requireNotNull(chosen.word),
+                        owner = session,
+                    ),
+                )
+            },
+            onDismiss = { passage = null },
+        )
     }
 
     if (showSettings) {
@@ -9382,7 +9482,7 @@ private fun ReaderPage(
     activeParagraph: Int,
     onActiveLayout: (paragraph: Int, layout: TextLayoutResult) -> Unit,
     onSeekToOffset: (Int) -> Unit,
-    onOpenSettings: () -> Unit,
+    onChoose: (ReaderPassage) -> Unit,
 ) {
     // Multiplies the system font scale rather than replacing it: `sp` already carries the user's
     // accessibility setting, and this is the reader-specific adjustment on top of it.
@@ -9410,21 +9510,12 @@ private fun ReaderPage(
                     style = MaterialTheme.typography.headlineSmall.copy(lineBreak = LineBreak.Heading),
                     color = palette.ink,
                 )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val hint = when {
-                        !document.hasTimings -> "This text won’t follow the audio."
-                        !isPlayingThisChapter -> "Play this chapter to follow along."
-                        else -> null
-                    }
-                    if (hint != null) MetaText(text = hint, color = palette.muted)
-                    TextButton(onClick = onOpenSettings, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
-                        Text("Appearance", color = palette.accent)
-                    }
+                val hint = when {
+                    !document.hasTimings -> "This text won’t follow the audio."
+                    !isPlayingThisChapter -> "Play this chapter to follow along."
+                    else -> "Tap a word to seek."
                 }
+                MetaText(text = "$hint Hold a word to select text.", color = palette.muted)
                 HorizontalDivider(thickness = 1.dp, color = palette.line)
             }
         }
@@ -9443,6 +9534,8 @@ private fun ReaderPage(
                 isActiveParagraph = index == activeParagraph,
                 onActiveLayout = { onActiveLayout(index, it) },
                 onSeekToOffset = onSeekToOffset,
+                canSeek = isPlayingThisChapter && document.hasTimings,
+                onChoose = onChoose,
             )
         }
     }
@@ -9459,6 +9552,8 @@ internal fun ReaderParagraph(
     isActiveParagraph: Boolean,
     onActiveLayout: (TextLayoutResult) -> Unit,
     onSeekToOffset: (Int) -> Unit,
+    canSeek: Boolean = document.hasTimings,
+    onChoose: (ReaderPassage) -> Unit = {},
 ) {
     // Rebuilt only when something this paragraph actually draws changes, so the other few hundred
     // paragraphs are skipped on every cue change.
@@ -9468,6 +9563,7 @@ internal fun ReaderParagraph(
         readerParagraphText(document, span, sentence, word, granularity, palette)
     }
     val currentOnSeekToOffset by rememberUpdatedState(onSeekToOffset)
+    val currentOnChoose by rememberUpdatedState(onChoose)
 
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     // Auto-scroll follows the spoken line, and the line only exists once this paragraph has been
@@ -9484,11 +9580,33 @@ internal fun ReaderParagraph(
         onTextLayout = { layout = it },
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(span) {
-                detectTapGestures { position ->
-                    val local = layout?.getOffsetForPosition(position) ?: return@detectTapGestures
-                    currentOnSeekToOffset(span.start + local)
+            .semantics {
+                onClick(label = "Select passage") {
+                    currentOnChoose(ReaderPassage(span, TextRange(0, span.length)))
+                    true
                 }
+                if (canSeek) {
+                    customActions = listOf(
+                        CustomAccessibilityAction("Seek to paragraph") {
+                            currentOnSeekToOffset(span.start)
+                            true
+                        },
+                    )
+                }
+            }
+            .pointerInput(span, canSeek) {
+                detectTapGestures(
+                    onLongPress = { position ->
+                        val measured = layout ?: return@detectTapGestures
+                        if (span.length <= 0) return@detectTapGestures
+                        val offset = measured.getOffsetForPosition(position).coerceIn(0, span.length - 1)
+                        currentOnChoose(ReaderPassage(span, measured.getWordBoundary(offset)))
+                    },
+                    onTap = { position ->
+                        val local = layout?.getOffsetForPosition(position) ?: return@detectTapGestures
+                        if (canSeek) currentOnSeekToOffset(span.start + local)
+                    },
+                )
             },
     )
 }
@@ -9600,7 +9718,11 @@ internal fun ReaderSettingsSheet(
                 }
             }
             Spacer(modifier = Modifier.height(20.dp))
-            MetaHeading(text = "Follow along", color = AarisColor.Accent)
+            MetaHeading(text = "Highlight", color = AarisColor.Accent)
+            MetaText(
+                text = "This changes which words are marked. Pause following on the page to keep your place.",
+                color = AarisColor.Muted,
+            )
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -9819,7 +9941,7 @@ internal fun spokenDuration(ms: Long): String {
     ).joinToString(" ")
 }
 
-private fun formatDuration(ms: Long): String {
+internal fun formatDuration(ms: Long): String {
     val totalSeconds = (ms / 1000).coerceAtLeast(0)
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60

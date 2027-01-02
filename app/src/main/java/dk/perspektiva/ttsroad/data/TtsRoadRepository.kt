@@ -323,6 +323,7 @@ class TtsRoadRepository(
         val etag: String?,
         val document: ReadAlongDocument,
         val owner: String,
+        val recordingHash: String? = null,
     )
 
     private val playbackSkipsCache = HashMap<PlaybackSkipsCacheKey, CachedPlaybackSkips>()
@@ -1023,7 +1024,7 @@ class TtsRoadRepository(
     suspend fun setFollowing(fictionId: Int, following: Boolean, owner: SessionState? = null): Boolean? {
         if (!_currentCapabilities.value.follows) return null
         return try {
-            val result = withBookSession(owner) {
+            val result = withOwnedApi(owner) {
                 if (following) it.followFiction(fictionId) else it.unfollowFiction(fictionId)
             }
             check(result.fictionId == fictionId) { "The server did not confirm the shelf change for this book." }
@@ -1054,15 +1055,6 @@ class TtsRoadRepository(
         }
     }
 
-    /** The book's ID and an administrator's confirmation belong to one signed-in server. */
-    private suspend fun <T> withBookSession(
-        owner: SessionState?,
-        block: suspend (TtsRoadApi) -> T,
-    ): T = withContext(Dispatchers.IO) {
-        check(owner == null || owner.isSameSession(currentSession())) { "Sign-in changed. Open the book again." }
-        authorizedWithSession(owner) { api, _ -> block(api) }
-    }
-
     suspend fun libraryEndings(): LibraryEndings? =
         if (_currentCapabilities.value.libraryEndings) withAuthorizedApi { it.libraryEndings() } else null
 
@@ -1073,7 +1065,7 @@ class TtsRoadRepository(
         owner: SessionState? = null,
     ): FictionEndingResponse? {
         if (!_currentCapabilities.value.canStopBooks && !_currentCapabilities.value.libraryEndings) return null
-        val result = withBookSession(owner) { api ->
+        val result = withOwnedApi(owner) { api ->
             api.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
         }
         check(result.fictionId == fictionId && result.following && !result.removed) {
@@ -1489,6 +1481,68 @@ class TtsRoadRepository(
     private var readerPinGeneration = 0L
     private val readerPins = mutableMapOf<Int, Long>()
 
+    /** [completed] once the old audio is gone. [revision] tells an open reader that new text was saved. */
+    internal data class ReaderRecording(
+        val owner: String,
+        val hash: String,
+        val completed: Boolean,
+        val revision: Int = 0,
+    )
+    private val recordings = MutableStateFlow<Map<Int, ReaderRecording>>(emptyMap())
+    internal val readerRecordings = recordings.asStateFlow()
+
+    /**
+     * A queued replacement still plays the old recording. The downloader drops those bytes as soon
+     * as it starts, so [completed] means started, failed or finished. Retire the timings then, even
+     * if a network restriction or server failure delays the new transcript. Persist the text-only
+     * fallback before starting that request so it also survives a cold offline open.
+     */
+    internal suspend fun readerRecordingChanged(
+        session: SessionState,
+        chapterId: Int,
+        hash: String,
+        completed: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val owner = readerOwner(session)
+        val context = kotlin.coroutines.coroutineContext
+        readerAccess(session, readerGeneration) {
+            context.ensureActive()
+            val held = storedReadAlong(chapterId, owner)
+            // A restarted download returns to the queue with its old audio already gone.
+            val change = ReaderRecording(owner, hash, completed || held?.recordingHash == hash)
+            if (recordings.value[chapterId]?.copy(revision = 0) == change) return@readerAccess
+            readerPins.remove(chapterId)
+            if (change.completed) {
+                if (held != null && held.recordingHash != hash) {
+                    val textOnly = held.copy(
+                        etag = null,
+                        response = held.response.copy(cues = emptyList()),
+                        recordingHash = hash,
+                        needsRefresh = true,
+                    )
+                    // A failed atomic replacement leaves the previous file intact. In this case
+                    // that file's timings are unsafe, so explicitly retire it.
+                    if (!readAlongStore.pin(chapterId, textOnly)) readAlongStore.remove(chapterId)
+                }
+                // Preserve an open reader in memory. A successful re-pin replaces that entry
+                // immediately, even when the reader closed before the request finished.
+                val open = synchronized(readAlongCache) { readAlongCache[chapterId] }
+                if (open != null && open.owner == owner && open.recordingHash != hash) {
+                    val updated = if (held?.recordingHash == hash) {
+                        CachedReadAlongDocument(held.etag, ReadAlongDocument.from(held.response), owner, hash)
+                    } else {
+                        open.copy(etag = null, document = open.document.copy(cues = emptyList()), recordingHash = hash)
+                    }
+                    synchronized(readAlongCache) { readAlongCache[chapterId] = updated }
+                }
+            }
+            recordings.value = recordings.value + (chapterId to change)
+        }
+    }
+
+    private fun recordingFor(chapterId: Int, owner: String): ReaderRecording? =
+        recordings.value[chapterId]?.takeIf { it.owner == owner }
+
     private suspend fun invalidateReader() {
         readerMutex.lock()
         try {
@@ -1496,6 +1550,7 @@ class TtsRoadRepository(
             synchronized(readAlongCache) { readAlongCache.clear() }
             synchronized(readerPinLock) {
                 readerPins.clear()
+                recordings.value = emptyMap()
                 readAlongStore.clear()
             }
         } finally {
@@ -1534,56 +1589,72 @@ class TtsRoadRepository(
         }
     }
 
-    suspend fun readAlong(chapterId: Int): ReadAlongDocument? = withContext(Dispatchers.IO) {
-        val session = tokenStore.current()
-        val generation = readerGeneration
-        val owner = readerOwner(session)
-        val (cached, persisted) = readerAccess(session, generation) {
-            cachedReadAlong(chapterId, owner) to readAlongStore.holds(chapterId)
+    /** Load on IO before revalidation so a slow server never hides a usable saved chapter. */
+    internal suspend fun localReadAlong(chapterId: Int, session: SessionState): ReadAlongDocument? =
+        withContext(Dispatchers.IO) {
+            readerAccess(session, readerGeneration) { cachedReadAlong(chapterId, readerOwner(session))?.document }
         }
-        try {
-            authorized { api ->
-                // Only send If-None-Match when there is something to revalidate, so a 304 can never
-                // arrive without a document to answer it with. A copy only memory still holds (its
-                // file was evicted) is refetched instead, so the body can be written back to disk.
-                val response = api.readAlong(chapterId, cached?.etag?.takeIf { persisted })
-                when {
-                    response.code() == 304 -> readerAccess(session, generation) {
-                        cached?.also { readAlongStore.touch(chapterId) }?.document
+
+    suspend fun readAlong(chapterId: Int, asSession: SessionState? = null): ReadAlongDocument? =
+        withContext(Dispatchers.IO) {
+            val session = asSession ?: tokenStore.current()
+            val generation = readerGeneration
+            val owner = readerOwner(session)
+            val (cached, persisted, recording) = readerAccess(session, generation) {
+                Triple(cachedReadAlong(chapterId, owner), readAlongStore.holds(chapterId), recordingFor(chapterId, owner))
+            }
+            // A queued update still plays the previous recording, which the held text matches.
+            val queued = recording?.completed == false
+            if (queued && cached != null) return@withContext cached.document
+            try {
+                authorizedWithSession(session) { api, _ ->
+                    val response = api.readAlong(chapterId, cached?.etag?.takeIf { persisted })
+                    if (response.code() != 304 && response.code() != 404 && !response.isSuccessful) {
+                        // Surface a 401 through the session expiry path before considering any fallback.
+                        throw HttpException(response)
                     }
-                    // Authoritative: retire every copy so a later offline fallback cannot bring it back.
-                    response.code() == 404 -> readerAccess(session, generation) {
-                        synchronized(readAlongCache) { readAlongCache.remove(chapterId) }
-                        readAlongStore.remove(chapterId)
-                        null
+                    val body = response.body()
+                    val document = body?.let {
+                        check(it.chapter.id == chapterId) {
+                            "Read-along chapter ID mismatch: requested $chapterId, received ${it.chapter.id}"
+                        }
+                        ReadAlongDocument.from(it)
                     }
-                    response.isSuccessful -> response.body()?.let { body ->
-                        check(body.chapter.id == chapterId) { "Read-along chapter ID mismatch: requested $chapterId, received ${body.chapter.id}" }
-                        val document = ReadAlongDocument.from(body)
-                        val etag = response.headers()["ETag"]
-                        readerAccess(session, generation) {
-                            synchronized(readAlongCache) {
-                                readAlongCache[chapterId] = CachedReadAlongDocument(etag, document, owner)
+                    readerAccess(session, generation) {
+                        when {
+                            recordingFor(chapterId, owner) != recording -> cachedReadAlong(chapterId, owner)?.document
+                            response.code() == 304 -> {
+                                readAlongStore.touch(chapterId)
+                                cached?.document
                             }
-                            readAlongStore.write(chapterId, CachedReadAlong(etag, body, owner))
-                            document
+                            response.code() == 404 -> {
+                                synchronized(readAlongCache) { readAlongCache.remove(chapterId) }
+                                readAlongStore.remove(chapterId)
+                                null
+                            }
+                            body == null || document == null -> null
+                            // The server's timings belong to the recording still waiting to download.
+                            queued -> document.copy(cues = emptyList())
+                            pairedWithDownload(chapterId, owner) -> cached?.document
+                            else -> {
+                                val etag = response.headers()["ETag"]
+                                val hash = recording?.hash ?: cached?.recordingHash
+                                synchronized(readAlongCache) {
+                                    readAlongCache[chapterId] = CachedReadAlongDocument(etag, document, owner, hash)
+                                }
+                                readAlongStore.write(chapterId, CachedReadAlong(etag, body, owner, hash))
+                                document
+                            }
                         }
                     }
-
-                    // Rethrown so `authorized` can see a 401 and expire the session; every other
-                    // status falls through to the cached copy below.
-                    else -> throw HttpException(response)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is HttpException && e.code() == 401) throw e
+                readerAccess(session, generation) { cachedReadAlong(chapterId, owner)?.document ?: throw e }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: HttpException) {
-            if (e.code() == 401) throw e
-            readerAccess(session, generation) { cached?.document ?: throw e }
-        } catch (e: Exception) {
-            readerAccess(session, generation) { cached?.document ?: throw e }
         }
-    }
 
     suspend fun playbackSkips(chapterId: Int): ChapterSkips = withContext(Dispatchers.IO) {
         if (chapterId <= 0 || !_currentCapabilities.value.playbackSkips) {
@@ -1653,20 +1724,37 @@ class TtsRoadRepository(
                 val promoted = readerPinAccess(chapterId, pinGeneration, session, generation) {
                     val held = storedReadAlong(chapterId, owner)
                     when {
-                        held == null -> null
+                        recordingFor(chapterId, owner)?.completed == false -> held != null && readAlongStore.isPinned(chapterId)
+                        held == null || held.needsRefresh -> null
                         readAlongStore.isPinned(chapterId) -> true
                         else -> readAlongStore.pin(chapterId, held)
                     }
                 }
                 if (promoted != null) return@withContext promoted
-                authorized { api ->
+                authorizedWithSession(session) { api, _ ->
                     val response = api.readAlong(chapterId, null)
                     when {
-                        response.code() == 404 -> false
+                        response.code() == 404 -> readerPinAccess(chapterId, pinGeneration, session, generation) {
+                            synchronized(readAlongCache) { readAlongCache.remove(chapterId) }
+                            readAlongStore.remove(chapterId)
+                            false
+                        }
                         response.isSuccessful -> response.body()?.let { body ->
                             if (body.chapter.id != chapterId) return@let false
                             readerPinAccess(chapterId, pinGeneration, session, generation) {
-                                readAlongStore.pin(chapterId, CachedReadAlong(response.headers()["ETag"], body, owner))
+                                val etag = response.headers()["ETag"]
+                                val hash = recordingFor(chapterId, owner)?.hash
+                                val pinned = readAlongStore.pin(chapterId, CachedReadAlong(etag, body, owner, hash))
+                                if (pinned && synchronized(readAlongCache) { readAlongCache.containsKey(chapterId) }) {
+                                    val document = ReadAlongDocument.from(body)
+                                    synchronized(readAlongCache) {
+                                        readAlongCache[chapterId] = CachedReadAlongDocument(etag, document, owner, hash)
+                                    }
+                                }
+                                if (pinned) recordings.value[chapterId]?.takeIf { it.owner == owner }?.let {
+                                    recordings.value = recordings.value + (chapterId to it.copy(revision = it.revision + 1))
+                                }
+                                pinned
                             }
                         } ?: false
 
@@ -1700,6 +1788,7 @@ class TtsRoadRepository(
     fun unpinReadAlong(chapterId: Int) {
         synchronized(readerPinLock) {
             readerPins.remove(chapterId)
+            recordings.value = recordings.value - chapterId
             readAlongStore.unpin(chapterId)
         }
     }
@@ -1719,13 +1808,23 @@ class TtsRoadRepository(
      * reader has this chapter open, or had it open this session — which is exactly the case the
      * issue describes as "a read-along document happens to be loaded".
      */
-    suspend fun loadedReadAlong(chapterId: Int): ReadAlongDocument? {
-        val session = tokenStore.current()
+    suspend fun loadedReadAlong(chapterId: Int): ReadAlongDocument? =
+        memoryReadAlong(chapterId, tokenStore.current())
+
+    /** Memory only. This never suspends between the sampled instant and the selected word. */
+    internal fun memoryReadAlong(chapterId: Int, session: SessionState): ReadAlongDocument? {
         if (!session.isLoggedIn) return null
         return synchronized(readAlongCache) {
             readAlongCache[chapterId]?.takeIf { it.owner == readerOwner(session) }?.document
         }
     }
+
+    /**
+     * Text saved with a download belongs to that audio. A newer transcript describes a recording
+     * the listener has not downloaded yet, so its timings must wait for the audio update.
+     */
+    private fun pairedWithDownload(chapterId: Int, owner: String): Boolean =
+        readAlongStore.isPinned(chapterId) && storedReadAlong(chapterId, owner)?.needsRefresh == false
 
     private fun storedReadAlong(chapterId: Int, owner: String): CachedReadAlong? {
         val stored = readAlongStore.read(chapterId) ?: return null
@@ -1740,7 +1839,7 @@ class TtsRoadRepository(
     private fun cachedReadAlong(chapterId: Int, owner: String): CachedReadAlongDocument? {
         synchronized(readAlongCache) { readAlongCache[chapterId] }?.takeIf { it.owner == owner }?.let { return it }
         val stored = storedReadAlong(chapterId, owner) ?: return null
-        val restored = CachedReadAlongDocument(stored.etag, ReadAlongDocument.from(stored.response), owner)
+        val restored = CachedReadAlongDocument(stored.etag, ReadAlongDocument.from(stored.response), owner, stored.recordingHash)
         synchronized(readAlongCache) { readAlongCache[chapterId] = restored }
         return restored
     }
@@ -2590,9 +2689,9 @@ class TtsRoadRepository(
      * call site: this list is machine-written and can run to hundreds of rows, and rendering it
      * where the user's own marks belong is the bug this filter exists to prevent.
      */
-    suspend fun breadcrumbs(): List<Bookmark>? {
+    suspend fun breadcrumbs(owner: SessionState? = null): List<Bookmark>? {
         if (!_currentCapabilities.value.bookmarks) return null
-        return withAuthorizedApi { it.bookmarks(kind = BookmarkKindAuto) }.bookmarks
+        return withOwnedApi(owner) { it.bookmarks(kind = BookmarkKindAuto) }.bookmarks
     }
 
     /** The created bookmark, or null when the server cannot hold one. Throws on a real failure. */
@@ -2602,9 +2701,10 @@ class TtsRoadRepository(
         label: String? = null,
         note: String? = null,
         kind: String = BookmarkKindManual,
+        owner: SessionState? = null,
     ): Bookmark? {
         if (!_currentCapabilities.value.bookmarks) return null
-        return withAuthorizedApi {
+        return withOwnedApi(owner) {
             it.createBookmark(
                 CreateBookmarkRequest(
                     chapterId = chapterId,
@@ -2625,10 +2725,10 @@ class TtsRoadRepository(
     }
 
     /** True when the bookmark is gone. A 404 counts: it is already not there. */
-    suspend fun deleteBookmark(bookmarkId: Int): Boolean {
+    suspend fun deleteBookmark(bookmarkId: Int, owner: SessionState? = null): Boolean {
         if (!_currentCapabilities.value.bookmarks) return false
         return try {
-            withAuthorizedApi { it.deleteBookmark(bookmarkId) }
+            withOwnedApi(owner) { it.deleteBookmark(bookmarkId) }
             dropPeeked("bookmarks:")
             true
         } catch (e: HttpException) {
@@ -2674,10 +2774,11 @@ class TtsRoadRepository(
         fictionId: Int? = null,
         word: String? = null,
         note: String? = null,
+        owner: SessionState? = null,
     ): PronunciationReport? {
         if (!_currentCapabilities.value.pronunciationReports) return null
         val safePosition = positionSeconds.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-        return withAuthorizedApi {
+        return withOwnedApi(owner) {
             it.createPronunciationReport(
                 CreatePronunciationReportRequest(
                     chapterId = chapterId,
@@ -2691,10 +2792,10 @@ class TtsRoadRepository(
     }
 
     /** True when the report is gone. A 404 counts because it is already not there. */
-    suspend fun deletePronunciationReport(reportId: Int): Boolean {
+    suspend fun deletePronunciationReport(reportId: Int, owner: SessionState? = null): Boolean {
         if (!_currentCapabilities.value.pronunciationReports) return false
         return try {
-            withAuthorizedApi { it.deletePronunciationReport(reportId) }
+            withOwnedApi(owner) { it.deletePronunciationReport(reportId) }
             true
         } catch (e: HttpException) {
             if (e.code() == 404) true else throw e
@@ -2760,6 +2861,7 @@ class TtsRoadRepository(
             val current = tokenStore.current()
             check(owner.isSameSession(current)) { "Sign-in changed. Try again." }
             val result = authorizedWithSession(current) { api, _ -> block(api) }
+            // A late list must not be used to prune IDs after another account has signed in.
             check(owner.isSameSession(tokenStore.current())) { "Sign-in changed. Try again." }
             result
         }

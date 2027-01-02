@@ -39,6 +39,7 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dk.perspektiva.ttsroad.MainActivity
+import dk.perspektiva.ttsroad.notificationSessionKey
 import dk.perspektiva.ttsroad.core.AudioAuthSnapshot
 import dk.perspektiva.ttsroad.core.audioAuthSnapshot
 import dk.perspektiva.ttsroad.core.ServerUrls
@@ -57,7 +58,6 @@ import dk.perspektiva.ttsroad.data.withLatestPlaybackFrom
 import dk.perspektiva.ttsroad.data.withRefreshedContents
 import dk.perspektiva.ttsroad.data.withSavedLibrary
 import dk.perspektiva.ttsroad.data.withoutFiction
-import dk.perspektiva.ttsroad.notificationSessionKey
 import dk.perspektiva.ttsroad.player.localListeningPositions
 import dk.perspektiva.ttsroad.data.ChapterListStore
 import dk.perspektiva.ttsroad.data.LibrarySnapshotStore
@@ -115,6 +115,7 @@ import dk.perspektiva.ttsroad.player.shouldWriteBreadcrumb
 import dk.perspektiva.ttsroad.player.classifyPlaybackError
 import dk.perspektiva.ttsroad.player.retryDelayMs
 import dk.perspektiva.ttsroad.player.skipTargetMs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -310,7 +311,12 @@ class TtsRoadMediaService : MediaLibraryService() {
                     if (::player.isInitialized) stopSignedOutPlayback(player)
                 }
                 val previousAuth = audioAuth
-                noteOwner = historyAccountKey(state)
+                val newOwner = historyAccountKey(state)
+                if (newOwner != noteOwner) {
+                    lastBreadcrumbAt = null
+                    lastBreadcrumbPruneAt = null
+                }
+                noteOwner = newOwner
                 // Account state and the snapshot are separate files. Remove the latter explicitly
                 // on sign-out so a later process can never show the previous account's book, even
                 // for the instant before its DataStore read finishes.
@@ -1036,8 +1042,9 @@ class TtsRoadMediaService : MediaLibraryService() {
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
     ): ListenableFuture<SessionResult> {
+        val item = player.currentMediaItem
         val target = bookmarkTargetFor(
-            chapterId = player.currentMediaItem?.mediaMetadata?.extras?.getInt("chapter_id"),
+            chapterId = item?.mediaMetadata?.extras?.getInt("chapter_id"),
             positionMs = player.currentPosition,
         ) ?: return Futures.immediateFuture(
             bookmarkResult(session, controller, BookmarkOutcome.NothingPlaying),
@@ -1045,9 +1052,12 @@ class TtsRoadMediaService : MediaLibraryService() {
 
         return serviceScope.future {
             val outcome = runCatching {
+                val owner = tokenStore.current()
+                check(playbackItemBelongsToSession(item, owner)) { "Playback belongs to a different sign-in" }
                 repository.createBookmark(
                     chapterId = target.chapterId,
                     positionSeconds = target.positionSeconds,
+                    owner = owner,
                 )
             }.fold(
                 // Null is not a failure to report as one: it is this server having no bookmarks
@@ -1093,15 +1103,15 @@ class TtsRoadMediaService : MediaLibraryService() {
      * is gone and so is the chapter. So the press stores the moment, not a rule: the rule editor,
      * the dry run and the impact list are desk work and stay on the web.
      *
-     * Everything worth having is read synchronously, before anything suspends, exactly as
-     * [bookmarkCurrentMoment] does — including the word, which is why it comes from
-     * [TtsRoadRepository.loadedReadAlong] rather than a fetch. Playback is never touched.
+     * Capture the queue entry and position before anything suspends. Only inspect the transcript
+     * cached for that entry's owner, so a sign-in change cannot attach the wrong word to a report.
      */
     @OptIn(UnstableApi::class)
     private fun reportPronunciationHere(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
     ): ListenableFuture<SessionResult> {
+        val item = player.currentMediaItem
         val target = pronunciationReportTargetFor(player) ?: return Futures.immediateFuture(
             pronunciationReportResult(session, controller, PronunciationReportOutcome.NothingPlaying),
         )
@@ -1109,17 +1119,20 @@ class TtsRoadMediaService : MediaLibraryService() {
         // report with no word still names ten seconds for a human to listen to. Nothing here is
         // allowed to fail the capture, so the lookup neither fetches nor throws.
         return serviceScope.future {
-            val word = pronunciationWordAt(
-                document = repository.loadedReadAlong(target.chapterId),
-                positionSeconds = target.positionSeconds,
-            )
             val outcome = pronunciationReportOutcomeFor(
                 runCatching {
+                    val owner = tokenStore.current()
+                    check(playbackItemBelongsToSession(item, owner)) { "Playback belongs to a different sign-in" }
+                    val word = pronunciationWordAt(
+                        document = repository.memoryReadAlong(target.chapterId, owner),
+                        positionSeconds = target.positionSeconds,
+                    )
                     repository.createPronunciationReport(
                         chapterId = target.chapterId,
                         positionSeconds = target.positionSeconds,
                         fictionId = target.fictionId,
                         word = word,
+                        owner = owner,
                     )
                 },
             )
@@ -1244,8 +1257,7 @@ class TtsRoadMediaService : MediaLibraryService() {
             val owned = ownsProgress()
             unrecorded.remove(observation)
             if (!owned) return@withLock null
-            // Equal-clock writes can be separated by one millisecond in the pending store.
-            // Jump back must match the exact observation that reached the server.
+            // Match the exact stamp stored for this observation, including equal-clock edits.
             recordHistory(
                 mediaItem, position, entry?.pending?.recordedAtMillis ?: observedAt, playing,
                 newlyPlayed = entry?.newlyPlayed == true,
@@ -1262,7 +1274,7 @@ class TtsRoadMediaService : MediaLibraryService() {
         if (!ownsProgress()) return
         handleOtherDevice(flushed, owner, fictionId)
         if (!ownsProgress()) return
-        writeBreadcrumb(chapterId = chapterId, positionMs = position)
+        writeBreadcrumb(owner, chapterId = chapterId, positionMs = position)
         if (ownsProgress() && player.currentMediaItem?.mediaId == mediaItem.mediaId) {
             moveKeepAheadWindow(fictionId = fictionId, chapterId = chapterId)
         }
@@ -1396,32 +1408,31 @@ class TtsRoadMediaService : MediaLibraryService() {
      * Deliberately much rarer than the local snapshot above — see [ServerBreadcrumbIntervalMs]. The
      * local store keeps its full-resolution trail either way; this is the cross-device overlay.
      *
-     * Every failure here is swallowed. A breadcrumb is a convenience, and the caller's real job is
-     * saving the listening position — an offline phone must not lose that to a failed extra write.
+     * A breadcrumb is optional. Failure must not stop progress saves or follow-up downloads.
+     * The point and every prune request stay on the playback session that produced it.
      */
-    private suspend fun writeBreadcrumb(chapterId: Int, positionMs: Long) {
+    private suspend fun writeBreadcrumb(owner: SessionState, chapterId: Int, positionMs: Long) {
+        if (!owner.isSameSession(tokenStore.current())) return
         val now = System.currentTimeMillis()
         if (!shouldWriteBreadcrumb(lastBreadcrumbAt, now)) return
-        // Claimed before the call rather than after it, so a slow or hanging write cannot let the
-        // next tick queue a second one behind it.
+        // Claim the interval before the call, so the next tick cannot queue a duplicate.
         lastBreadcrumbAt = now
-
-        val written = runCatching {
+        try {
             repository.createBookmark(
                 chapterId = chapterId,
                 positionSeconds = positionMs / 1000.0,
                 kind = BookmarkKindAuto,
-            )
-        }.getOrNull()
-        // Null means this server has no bookmarks capability at all. Stop reaching for it: there is
-        // nothing to prune either, and the next tick would only repeat the same failed call.
-        if (written == null) return
-
-        if (!shouldWriteBreadcrumb(lastBreadcrumbPruneAt, now, BreadcrumbPruneIntervalMs)) return
-        lastBreadcrumbPruneAt = now
-        runCatching {
-            val stale = breadcrumbsToPrune(repository.breadcrumbs().orEmpty())
-            for (id in stale) repository.deleteBookmark(id)
+                owner = owner,
+            ) ?: return
+            if (!owner.isSameSession(tokenStore.current())) return
+            if (!shouldWriteBreadcrumb(lastBreadcrumbPruneAt, now, BreadcrumbPruneIntervalMs)) return
+            lastBreadcrumbPruneAt = now
+            val stale = breadcrumbsToPrune(repository.breadcrumbs(owner).orEmpty())
+            for (id in stale) repository.deleteBookmark(id, owner = owner)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The server was unreachable or the listener signed out. A later tick can try again.
         }
     }
 
@@ -1466,7 +1477,10 @@ class TtsRoadMediaService : MediaLibraryService() {
 
     private suspend fun serverUrl(): String = tokenStore.current().serverUrl
 
-    private suspend fun library(allowSaved: Boolean = true): LibraryResponse? {
+    private suspend fun library(allowSaved: Boolean = true): LibraryResponse? =
+        carShelf(allowSaved)?.visible
+
+    private suspend fun carShelf(allowSaved: Boolean = true): CarShelf? {
         val session = librarySessionGeneration
         val snapshotGeneration = LibrarySnapshotStore.removalGeneration
         val previous = lastLibrary
@@ -1514,8 +1528,16 @@ class TtsRoadMediaService : MediaLibraryService() {
         }
         val result = loaded ?: lastLibrary ?: return null
         val merged = libraryWithLocalProgress(result, offline = loaded == null)
-        val available = if (loaded == null) merged.playableOffline(currentDownloads()) else merged
-        return available.takeIf { sessionStillCurrent(session) }
+        val shelf = CarShelf(merged, if (loaded == null) currentDownloads() else null)
+        return shelf.takeIf { sessionStillCurrent(session) }
+    }
+
+    private suspend fun folderItems(
+        shelf: CarShelf,
+        serverUrl: String,
+        fictions: List<FictionSummary> = shelf.visible.fictions,
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        shelf.folders(fictions, serverUrl, positions = { localPositions(offline = true) }, chapters = ::savedChapters)
     }
 
     private suspend fun localPositions(offline: Boolean): List<UnsentPosition> {
@@ -1689,7 +1711,8 @@ class TtsRoadMediaService : MediaLibraryService() {
         // items fail closed (see [audioItemFromSession]) instead of passing as the new one's.
         val origin = currentAudioAuth()
         val session = librarySessionGeneration
-        val library = library() ?: return null
+        val shelf = carShelf() ?: return null
+        val library = shelf.visible
         val generation = searchCacheGeneration
         val serverUrl = serverUrl()
         if (!sessionStillCurrent(session)) return null
@@ -1699,7 +1722,9 @@ class TtsRoadMediaService : MediaLibraryService() {
             query,
         ).distinctBy { it.resolvedChapterId }
 
-        val items = fictions.map { TtsRoadMediaItems.fictionFolder(it, serverUrl) } +
+        val folders = folderItems(shelf, serverUrl, fictions)
+        if (!sessionStillCurrent(session)) return null
+        val items = folders +
             chapters.mapNotNull { chapter ->
                 val fiction = chapter.fiction
                     ?: library.fictions.firstOrNull { it.id == chapter.resolvedFictionId }
@@ -2204,10 +2229,10 @@ class TtsRoadMediaService : MediaLibraryService() {
 
         private suspend fun fictionFolders(): List<MediaItem> {
             val session = service.librarySessionGeneration
-            val library = service.library() ?: return emptyList()
-            val serverUrl = service.serverUrl()
+            val shelf = service.carShelf() ?: return emptyList()
+            val folders = service.folderItems(shelf, service.serverUrl())
             if (!service.sessionStillCurrent(session)) return emptyList()
-            return library.fictions.map { TtsRoadMediaItems.fictionFolder(it, serverUrl) }
+            return folders
         }
 
         private suspend fun recentItems(): List<MediaItem> {
@@ -2565,6 +2590,11 @@ internal fun sameAudioServer(first: AudioAuthSnapshot, second: AudioAuthSnapshot
 /** Same backend and the same account on it — a token rotation, not a different user. */
 internal fun sameAudioAccount(first: AudioAuthSnapshot, second: AudioAuthSnapshot): Boolean =
     sameAudioServer(first, second) && first.account == second.account
+
+/** Use the same ownership check for the phone, system controls and automatic progress writes. */
+@OptIn(UnstableApi::class)
+internal fun playbackItemBelongsToSession(item: MediaItem?, session: SessionState): Boolean =
+    item?.progressBelongsTo(session) == true
 
 @OptIn(UnstableApi::class)
 internal fun audioItemBelongsToSession(item: MediaItem?, session: SessionState): Boolean =

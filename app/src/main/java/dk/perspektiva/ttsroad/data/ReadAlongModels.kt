@@ -43,6 +43,10 @@ data class CachedReadAlong(
     val etag: String? = null,
     val response: ReadAlongResponse = ReadAlongResponse(),
     val owner: String? = null,
+    /** Set when a downloaded recording was replaced, so reopening its index is idempotent. */
+    val recordingHash: String? = null,
+    /** Text retained from an older recording never carries live timings or a revalidation ETag. */
+    val needsRefresh: Boolean = false,
 )
 
 /**

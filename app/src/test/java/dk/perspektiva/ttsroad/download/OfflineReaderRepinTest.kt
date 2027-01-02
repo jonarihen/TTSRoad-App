@@ -65,6 +65,7 @@ class OfflineReaderRepinTest {
             TokenStore(context),
             capabilities = capabilities,
             downloadPrefs = emptyFlow(),
+            readerNetworkUnmetered = kotlinx.coroutines.flow.flowOf(true),
             session = session,
             pinReadAlong = { chapterId -> synchronized(pins) { pins += chapterId }; true },
             initializeManager = false,
