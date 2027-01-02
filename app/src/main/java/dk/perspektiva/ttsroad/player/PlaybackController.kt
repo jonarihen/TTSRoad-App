@@ -7,6 +7,7 @@ import android.os.Looper
 import androidx.annotation.MainThread
 import androidx.annotation.VisibleForTesting
 import androidx.glance.appwidget.updateAll
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -23,6 +24,7 @@ import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TokenStore
 import dk.perspektiva.ttsroad.data.parseServerInstant as parseListeningInstant
 import dk.perspektiva.ttsroad.data.sanitizeSpeed
+import dk.perspektiva.ttsroad.media.OfflineGapChapterId
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackCommand
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackMessage
 import dk.perspektiva.ttsroad.media.QueuedFictionEdit
@@ -293,15 +295,37 @@ class PlaybackController internal constructor(
         publishState(controller)
     }
 
+    /** A replacement queue must use the same local-pause eligibility as a resume in place. */
+    private fun MediaController.pausedPositionFor(chapter: ChapterSummary): Long? {
+        val current = currentMediaItem ?: return null
+        if (!pausedForResume || current.mediaId != TtsRoadMediaIds.chapter(chapter.resolvedChapterId) ||
+            chapter.resolvedFictionId <= 0 ||
+            current.mediaMetadata.extras?.getInt("fiction_id") != chapter.resolvedFictionId ||
+            !_state.value.canResumePaused(chapter)
+        ) return null
+        return currentPosition.coerceAtLeast(0L)
+    }
+
+    /** Keep a longer live queue, but never let a stale offline stop cut off an online Resume. */
+    private fun MediaController.coversQueue(items: List<MediaItem>, startIndex: Int): Boolean {
+        val first = currentMediaItemIndex - startIndex
+        if (first < 0 || first + items.size > mediaItemCount) return false
+        if (getMediaItemAt(mediaItemCount - 1).mediaMetadata.extras?.containsKey(OfflineGapChapterId) == true) {
+            return false
+        }
+        return items.indices.all { getMediaItemAt(first + it).mediaId == items[it].mediaId }
+    }
+
     /** Home and Book details have the same Resume contract, even inside the replay threshold. */
-    private fun resumeInPlace(controller: MediaController, chapter: ChapterSummary): Boolean {
+    private fun resumeInPlace(
+        controller: MediaController,
+        chapter: ChapterSummary,
+        keepPause: Boolean = controller.pausedPositionFor(chapter) != null,
+    ): Boolean {
         val current = controller.currentMediaItem ?: return false
         if (current.mediaId != TtsRoadMediaIds.chapter(chapter.resolvedChapterId)) return false
         if (controller.isPlaying || controller.waitingForAudio) return true
-        if (!controller.pausedForResume || chapter.resolvedFictionId <= 0 ||
-            current.mediaMetadata.extras?.getInt("fiction_id") != chapter.resolvedFictionId ||
-            !_state.value.canResumePaused(chapter)
-        ) return false
+        if (!keepPause) return false
         controller.play()
         publishState(controller)
         return true
@@ -343,18 +367,15 @@ class PlaybackController internal constructor(
         currentCoroutineContext().ensureActive()
         val live = tokenStore.current()
         if (!live.isLoggedIn || !live.isSameSession(owner)) return false
-        // A pause inside the last twenty seconds is still a pause. When offline we may need to
-        // install a shorter queue to stop at a gap, but it should start at that same exact place.
-        if (startPositionMsOverride == null &&
-            (offlineGap == null || controller.isPlaying || controller.waitingForAudio) &&
-            resumeInPlace(controller, target)
-        ) return true
-        val startPositionMs = startPositionMsOverride
-            ?: controller.currentPosition.takeIf { offlineGap != null && _state.value.canResumePaused(target) }
-            ?: (target.startPositionSeconds * 1000).roundToLong()
         val items = built.mapIndexed { index, (_, item) ->
             if (index == built.lastIndex) item.withOfflineGap(offlineGap) else item
         }
+        // Reconnecting near the end of a download can leave less time than the service poll
+        // interval. Install the newly available successors now, preserving a valid exact pause.
+        val pause = if (startPositionMsOverride == null) controller.pausedPositionFor(target) else null
+        val keepPause = pause != null && offlineGap == null && controller.coversQueue(items, startIndex)
+        if (startPositionMsOverride == null && resumeInPlace(controller, target, keepPause)) return true
+        val startPositionMs = startPositionMsOverride ?: pause ?: (target.startPositionSeconds * 1000).roundToLong()
         val ticket = SessionBoundQueue.issue(owner, items, startIndex, startPositionMs)
         try {
             queueSnapshot.invalidate()

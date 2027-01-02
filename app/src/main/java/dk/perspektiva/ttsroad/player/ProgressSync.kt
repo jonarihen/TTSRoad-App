@@ -94,7 +94,7 @@ class ProgressSync(
     private val repository: TtsRoadRepository,
     private val store: PendingProgressStore,
     /** Reconcile local copies, retiring observations only through each rejected chapter's own stamp. */
-    private val onSettled: suspend (SessionState, List<UnsentPosition>, Map<Int, Long>) -> Unit = { _, _, _ -> },
+    private val onSettled: suspend (SessionState, List<UnsentPosition>, Map<Int, PendingProgress>) -> Unit = { _, _, _ -> },
     /** Told which chapters a flush just got the server to hold as played, so open lists can follow (#526). */
     private val onPlayed: (fictionId: Int, chapterIds: Collection<Int>) -> Unit = { _, _ -> },
 ) {
@@ -315,7 +315,7 @@ class ProgressSync(
         forgotten: Set<Int>,
     ) {
         val byChapter = states.associateBy { it.chapterId }
-        val rejectedThrough = mutableMapOf<Int, Long>()
+        val rejected = mutableMapOf<Int, PendingProgress>()
         val updates = resolved.mapNotNull { entry ->
             val id = entry.chapterId
             val remote = byChapter[id]
@@ -325,7 +325,7 @@ class ProgressSync(
                     remote?.lastListenedAt ?: entry.clientUpdatedAt, entry.fictionId,
                 )
                 remote != null || id in forgotten -> {
-                    rejectedThrough[id] = entry.recordedAtMillis
+                    rejected[id] = entry
                     val position = remote?.positionSeconds ?: 0.0
                     val played = remote?.isPlayed == true
                     val resetAt = if (position == 0.0 && !played && remote?.lastListenedAt == null) {
@@ -341,7 +341,7 @@ class ProgressSync(
         }
         resolved.filter { it.chapterId in accepted && it.isPlayed }.groupBy({ it.fictionId }, { it.chapterId })
             .forEach { (fictionId, ids) -> onPlayed(fictionId, ids) }
-        if (updates.isNotEmpty()) onSettled(session, updates, rejectedThrough)
+        if (updates.isNotEmpty()) onSettled(session, updates, rejected)
     }
 
     /**

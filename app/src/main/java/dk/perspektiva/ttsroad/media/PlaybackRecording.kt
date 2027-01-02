@@ -89,6 +89,7 @@ internal class PlaybackRecording(
             isPlayed = decision.isPlayed,
             owner = owner,
             observedAtMillis = observation.observedAt,
+            playedRevision = decision.revision,
         )
         return RecordedProgress(entry, decision.newlyPlayed).also { observation.committed = it }
     }

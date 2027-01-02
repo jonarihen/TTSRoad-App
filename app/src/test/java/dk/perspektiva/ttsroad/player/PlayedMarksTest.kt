@@ -75,7 +75,7 @@ class PlayedMarksTest {
             // The service was awaiting preferences while a manual mark completed.
             marks.remember(listOf(7), true)
             val manualRevision = marks.revision
-            assertEquals(PlayedDecision(true, false), marks.resolveObservation(7, false, auto, oldQueue))
+            assertEquals(PlayedDecision(true, false, manualRevision), marks.resolveObservation(7, false, auto, oldQueue))
             assertEquals(manualRevision, marks.revision)
         }
     }
@@ -84,15 +84,15 @@ class PlayedMarksTest {
     fun `an automatic mark is attributed only once including after an explicit undo and a fresh queue`() {
         val marks = PlayedMarks()
         val initial = marks.revision
-        assertEquals(PlayedDecision(true, false), marks.resolveObservation(7, true, true, initial))
+        assertEquals(PlayedDecision(true, false, initial), marks.resolveObservation(7, true, true, initial))
         marks.remember(listOf(7), false)
-        assertEquals(PlayedDecision(false, false), marks.resolveObservation(7, true, false, initial))
-        assertEquals(PlayedDecision(true, true), marks.resolveObservation(7, true, true, initial))
-        assertEquals(PlayedDecision(true, false), marks.resolveObservation(7, true, true, initial))
+        assertEquals(PlayedDecision(false, false, initial + 1), marks.resolveObservation(7, true, false, initial))
+        assertEquals(PlayedDecision(true, true, initial + 2), marks.resolveObservation(7, true, true, initial))
+        assertEquals(PlayedDecision(true, false, initial + 2), marks.resolveObservation(7, true, true, initial))
         val fresh = marks.revision
-        assertEquals(PlayedDecision(false, false), marks.resolveObservation(7, false, false, fresh))
-        assertEquals(PlayedDecision(true, true), marks.resolveObservation(7, false, true, fresh))
-        assertEquals(PlayedDecision(true, false), marks.resolveObservation(7, false, true, fresh))
+        assertEquals(PlayedDecision(false, false, fresh), marks.resolveObservation(7, false, false, fresh))
+        assertEquals(PlayedDecision(true, true, fresh + 1), marks.resolveObservation(7, false, true, fresh))
+        assertEquals(PlayedDecision(true, false, fresh + 1), marks.resolveObservation(7, false, true, fresh))
     }
 
     @Test

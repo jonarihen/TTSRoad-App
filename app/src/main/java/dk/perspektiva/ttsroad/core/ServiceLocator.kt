@@ -295,15 +295,16 @@ object ServiceLocator {
             progressSync ?: ProgressSync(
                 repository = repository(context),
                 store = pendingProgress(context),
-                onSettled = { owner, positions, rejectedThrough ->
+                onSettled = { owner, positions, rejected ->
                     val corrections = positions.filter { it.superseded }
                     if (owner.isSameSession(tokenStore(context).current())) {
-                        for (position in corrections) {
-                            playedMarks.remember(listOf(position.chapterId), position.played)
+                        val applicable = positions.filter { position ->
+                            !position.superseded ||
+                                playedMarks.applyCorrection(rejected.getValue(position.chapterId), position.played)
                         }
-                        libraryCache(context).settlePlayback(owner, positions)
+                        libraryCache(context).settlePlayback(owner, applicable)
                         corrections.groupBy { it.fictionId }.forEach { (fictionId, entries) ->
-                            val cutoffs = entries.associate { it.chapterId to rejectedThrough.getValue(it.chapterId) }
+                            val cutoffs = entries.associate { it.chapterId to rejected.getValue(it.chapterId).recordedAtMillis }
                             clearSupersededNote(context, owner, fictionId, cutoffs)
                         }
                     }

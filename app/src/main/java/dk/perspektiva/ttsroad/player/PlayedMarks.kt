@@ -1,7 +1,7 @@
 package dk.perspektiva.ttsroad.player
 
 /** Only a threshold crossing that actually changed the flag belongs to this observation. */
-internal data class PlayedDecision(val isPlayed: Boolean, val newlyPlayed: Boolean)
+internal data class PlayedDecision(val isPlayed: Boolean, val newlyPlayed: Boolean, val revision: Long)
 
 /**
  * Keeps a chapter's played flag sticky while it is listened to again (#325).
@@ -62,7 +62,20 @@ class PlayedMarks {
         val alreadyPlayed = override?.played ?: loadedAsPlayed
         val newlyPlayed = thresholdReached && !alreadyPlayed
         if (newlyPlayed) known[chapterId] = Mark(true, ++revision)
-        return PlayedDecision(isPlayed = alreadyPlayed || newlyPlayed, newlyPlayed = newlyPlayed)
+        return PlayedDecision(isPlayed = alreadyPlayed || newlyPlayed, newlyPlayed = newlyPlayed, revision = revision)
+    }
+
+    /**
+     * The server corrected a pending observation. Between retiring it from the outbox and
+     * applying this answer, a manual mark or a new completion can have changed that chapter.
+     * Compare and update under the same lock as remember(), without relying on wall-clock order.
+     */
+    @Synchronized
+    internal fun applyCorrection(rejected: PendingProgress, played: Boolean): Boolean {
+        val chapterId = rejected.chapterId
+        if ((known[chapterId]?.revision ?: 0L) > rejected.playedRevision) return false
+        known[chapterId] = Mark(played, ++revision)
+        return true
     }
 
     /** A final service save can outlive its session. Its decisions stay private to that queue. */

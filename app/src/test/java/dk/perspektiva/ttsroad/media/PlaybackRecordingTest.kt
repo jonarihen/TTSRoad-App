@@ -90,6 +90,21 @@ class PlaybackRecordingTest {
         observedAt = at,
     )
 
+    @Test
+    fun `a completion carries its mark revision until settlement but never across processes`() {
+        val completed = requireNotNull(recorder.record(observation(1, 120_000L), owner, autoMark = true))
+        assertTrue(completed.newlyPlayed)
+        assertTrue(completed.pending.playedRevision > 0L)
+        assertEquals(marks.revision, completed.pending.playedRevision)
+        assertEquals(0L, PendingProgressStore(context).pendingFor(owner).single().playedRevision)
+
+        val rejected = pending.resolve(listOf(completed.pending)).single()
+        marks.remember(listOf(2), played = true)
+        assertTrue(marks.applyCorrection(rejected, played = false))
+        assertFalse(marks.resolve(1, loadedAsPlayed = true, thresholdReached = false))
+        assertTrue(marks.resolve(2, loadedAsPlayed = false, thresholdReached = false))
+    }
+
     private suspend fun finish(vararg outstanding: ProgressObservation, player: FakePlayer = FakePlayer()) {
         recorder.finish(player, outstanding.toList(), tokens, preferences, historyAccountKey(owner), history, { false }) { sample, entry ->
             results += entry

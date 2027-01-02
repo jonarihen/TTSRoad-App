@@ -290,6 +290,40 @@ class ProgressSyncTest {
     }
 
     @Test
+    fun `a correction cannot outrank a manual mark after its record has been retired`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        val marks = PlayedMarks()
+        marks.remember(listOf(7), played = true)
+        val seen = marks.revision
+        for (id in 7..9) store.record(1, id, 42.0, id == 7, owner, playedRevision = seen)
+        val corrected = mutableListOf<Int>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, rejected ->
+            assertTrue(store.isEmpty())
+            // The async cleanup for a mark can no longer find these rejected records.
+            marks.remember(listOf(7), played = false)
+            marks.remember(listOf(8), played = true)
+            for (row in rows) {
+                val entry = rejected.getValue(row.chapterId)
+                assertEquals(seen, entry.playedRevision)
+                if (marks.applyCorrection(entry, row.played)) corrected += row.chapterId
+            }
+        })
+        server.enqueue(MockResponse().setBody(
+            """{"rejected":[{"chapter_id":7,"reason":"stale"},{"chapter_id":8,"reason":"forgotten"},
+                {"chapter_id":9,"reason":"stale"}],"server_state":[
+                {"chapter_id":7,"position_seconds":90.0,"is_played":true},
+                {"chapter_id":9,"position_seconds":90.0,"is_played":true}]}""",
+        ))
+
+        assertTrue(sync.flush().drained)
+        assertEquals(listOf(9), corrected)
+        assertFalse(marks.resolve(7, loadedAsPlayed = true, thresholdReached = false, snapshotRevision = seen))
+        assertTrue(marks.resolve(8, loadedAsPlayed = false, thresholdReached = false, snapshotRevision = seen))
+        assertTrue(marks.resolve(9, loadedAsPlayed = false, thresholdReached = false, snapshotRevision = seen))
+    }
+
+    @Test
     fun `a delayed batch retires notes through each rejected observation without touching accepted ones`() = runTest {
         val repository = repository(batchProgress = true)
         val store = pendingStore()
@@ -297,7 +331,9 @@ class ProgressSyncTest {
         store.record(1, 8, 150.0, true, owner = owner, observedAtMillis = 5_000L)
         store.record(1, 9, 15.0, false, owner = owner, observedAtMillis = 6_000L)
         var retired = emptyMap<Int, Long>()
-        val sync = ProgressSync(repository, store, onSettled = { _, _, through -> retired = through })
+        val sync = ProgressSync(repository, store, onSettled = { _, _, rejected ->
+            retired = rejected.mapValues { it.value.recordedAtMillis }
+        })
         server.enqueue(MockResponse().setBody(
             """{"accepted":[{"chapter_id":9}],"rejected":[
                 {"chapter_id":7,"reason":"forgotten"},{"chapter_id":8,"reason":"stale"}],
