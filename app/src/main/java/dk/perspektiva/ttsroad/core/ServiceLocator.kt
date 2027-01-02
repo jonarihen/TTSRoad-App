@@ -331,6 +331,9 @@ object ServiceLocator {
                 // rather than only on chapters that happened to be opened beforehand.
                 pinReadAlong = { chapterId -> repository(context).pinReadAlong(chapterId) },
                 unpinReadAlong = { chapterId -> repository(context).unpinReadAlong(chapterId) },
+                readerRecordingChanged = { session, chapterId, hash, completed ->
+                    repository(context).readerRecordingChanged(session, chapterId, hash, completed)
+                },
                 // A download that is gone cannot be stale, and its recorded hash describes bytes
                 // that are no longer on disk.
                 forgetAudioHash = { scope, chapterId -> staleDownloads(context).forget(chapterId, scope) },

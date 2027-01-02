@@ -1,7 +1,9 @@
 package dk.perspektiva.ttsroad.data
 
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -76,6 +78,59 @@ class BookmarksRepositoryTest {
 
     private fun json(body: String) =
         MockResponse().setBody(body).setHeader("Content-Type", "application/json")
+
+    @Test
+    fun `a different login cannot receive a pending note report or saved playback request`() = runTest {
+        val original = SessionState(serverUrl = server.url("/").toString(), token = "old", username = "reader")
+        val store = FakeSessionStore(original)
+        val repository = TtsRoadRepository(store)
+        server.enqueue(json("""{"capabilities":{"bookmarks":true,"pronunciation_reports":true}}"""))
+        repository.refreshCurrentCapabilities()
+        store.replace(original.copy(token = "new", username = "different"))
+        val attempted = listOf(
+            runCatching { repository.createBookmark(10, 4.5, note = "private", owner = original) },
+            runCatching { repository.createBookmark(10, 4.5, kind = BookmarkKindAuto, owner = original) },
+            runCatching { repository.breadcrumbs(original) },
+            runCatching { repository.deleteBookmark(21, owner = original) },
+            runCatching { repository.createPronunciationReport(10, 4.5, word = "word", owner = original) },
+            runCatching { repository.deletePronunciationReport(21, owner = original) },
+            runCatching { repository.chapters(17, asSession = original) },
+            runCatching { repository.localReadAlong(10, original) },
+            runCatching { repository.readerRecordingChanged(original, 10, "new-audio", true) },
+        )
+        attempted.forEach { assertTrue(it.toString(), it.exceptionOrNull() is IllegalStateException) }
+        assertTrue(repository.readerRecordings.value.isEmpty())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a late auto bookmark list cannot remove the next login's matching ID`() = runTest {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "old", username = "reader")
+        val store = FakeSessionStore(owner)
+        val repository = TtsRoadRepository(store)
+        server.enqueue(json(capabilities(true)))
+        repository.refreshCurrentCapabilities()
+        server.takeRequest()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.method) {
+                "POST" -> json("""{"bookmark":{"id":17,"chapter_id":10,"kind":"auto"}}""")
+                "GET" -> {
+                    store.replace(owner.copy(token = "new", username = "someone else"))
+                    json("""{"bookmarks":[{"id":21,"chapter_id":10,"kind":"auto"}]}""")
+                }
+                else -> MockResponse().setResponseCode(204)
+            }
+        }
+        assertEquals(17, repository.createBookmark(10, 4.5, kind = BookmarkKindAuto, owner = owner)?.id)
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"kind\":\"auto\""))
+        val late = runCatching { repository.breadcrumbs(owner) }
+        assertTrue(late.exceptionOrNull() is IllegalStateException)
+        val requested = server.takeRequest()
+        assertEquals("auto", requested.requestUrl?.queryParameter("kind"))
+        assertEquals("Bearer old", requested.getHeader("Authorization"))
+        assertTrue(runCatching { repository.deleteBookmark(21, owner = owner) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(3, server.requestCount)
+    }
 
     @Test
     fun `the list asks for manual marks only`() = runTest {

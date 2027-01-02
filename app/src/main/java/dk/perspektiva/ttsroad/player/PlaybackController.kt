@@ -24,6 +24,7 @@ import dk.perspektiva.ttsroad.data.parseServerInstant as parseListeningInstant
 import dk.perspektiva.ttsroad.data.sanitizeSpeed
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackCommand
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackMessage
+import dk.perspektiva.ttsroad.media.playbackItemBelongsToSession
 import dk.perspektiva.ttsroad.media.QueuedFictionEdit
 import dk.perspektiva.ttsroad.media.SessionBoundQueue
 import dk.perspektiva.ttsroad.media.TtsRoadMediaIds
@@ -369,6 +370,10 @@ class PlaybackController internal constructor(
     internal fun reportedPositionMs(): Long? = controller?.currentPosition?.coerceAtLeast(0L)
 
     @MainThread
+    internal fun captureMoment(owner: SessionState): PlaybackMoment? =
+        controller?.takeIf { it.isConnected }?.let { InProcessPlayer.captureMoment(it, owner) }
+
+    @MainThread
     internal fun readAlongSample(): ReadAlongPlaybackSample? {
         check(Looper.myLooper() == Looper.getMainLooper())
         val controller = controller?.takeIf { it.isConnected } ?: return null
@@ -425,13 +430,14 @@ class PlaybackController internal constructor(
 
     /**
      * Seek to a specific chapter (by media id) and position — used by "jump back" to land on
-     * wherever the listener was at a chosen moment. Returns true if the chapter is in the current
-     * queue; if it isn't (a different fiction is loaded), playback is left untouched.
+     * wherever the listener was at a chosen moment. The same numeric ID may occur in another
+     * library. Leave a previous login's queue untouched and let the caller reload the right one.
      */
-    fun seekToMediaId(mediaId: String, positionMs: Long): Boolean {
-        val controller = controller ?: return false
+    fun seekToMediaId(mediaId: String, positionMs: Long, owner: SessionState): Boolean {
+        val controller = controller?.takeIf { it.isConnected } ?: return false
         for (index in 0 until controller.mediaItemCount) {
-            if (controller.getMediaItemAt(index).mediaId == mediaId) {
+            val item = controller.getMediaItemAt(index)
+            if (item.mediaId == mediaId && playbackItemBelongsToSession(item, owner)) {
                 controller.seekTo(index, positionMs.coerceAtLeast(0L))
                 controller.play()
                 publishState(controller)

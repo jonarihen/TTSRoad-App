@@ -12,6 +12,12 @@ import org.junit.Test
  * the function the way that bookkeeping does, one playing-chapter change at a time.
  */
 class ReaderFollowTest {
+    @Test
+    fun `a manual passage survives auto advance until following is explicitly resumed`() {
+        assertNull(readerFollowTarget(10, 10, 11, following = false))
+        assertNull(readerFollowTarget(10, 11, 12, following = false))
+        assertEquals(13, readerFollowTarget(12, 12, 13, following = true))
+    }
 
     /**
      * Replays a run of playing-chapter changes against a reader that starts on [readerChapterId],

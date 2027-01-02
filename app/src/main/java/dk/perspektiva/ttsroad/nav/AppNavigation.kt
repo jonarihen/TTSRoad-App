@@ -42,6 +42,7 @@ sealed interface AppScreen {
     data class Reader(
         val chapterId: Int,
         val title: String,
+        val savedPositionMs: Long? = null,
     ) : AppScreen
 
     data object Settings : AppScreen
@@ -122,7 +123,7 @@ val AppScreen.saveKey: String
         AppScreen.Player -> "Player"
         // Keyed by chapter, so reading on to the next one starts at the top of the new chapter
         // rather than restoring the scroll position of the one just finished.
-        is AppScreen.Reader -> "Reader:$chapterId"
+        is AppScreen.Reader -> savedPositionMs?.let { "SavedReader:$chapterId:$it" } ?: "Reader:$chapterId"
         AppScreen.Settings -> "Settings"
         is AppScreen.SettingsDetail -> "Settings:${category.name}"
         AppScreen.Devices -> "Devices"

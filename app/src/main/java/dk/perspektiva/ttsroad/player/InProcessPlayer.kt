@@ -5,6 +5,19 @@ import androidx.annotation.MainThread
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import dk.perspektiva.ttsroad.data.SessionState
+import dk.perspektiva.ttsroad.media.TtsRoadMediaIds
+import dk.perspektiva.ttsroad.media.playbackItemBelongsToSession
+
+/** All values in a phone bookmark or report come from one main-thread observation. */
+internal data class PlaybackMoment(
+    val chapterId: Int,
+    val fictionId: Int?,
+    val positionMs: Long,
+    val title: String?,
+) {
+    val positionSeconds: Double get() = positionMs / 1000.0
+}
 
 /**
  * The service's own player, published for the one reader that cannot live with a controller's
@@ -58,6 +71,23 @@ internal object InProcessPlayer {
         player.removeListener(listener)
         this.player = null
         discontinuityGeneration++
+    }
+
+    @MainThread
+    fun captureMoment(fallback: Player, owner: SessionState): PlaybackMoment? {
+        val source = player ?: fallback
+        if (Looper.myLooper() != source.applicationLooper) return null
+        val item = source.currentMediaItem ?: return null
+        if (!playbackItemBelongsToSession(item, owner)) return null
+        val extras = item.mediaMetadata.extras
+        val id = TtsRoadMediaIds.chapterId(item.mediaId) ?: extras?.getInt("chapter_id") ?: return null
+        if (id <= 0) return null
+        return PlaybackMoment(
+            chapterId = id,
+            fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 },
+            positionMs = source.currentPosition.coerceAtLeast(0L),
+            title = item.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() },
+        )
     }
 
     @MainThread

@@ -110,6 +110,7 @@ import dk.perspektiva.ttsroad.player.classifyPlaybackError
 import dk.perspektiva.ttsroad.player.retryDelayMs
 import dk.perspektiva.ttsroad.player.skipTargetMs
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -298,7 +299,12 @@ class TtsRoadMediaService : MediaLibraryService() {
                     if (::player.isInitialized) stopSignedOutPlayback(player)
                 }
                 val previousAuth = audioAuth
-                noteOwner = historyAccountKey(state)
+                val newOwner = historyAccountKey(state)
+                if (newOwner != noteOwner) {
+                    lastBreadcrumbAt = null
+                    lastBreadcrumbPruneAt = null
+                }
+                noteOwner = newOwner
                 audioAuth = state.audioAuthSnapshot()
                 // A different account on another server or on the same one: the queue, and every
                 // chapter id in it, belongs to the previous account and must not keep playing (or
@@ -964,8 +970,9 @@ class TtsRoadMediaService : MediaLibraryService() {
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
     ): ListenableFuture<SessionResult> {
+        val item = player.currentMediaItem
         val target = bookmarkTargetFor(
-            chapterId = player.currentMediaItem?.mediaMetadata?.extras?.getInt("chapter_id"),
+            chapterId = item?.mediaMetadata?.extras?.getInt("chapter_id"),
             positionMs = player.currentPosition,
         ) ?: return Futures.immediateFuture(
             bookmarkResult(session, controller, BookmarkOutcome.NothingPlaying),
@@ -973,9 +980,12 @@ class TtsRoadMediaService : MediaLibraryService() {
 
         return serviceScope.future {
             val outcome = runCatching {
+                val owner = tokenStore.current()
+                check(playbackItemBelongsToSession(item, owner)) { "Playback belongs to a different sign-in" }
                 repository.createBookmark(
                     chapterId = target.chapterId,
                     positionSeconds = target.positionSeconds,
+                    owner = owner,
                 )
             }.fold(
                 // Null is not a failure to report as one: it is this server having no bookmarks
@@ -1021,15 +1031,15 @@ class TtsRoadMediaService : MediaLibraryService() {
      * is gone and so is the chapter. So the press stores the moment, not a rule: the rule editor,
      * the dry run and the impact list are desk work and stay on the web.
      *
-     * Everything worth having is read synchronously, before anything suspends, exactly as
-     * [bookmarkCurrentMoment] does — including the word, which is why it comes from
-     * [TtsRoadRepository.loadedReadAlong] rather than a fetch. Playback is never touched.
+     * Capture the queue entry and position before anything suspends. Only inspect the transcript
+     * cached for that entry's owner, so a sign-in change cannot attach the wrong word to a report.
      */
     @OptIn(UnstableApi::class)
     private fun reportPronunciationHere(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
     ): ListenableFuture<SessionResult> {
+        val item = player.currentMediaItem
         val target = pronunciationReportTargetFor(player) ?: return Futures.immediateFuture(
             pronunciationReportResult(session, controller, PronunciationReportOutcome.NothingPlaying),
         )
@@ -1037,17 +1047,20 @@ class TtsRoadMediaService : MediaLibraryService() {
         // report with no word still names ten seconds for a human to listen to. Nothing here is
         // allowed to fail the capture, so the lookup neither fetches nor throws.
         return serviceScope.future {
-            val word = pronunciationWordAt(
-                document = repository.loadedReadAlong(target.chapterId),
-                positionSeconds = target.positionSeconds,
-            )
             val outcome = pronunciationReportOutcomeFor(
                 runCatching {
+                    val owner = tokenStore.current()
+                    check(playbackItemBelongsToSession(item, owner)) { "Playback belongs to a different sign-in" }
+                    val word = pronunciationWordAt(
+                        document = repository.memoryReadAlong(target.chapterId, owner),
+                        positionSeconds = target.positionSeconds,
+                    )
                     repository.createPronunciationReport(
                         chapterId = target.chapterId,
                         positionSeconds = target.positionSeconds,
                         fictionId = target.fictionId,
                         word = word,
+                        owner = owner,
                     )
                 },
             )
@@ -1168,8 +1181,10 @@ class TtsRoadMediaService : MediaLibraryService() {
             return
         }
         if (!recordPendingProgress(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt)) return
-        if (!ownsProgress()) return
+        val owner = tokenStore.current()
+        if (!this.ownsProgress(mediaItem, owner)) return
         val flushed = progressSync.flush()
+        if (!owner.isSameSession(tokenStore.current())) return
         if (fictionId in flushed.otherDevices) {
             val other = flushed.otherDevices[fictionId]
             if (otherDeviceWatch.shouldPause(fictionId, other) && player.isPlaying) {
@@ -1179,7 +1194,8 @@ class TtsRoadMediaService : MediaLibraryService() {
             }
         }
 
-        writeBreadcrumb(chapterId = chapterId, positionMs = position)
+        writeBreadcrumb(owner, chapterId = chapterId, positionMs = position)
+        if (!owner.isSameSession(tokenStore.current())) return
         moveKeepAheadWindow(fictionId = fictionId, chapterId = chapterId)
     }
 
@@ -1206,11 +1222,8 @@ class TtsRoadMediaService : MediaLibraryService() {
         return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
-    private fun ownsProgress(mediaItem: MediaItem, current: SessionState): Boolean {
-        val itemSession = mediaItem.mediaMetadata.extras?.getString("queue_session_key")
-        return audioItemBelongsToSession(mediaItem, current) &&
-            (itemSession == null || notificationSessionKey(current) == itemSession)
-    }
+    private fun ownsProgress(mediaItem: MediaItem, current: SessionState): Boolean =
+        playbackItemBelongsToSession(mediaItem, current)
 
     /**
      * Queue [mediaItem]'s position in [pendingProgress] for the current account, if it owns the
@@ -1290,32 +1303,31 @@ class TtsRoadMediaService : MediaLibraryService() {
      * Deliberately much rarer than the local snapshot above — see [ServerBreadcrumbIntervalMs]. The
      * local store keeps its full-resolution trail either way; this is the cross-device overlay.
      *
-     * Every failure here is swallowed. A breadcrumb is a convenience, and the caller's real job is
-     * saving the listening position — an offline phone must not lose that to a failed extra write.
+     * A breadcrumb is optional. Failure must not stop progress saves or follow-up downloads.
+     * The point and every prune request stay on the playback session that produced it.
      */
-    private suspend fun writeBreadcrumb(chapterId: Int, positionMs: Long) {
+    private suspend fun writeBreadcrumb(owner: SessionState, chapterId: Int, positionMs: Long) {
+        if (!owner.isSameSession(tokenStore.current())) return
         val now = System.currentTimeMillis()
         if (!shouldWriteBreadcrumb(lastBreadcrumbAt, now)) return
-        // Claimed before the call rather than after it, so a slow or hanging write cannot let the
-        // next tick queue a second one behind it.
+        // Claim the interval before the call, so the next tick cannot queue a duplicate.
         lastBreadcrumbAt = now
-
-        val written = runCatching {
+        try {
             repository.createBookmark(
                 chapterId = chapterId,
                 positionSeconds = positionMs / 1000.0,
                 kind = BookmarkKindAuto,
-            )
-        }.getOrNull()
-        // Null means this server has no bookmarks capability at all. Stop reaching for it: there is
-        // nothing to prune either, and the next tick would only repeat the same failed call.
-        if (written == null) return
-
-        if (!shouldWriteBreadcrumb(lastBreadcrumbPruneAt, now, BreadcrumbPruneIntervalMs)) return
-        lastBreadcrumbPruneAt = now
-        runCatching {
-            val stale = breadcrumbsToPrune(repository.breadcrumbs().orEmpty())
-            for (id in stale) repository.deleteBookmark(id)
+                owner = owner,
+            ) ?: return
+            if (!owner.isSameSession(tokenStore.current())) return
+            if (!shouldWriteBreadcrumb(lastBreadcrumbPruneAt, now, BreadcrumbPruneIntervalMs)) return
+            lastBreadcrumbPruneAt = now
+            val stale = breadcrumbsToPrune(repository.breadcrumbs(owner).orEmpty())
+            for (id in stale) repository.deleteBookmark(id, owner = owner)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The server was unreachable or the listener signed out. A later tick can try again.
         }
     }
 
@@ -2444,6 +2456,14 @@ internal fun sameAudioServer(first: AudioAuthSnapshot, second: AudioAuthSnapshot
 /** Same backend and the same account on it — a token rotation, not a different user. */
 internal fun sameAudioAccount(first: AudioAuthSnapshot, second: AudioAuthSnapshot): Boolean =
     sameAudioServer(first, second) && first.account == second.account
+
+/** Use the same ownership check for the phone, system controls and automatic progress writes. */
+@OptIn(UnstableApi::class)
+internal fun playbackItemBelongsToSession(item: MediaItem?, session: SessionState): Boolean {
+    if (!audioItemBelongsToSession(item, session)) return false
+    val itemSession = item?.mediaMetadata?.extras?.getString("queue_session_key")
+    return itemSession == null || notificationSessionKey(session) == itemSession
+}
 
 @OptIn(UnstableApi::class)
 internal fun audioItemBelongsToSession(item: MediaItem?, session: SessionState): Boolean =
