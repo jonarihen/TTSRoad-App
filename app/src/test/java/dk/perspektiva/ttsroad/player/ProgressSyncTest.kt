@@ -111,6 +111,25 @@ class ProgressSyncTest {
     private val owner get() = SessionState(serverUrl = server.url("/").toString(), token = "t0ken", username = "reader")
 
     @Test
+    fun `backup excludes other accounts and distinguishes permanent refusal from a newer destination`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        val other = owner.copy(username = "second")
+        store.record(1, 7, 30.0, false, owner = owner)
+        store.record(1, 8, 30.0, false, owner = owner)
+        store.record(1, 9, 30.0, false, owner = other)
+        server.enqueue(MockResponse().setBody(
+            """{"accepted":[],"rejected":[{"chapter_id":7,"reason":"stale"},{"chapter_id":8,"reason":"not_found"}],"server_state":[]}""",
+        ))
+        val gap = ProgressSync(repository, store).flushForBackup(owner)
+        assertEquals(0, gap.queued)
+        assertEquals(1, gap.refused)
+        assertEquals(9, store.pending().single().chapterId)
+        server.takeRequest()
+        assertFalse(server.takeRequest().body.readUtf8().contains(""""chapter_id":9"""))
+    }
+
+    @Test
     fun `queued positions go to the batch endpoint with their stamps`() = runTest {
         val repository = repository(batchProgress = true)
         val store = pendingStore { 1_700_000_000_000L }

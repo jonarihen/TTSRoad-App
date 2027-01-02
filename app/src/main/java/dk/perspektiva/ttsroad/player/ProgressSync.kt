@@ -50,7 +50,14 @@ data class ProgressFlushResult(
      * A fiction missing from the map was not answered for, which is not the same as "nobody".
      */
     val otherDevices: Map<Int, OtherDevice?> = emptyMap(),
+    /** Entries the server could not use. A newer server position is a valid reconciliation. */
+    val refused: Int = 0,
 )
+
+/** Keep retryable changes distinct from permanent rejections when exporting a backup. */
+internal data class BackupGap(val queued: Int = 0, val refused: Int = 0) {
+    val total get() = queued + refused
+}
 
 /** How long [ProgressSync.flushUntilCapabilitiesResolve] waits between attempts: about four minutes in all. */
 val CapabilityRetryDelaysMs: List<Long> = listOf(5_000L, 15_000L, 45_000L, 180_000L)
@@ -94,10 +101,20 @@ class ProgressSync(
      * Never throws: this runs from the media service, where a failure has no user to report it to
      * and the correct behaviour is to leave the entry queued for next time.
      */
-    suspend fun flush(): ProgressFlushResult = flushing.withLock {
+    suspend fun flush(): ProgressFlushResult = flushAs(null)
+
+    /** Wait behind a service flush, then retry only this export's listener. */
+    internal suspend fun flushForBackup(owner: SessionState): BackupGap {
+        if (store.pendingFor(owner).isEmpty()) return BackupGap()
+        val result = flushAs(owner)
+        return BackupGap(queued = store.pendingFor(owner).size, refused = result.refused)
+    }
+
+    private suspend fun flushAs(owner: SessionState?): ProgressFlushResult = flushing.withLock {
         // Only the signed-in account's own entries. Another account's wait for it to come back;
         // posting them here would write that listener's chapter positions into this account.
         val session = repository.currentSession()
+        check(owner == null || owner.isSameSession(session)) { "Sign-in changed. Start the export again." }
         val queued = store.pendingFor(session)
         if (queued.isEmpty()) return@withLock ProgressFlushResult(drained = true)
 
@@ -152,6 +169,7 @@ class ProgressSync(
 
     private suspend fun flushBatched(queued: List<PendingProgress>, session: SessionState, limit: Int): ProgressFlushResult {
         var accepted = 0
+        var refusedCount = 0
         var sent = 0
         val overridden = mutableListOf<PlaybackSyncState>()
         val otherDevices = mutableMapOf<Int, OtherDevice?>()
@@ -167,6 +185,7 @@ class ProgressSync(
             }
             if (attempt.exceptionOrNull()?.isPermanentRefusal() == true) {
                 // Refused as a whole: resending it unchanged would fail identically, forever.
+                refusedCount += batch.size
                 withContext(Dispatchers.IO) { store.resolve(batch) }
                 continue
             }
@@ -174,6 +193,9 @@ class ProgressSync(
 
             sent += batch.size
             accepted += response.accepted.size
+            refusedCount += response.rejected.count {
+                it.reason in TerminalRejectReasons && it.reason != "stale" && it.reason != "forgotten"
+            }
             response.otherDevice.forEach { (id, other) -> id.toIntOrNull()?.let { otherDevices[it] = other } }
 
             // Anything the server accepted is done with. So is anything it rejected for a reason
@@ -205,6 +227,7 @@ class ProgressSync(
             overriddenByServer = overridden,
             drained = store.pendingFor(session).isEmpty(),
             otherDevices = otherDevices,
+            refused = refusedCount,
         )
     }
 
@@ -222,6 +245,7 @@ class ProgressSync(
      */
     private suspend fun flushOneAtATime(queued: List<PendingProgress>, session: SessionState): ProgressFlushResult {
         var accepted = 0
+        var refusedCount = 0
         val overridden = mutableListOf<PlaybackSyncState>()
         val otherDevices = mutableMapOf<Int, OtherDevice?>()
         for (entry in queued) {
@@ -237,6 +261,7 @@ class ProgressSync(
                 )
             }
             val refused = attempt.exceptionOrNull()?.isPermanentRefusal() == true
+            if (refused) refusedCount++
             // Still offline; keep this and everything after it. A refused entry (its chapter was
             // deleted, say) is dropped instead — at the head of the queue it would block the rest.
             if (attempt.isFailure && !refused) break
@@ -256,6 +281,7 @@ class ProgressSync(
             overriddenByServer = overridden,
             drained = store.pendingFor(session).isEmpty(),
             otherDevices = otherDevices,
+            refused = refusedCount,
         )
     }
 }
