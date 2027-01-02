@@ -664,12 +664,16 @@ class LibraryCacheOfflineTest {
         val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
         val response = ChaptersResponse(fiction = FictionSummary(7, "Wild Orchard"), chapters = listOf(savedRow))
         chapterLists.write("account-a", 7, false, response)
-        cache().removeFiction(7, owner, BookEnding.NeverAgain)
+        server.enqueue(MockResponse().setResponseCode(503))
+        val current = cache()
+        current.removeFiction(7, owner, BookEnding.NeverAgain)
         val reopened = cache()
         withTimeout(10_000) {
             while (reopened.savedBooks(owner, listOf(7)).single().ending != BookEnding.NeverAgain) {
                 kotlinx.coroutines.delay(10)
             }
+            // The removal also refreshes Home. Let it finish before Main is reset.
+            current.library.first { !it.isRefreshing }
         }
     }
 
