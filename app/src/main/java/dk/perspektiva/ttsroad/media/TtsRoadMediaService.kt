@@ -478,10 +478,20 @@ class TtsRoadMediaService : MediaLibraryService() {
             advance = {
                 val account = audioAuth.account
                 val response = repository.advanceQueue()
-                if (response?.status == QueueStatusPlaying) {
-                    response.item?.let { TtsRoadMediaItems.queueItem(it, serverUrl()) }
-                        ?.let { withAudioAccount(it, account) }
-                } else null
+                when (response?.status) {
+                    null, "empty" -> null
+                    QueueStatusPlaying -> {
+                        val item = requireNotNull(response.item)
+                        require(item.chapterId > 0 && item.fictionId > 0)
+                        withAudioAccount(requireNotNull(TtsRoadMediaItems.queueItem(item, serverUrl())), account)
+                    }
+                    else -> error("Unexpected queue advance response")
+                }
+            },
+            onAdvanceFailed = {
+                val message = "Couldn’t start the next chapter. Check Up Next before playing another."
+                publishPlaybackFeedback(message)
+                session.sendError(SessionError(SessionError.ERROR_IO, message))
             },
             allowContinuation = {
                 tickSleepTimer()

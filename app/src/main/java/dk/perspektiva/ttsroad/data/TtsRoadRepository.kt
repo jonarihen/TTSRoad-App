@@ -26,8 +26,10 @@ import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import retrofit2.HttpException
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -232,6 +234,15 @@ class TtsRoadRepository(
             if (request.header(NoAuthHeader) != null) {
                 builder.removeHeader(NoAuthHeader)
                     .tag(RequestAuth::class.java, null)
+            }
+            if (request.header(SingleAttemptHeader) != null) {
+                val body = requireNotNull(request.body)
+                builder.removeHeader(SingleAttemptHeader).method(request.method, object : RequestBody() {
+                    override fun contentType() = body.contentType()
+                    override fun contentLength() = body.contentLength()
+                    override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+                    override fun isOneShot() = true
+                })
             }
             // A file upload borrows a longer clock from the same client rather than getting a
             // client of its own: sharing the connection pool is the whole reason there is one

@@ -221,6 +221,41 @@ class QueueRepositoryTest {
     }
 
     @Test
+    fun `a consumed chapter has no row id while remaining rows retain theirs`() = runTest {
+        val repository = repository(queue = true)
+        for (source in listOf("queue", "continue")) {
+            server.enqueue(json("""
+                {"status":"playing","source":"$source","item":{
+                    "id":null,"position":0,"chapter_id":3,"fiction_id":2,
+                    "chapter_title":"First","fiction_title":"B","audio_duration":600.0,
+                    "is_played":false,"position_seconds":120.0,
+                    "audio":{"url":"https://s/audio/book-b/0001.mp3"}},
+                 "items":[{"id":44,"chapter_id":91,"fiction_id":6}],"total":1}
+            """))
+            val response = requireNotNull(repository.advanceQueue())
+            val chapter = requireNotNull(response.item)
+            assertNull(chapter.id)
+            assertEquals(3, chapter.chapterId)
+            assertEquals(120.0, chapter.startPositionSeconds, 0.0)
+            assertEquals(44, response.items.single().rowId)
+            assertTrue(runCatching { chapter.rowId }.isFailure)
+        }
+    }
+
+    @Test
+    fun `a retryable reply cannot silently consume a second chapter`() = runTest {
+        val repository = repository(queue = true)
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+        server.enqueue(json("""{"status":"empty","item":null}"""))
+
+        val failure = runCatching { repository.advanceQueue() }.exceptionOrNull()
+        assertEquals(503, (failure as? retrofit2.HttpException)?.code())
+        server.takeRequest()
+        assertNull(server.takeRequest().getHeader(SingleAttemptHeader))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun `an empty advance says so rather than inventing something to play`() = runTest {
         // This is what `queue_when_empty = stop` looks like from here: the book ends and nothing
         // follows, which is the behaviour the app had before the server queue existed.

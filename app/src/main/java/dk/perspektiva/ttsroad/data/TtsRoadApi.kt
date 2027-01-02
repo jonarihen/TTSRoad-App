@@ -35,6 +35,9 @@ const val NoAuthHeader = "X-TtsRoad-No-Auth"
  */
 const val SlowUploadHeader = "X-TtsRoad-Slow-Upload"
 
+/** Prevent a transport retry from consuming a second entry after a lost response. */
+internal const val SingleAttemptHeader = "X-TtsRoad-Single-Attempt"
+
 interface TtsRoadApi {
     @Headers("$NoAuthHeader: 1")
     @GET("api/mobile/capabilities")
@@ -157,6 +160,7 @@ interface TtsRoadApi {
     suspend fun queue(): QueueResponse
 
     /** Every mutation, including `advance`, whose reply carries the item to play. */
+    @Headers("$SingleAttemptHeader: 1")
     @POST("api/mobile/queue")
     suspend fun updateQueue(@Body request: QueueRequest): QueueAdvanceResponse
 

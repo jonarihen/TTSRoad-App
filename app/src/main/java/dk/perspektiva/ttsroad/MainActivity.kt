@@ -5818,7 +5818,7 @@ private fun QueueScreen(
                         onMoveDown = {
                             mutate { repository.reorderQueue(items.moveItem(index, 1)) }
                         }.takeIf { index < items.lastIndex && !isBusy },
-                        onRemove = { mutate { repository.removeFromQueue(listOf(item.id)) } }
+                        onRemove = { mutate { repository.removeFromQueue(listOf(item.rowId)) } }
                             .takeIf { !isBusy },
                         onPlay = { play(item) }.takeIf { !isBusy },
                     )
@@ -5911,8 +5911,8 @@ internal fun queueDropIndex(from: Int, dragPx: Float, heights: List<Int>, gapPx:
  */
 internal fun List<QueueItem>.moveItem(index: Int, offset: Int): List<Int> {
     val target = index + offset
-    if (index !in indices || target !in indices) return map { it.id }
-    val ids = map { it.id }.toMutableList()
+    val ids = map { it.rowId }.toMutableList()
+    if (index !in indices || target !in indices) return ids
     ids.add(target, ids.removeAt(index))
     return ids
 }
