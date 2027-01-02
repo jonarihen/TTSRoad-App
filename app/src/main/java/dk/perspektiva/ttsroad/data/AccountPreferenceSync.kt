@@ -1,19 +1,21 @@
 package dk.perspektiva.ttsroad.data
 
 import android.content.Context
-import dk.perspektiva.ttsroad.player.historyAccountKey
+import dk.perspektiva.ttsroad.player.historyAccountKeys
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** The same stable server and listener identity as offline history, independent of token rotation. */
-internal fun SessionState.preferenceOwner(): String? {
-    if (username.isNullOrBlank() && userId == null) return null
-    return historyAccountKey(this)?.let { "$it.${userId ?: "legacy"}" }
+internal fun SessionState.preferenceOwners(): List<String> {
+    if (username.isNullOrBlank() && userId == null) return emptyList()
+    return historyAccountKeys(this).map { "$it.${userId ?: "legacy"}" }
 }
 
+internal fun SessionState.preferenceOwner(): String? = preferenceOwners().firstOrNull()
+
 /**
- * The UI reads the local stores immediately. Only accounts with preference sync own pending
- * edits. Keep the actual values with their owner, since a second account can change this
+ * The UI reads the local stores immediately. Keep edits pending while capability discovery
+ * is unresolved. Store values with their owner, since a second account can change this
  * phone's local settings before the first one reconnects.
  */
 class AccountPreferenceSync(
@@ -46,8 +48,18 @@ class AccountPreferenceSync(
 
     suspend fun pull(): SyncedPreferences? {
         val session = repository.currentSession()
-        val owner = session.preferenceOwner() ?: return null
         return remote.withLock {
+            val owner = localChanges.withLock {
+                if (!session.isSameSession(repository.currentSession())) return null
+                val owner = unsynced.claim(session) ?: return null
+                if (!discoveredFor(session)) return null
+                if (!repository.currentCapabilities.value.playerPreferences) {
+                    // A provisional edit on a server now known to be local-only stays local.
+                    unsynced.acknowledge(owner, unsynced.current(owner))
+                    return null
+                }
+                owner
+            }
             val server = repository.accountPreferences(session) ?: return null
             val reconciled = localChanges.withLock {
                 if (!session.isSameSession(repository.currentSession())) return null
@@ -90,16 +102,23 @@ class AccountPreferenceSync(
         }
     }
 
+    private fun discoveredFor(session: SessionState): Boolean =
+        repository.currentCapabilitiesResolved.value &&
+            repository.currentCapabilities.value.discoveryBaseUrl == session.serverUrl
+
     private suspend fun change(patch: Map<String, Any?>, applyLocal: suspend () -> Unit) {
         val session = repository.currentSession()
-        val owner = session.preferenceOwner()
-        val capabilities = repository.currentCapabilities.value
-        val canSync = capabilities.playerPreferences && capabilities.discoveryBaseUrl == session.serverUrl
         val target = localChanges.withLock {
             if (!session.isSameSession(repository.currentSession())) return
             applyLocal()
-            if (!canSync || owner == null) return
+            val owner = unsynced.claim(session) ?: return
+            val known = discoveredFor(session)
+            if (known && !repository.currentCapabilities.value.playerPreferences) {
+                unsynced.acknowledge(owner, unsynced.current(owner))
+                return
+            }
             unsynced.add(owner, patch)
+            if (!known) return
             owner
         }
         remote.withLock { deliver(session, target) }
@@ -153,6 +172,20 @@ class AccountPreferenceSync(
 class UnsyncedPreferenceKeys(context: Context) {
     private val prefs = context.getSharedPreferences("account_preferences_unsynced", Context.MODE_PRIVATE)
 
+    /** Adopt the verified aliases of this login when discovery learns a stronger identity.
+     * Merge each field independently. A value already stored under the stronger key wins. */
+    @Synchronized
+    internal fun claim(session: SessionState): String? {
+        val owners = session.preferenceOwners()
+        val owner = owners.firstOrNull() ?: return null
+        val earlier = owners.drop(1).filter { current(it).isNotEmpty() }
+        if (earlier.isNotEmpty()) {
+            val values = (earlier.asReversed() + owner).flatMap { current(it).toList() }.toMap()
+            write(owner, values, earlier)
+        }
+        return owner
+    }
+
     @Synchronized
     fun current(owner: String): Map<String, Any> {
         val values = prefs.all
@@ -162,8 +195,11 @@ class UnsyncedPreferenceKeys(context: Context) {
     }
 
     @Synchronized
-    fun add(owner: String, patch: Map<String, Any?>) {
+    fun add(owner: String, patch: Map<String, Any?>) = write(owner, patch, emptyList())
+
+    private fun write(owner: String, patch: Map<String, Any?>, earlier: List<String>) {
         val edit = prefs.edit().remove("keys")
+        earlier.forEach { alias -> AccountPreferenceKeys.Synced.forEach { edit.remove("$alias.$it") } }
         for ((key, value) in patch) {
             require(key in AccountPreferenceKeys.Synced)
             val name = "$owner.$key"

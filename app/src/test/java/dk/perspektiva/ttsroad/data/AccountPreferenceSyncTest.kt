@@ -110,6 +110,82 @@ class AccountPreferenceSyncTest {
         assertFalse(playback.current().autoMarkPlayed)
     }
 
+    private fun coldSync(fresh: TtsRoadRepository) = AccountPreferenceSync(
+        repository = fresh,
+        playbackPreferences = playback,
+        readerPreferences = InMemoryReaderPreferences(),
+        chapterListPreferences = ChapterListPreferences(RuntimeEnvironment.getApplication()),
+        unsynced = unsynced,
+    )
+
+    @Test
+    fun `a cold offline edit survives discovery and wins over the previous server setting`() = runBlocking {
+        val fresh = TtsRoadRepository(store)
+        val offline = coldSync(fresh)
+        server.enqueue(MockResponse().setResponseCode(503))
+        fresh.refreshCurrentCapabilities()
+        server.takeRequest()
+        assertFalse(fresh.currentCapabilitiesResolved.value)
+        offline.setAutoMarkPlayed(false)
+        val owner = requireNotNull(store.current().preferenceOwner())
+        assertEquals(false, unsynced.current(owner)[AccountPreferenceKeys.AutoMarkPlayed])
+        assertNull(offline.pull())
+        assertEquals(2, server.requestCount)
+        server.enqueue(json("""{"api_version":1,"capabilities":{"player_preferences":true},"limits":{}}"""))
+        assertTrue(fresh.recoverDiscovery())
+        server.takeRequest()
+        server.enqueue(json("""{"preferences":{"auto_mark_played":true}}"""))
+        server.enqueue(json("""{"preferences":{"auto_mark_played":false}}"""))
+        assertEquals(false, offline.pull()?.autoMarkPlayed)
+        assertEquals("GET", server.takeRequest().method)
+        assertEquals("""{"auto_mark_played":false}""", server.takeRequest().body.readUtf8())
+        assertTrue(unsynced.current(owner).isEmpty())
+    }
+
+    @Test
+    fun `a provisional edit becomes phone only on a confirmed unsupported server`() = runBlocking {
+        val fresh = TtsRoadRepository(store)
+        val offline = coldSync(fresh)
+        val owner = requireNotNull(store.current().preferenceOwner())
+        offline.setAutoMarkPlayed(false)
+        assertFalse(unsynced.current(owner).isEmpty())
+        server.enqueue(MockResponse().setResponseCode(404))
+        fresh.refreshCurrentCapabilities()
+        assertNull(offline.pull())
+        assertTrue(unsynced.current(owner).isEmpty())
+        assertFalse(playback.current().autoMarkPlayed)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a verified instance id adopts earlier pending fields and speeds once`() = runBlocking {
+        val first = store.current()
+        val stronger = first.copy(serverInstanceId = "confirmed")
+        val sessions = MutableStateFlow(first)
+        val speeds = FictionSpeedPreferences(RuntimeEnvironment.getApplication(), sessions)
+        speeds.setSpeed(5, 1.5f)
+        speeds.setSpeed(7, 1.75f)
+        server.enqueue(MockResponse().setResponseCode(503))
+        sync.setAutoMarkPlayed(false)
+        server.takeRequest()
+
+        store.replace(stronger)
+        sessions.value = stronger
+        assertEquals(1.5f, speeds.overrides.first()[5])
+        speeds.clearSpeed(5)
+        sessions.value = stronger.copy(serverUrl = "https://alternate.invalid/")
+        assertEquals(mapOf(7 to 1.75f), speeds.overrides.first())
+        server.enqueue(json("""{"preferences":{"auto_mark_played":true}}"""))
+        server.enqueue(json("""{"preferences":{"auto_mark_played":false}}"""))
+        assertEquals(false, sync.pull()?.autoMarkPlayed)
+        assertEquals("GET", server.takeRequest().method)
+        assertEquals("""{"auto_mark_played":false}""", server.takeRequest().body.readUtf8())
+        assertTrue(unsynced.current(requireNotNull(first.preferenceOwner())).isEmpty())
+        assertTrue(unsynced.current(requireNotNull(stronger.preferenceOwner())).isEmpty())
+        sessions.value = first.copy(serverInstanceId = "different")
+        assertTrue(speeds.overrides.first().isEmpty())
+    }
+
     @Test
     fun `an unsupported server leaves no pending account edits`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(404))

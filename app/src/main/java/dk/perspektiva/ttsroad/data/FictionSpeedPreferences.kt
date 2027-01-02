@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 
 /**
  * A playback speed remembered per fiction, overriding the global one.
@@ -96,10 +97,29 @@ class FictionSpeedPreferences(
             if (throwable is IOException) emit(emptyPreferences()) else throw throwable
         }
 
-    val overrides: Flow<Map<Int, Float>> =
-        combine(sessions.map { it.preferenceOwner() }.distinctUntilChanged(), stored) { owner, prefs ->
-            owner?.let { decodeFictionSpeeds(prefs[speedsKey(it)]) }.orEmpty()
-        }.distinctUntilChanged()
+    private fun Preferences.forOwners(owners: List<String>): Map<Int, Float> =
+        buildMap {
+            for (owner in owners.asReversed()) putAll(decodeFictionSpeeds(this@forOwners[speedsKey(owner)]))
+        }
+
+    private val owners = sessions.map { it.preferenceOwners() }.distinctUntilChanged().onEach { keys ->
+        if (keys.size > 1) {
+            try {
+                context.fictionSpeedDataStore.edit { prefs ->
+                    if (keys.drop(1).any { prefs[speedsKey(it)] != null }) {
+                        prefs[speedsKey(keys.first())] = encodeFictionSpeeds(prefs.forOwners(keys))
+                        keys.drop(1).forEach { prefs.remove(speedsKey(it)) }
+                    }
+                }
+            } catch (_: IOException) {
+                // Storage may be read-only. The reader below still understands the earlier keys.
+            }
+        }
+    }
+
+    val overrides: Flow<Map<Int, Float>> = combine(owners, stored) { keys, prefs ->
+        prefs.forOwners(keys)
+    }.distinctUntilChanged()
 
     suspend fun setSpeed(fictionId: Int, speed: Float) = update(fictionId, sanitizeSpeed(speed))
 
@@ -107,10 +127,11 @@ class FictionSpeedPreferences(
 
     private suspend fun update(fictionId: Int, speed: Float?) {
         if (fictionId <= 0) return
-        val owner = sessions.first().preferenceOwner() ?: return
-        val key = speedsKey(owner)
+        val keys = sessions.first().preferenceOwners()
+        val key = speedsKey(keys.firstOrNull() ?: return)
         context.fictionSpeedDataStore.edit { prefs ->
-            val current = decodeFictionSpeeds(prefs[key])
+            val current = prefs.forOwners(keys)
+            keys.drop(1).forEach { prefs.remove(speedsKey(it)) }
             val updated = if (speed == null) current - fictionId else current + (fictionId to speed)
             if (updated.isEmpty()) prefs.remove(key) else prefs[key] = encodeFictionSpeeds(updated)
         }
