@@ -1675,8 +1675,8 @@ private fun FictionScreen(
     }
 
     /** Both deletion routes must retire the book before returning to the shelves. */
-    fun bookDeleted() {
-        cache.removeFiction(fiction.id, session)
+    fun bookDeleted(ending: BookEnding? = null) {
+        cache.removeFiction(fiction.id, session, ending)
         playbackController.fictionDeleted(fiction.id, session)
         onDeleted()
     }
@@ -1700,7 +1700,7 @@ private fun FictionScreen(
                 }
                 showStopListening = false
                 if (response.removed) {
-                    bookDeleted()
+                    bookDeleted(choice.ending)
                     return@launch
                 }
                 if (stoppedPlayback(playerState.fictionId, fiction.id, removed = false) == StoppedPlayback.Pause) {
