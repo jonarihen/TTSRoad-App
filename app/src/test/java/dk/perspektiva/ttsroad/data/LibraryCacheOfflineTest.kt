@@ -660,7 +660,7 @@ class LibraryCacheOfflineTest {
     }
 
     @Test
-    fun `removing a Never again book from the server keeps its download under Stopped`() = runBlocking {
+    fun `removing a Never again book from the server keeps its download under Stopped`() = runBlocking<Unit> {
         val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
         val response = ChaptersResponse(fiction = FictionSummary(7, "Wild Orchard"), chapters = listOf(savedRow))
         chapterLists.write("account-a", 7, false, response)
