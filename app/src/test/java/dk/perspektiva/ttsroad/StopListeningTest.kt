@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.BookEnding
 import dk.perspektiva.ttsroad.data.EndingChoice
 import dk.perspektiva.ttsroad.data.FictionEndingRequest
+import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.HuntNotes
 import dk.perspektiva.ttsroad.data.KnownBook
 import dk.perspektiva.ttsroad.data.RemoveFromServerLabel
@@ -46,7 +47,8 @@ class StopListeningTest {
         compose.setContent {
             TtsRoadTheme {
                 StopListeningForm(
-                    fictionTitle = "Delve",
+                    fiction = FictionSummary(id = 1, title = "Delve"),
+                    loadPreview = { null },
                     canStopForEveryone = canStopForEveryone,
                     canRemoveFromServer = canRemoveFromServer,
                     busy = false,
@@ -113,6 +115,8 @@ class StopListeningTest {
         // Nothing sent yet: the dialog asks first.
         assertTrue(sent.isEmpty())
         compose.onNodeWithText("Delete for everyone?").assertExists()
+        compose.onNodeWithText("saved positions and bookmarks", substring = true).assertExists()
+        compose.onNodeWithText("This book stays on your Never again list.", substring = true).assertExists()
         compose.onNodeWithText("Delete for everyone").performClick()
 
         assertEquals(

@@ -297,6 +297,17 @@ private fun copyLegacyBackup(reader: JsonReader, writer: JsonWriter, field: Lega
  */
 fun listeningStateImportSummary(report: Map<String, Any?>?): String {
     val counts = report.orEmpty().mapNotNull { (key, value) ->
+        if (key == "hunt" && value is Map<*, *>) {
+            // Only read these counters. A report extension may contain the listener's private text.
+            val books = (value["fictions_added"] as? Number)?.toInt() ?: 0
+            val changes = (value["changes_added"] as? Number)?.toInt() ?: 0
+            return@mapNotNull buildList {
+                if (books > 0) add(if (books == 1) "1 Hunt book added" else "$books Hunt books added")
+                if (changes > 0) add(if (changes == 1) "1 Hunt change added" else "$changes Hunt changes added")
+                if (value["profile_restored"] == true) add("Hunt profile updated")
+                if (value["profile_restored"] == false) add("Hunt profile unchanged")
+            }.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        }
         val count = when {
             key == "fictions_missing" && value is List<*> -> value.size
             value is Number -> value.toInt()

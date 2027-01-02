@@ -848,6 +848,40 @@ class GrowingPlaybackQueueTest {
         assertEquals(1, advances)
     }
 
+    @Test fun `an advanced chapter without a queue row resumes once at its saved position`() = runTest {
+        val player = QueuePlayer(listOf(item(1))).apply { state = Player.STATE_ENDED }
+        val chapter = dk.perspektiva.ttsroad.data.QueueItem(
+            id = null, chapterId = 3, fictionId = 2,
+            positionSeconds = 120.0, audioDuration = 600.0,
+            audio = AudioInfo(url = "/audio/book-b/0001.mp3"),
+        )
+        var pops = 0
+        val queue = GrowingPlaybackQueue(player, this, { 1 }, { id -> listOf(item(if (id == 1) 1 else 3, id)) },
+            { pops++; TtsRoadMediaItems.queueItem(chapter, "https://s") }, { true })
+
+        queue.refresh(true)
+        queue.refresh()
+        assertEquals(1, pops)
+        assertEquals("chapter:3", player.currentMediaItem!!.mediaId)
+        assertEquals(120_000L, player.position)
+        assertTrue(player.ready)
+    }
+
+    @Test fun `an ambiguous advance failure is reported once and never retried for the same end`() = runTest {
+        val player = QueuePlayer(listOf(item(1))).apply { state = Player.STATE_ENDED }
+        var pops = 0
+        var warnings = 0
+        val queue = GrowingPlaybackQueue(player, this, { 1 }, { listOf(item(1)) },
+            { pops++; error("unreadable reply") }, { true }, onAdvanceFailed = { warnings++ })
+
+        queue.refresh(true)
+        queue.refresh()
+        queue.refresh(true)
+        assertEquals(1, pops)
+        assertEquals(1, warnings)
+        assertEquals("chapter:1", player.currentMediaItem!!.mediaId)
+    }
+
     @Test fun `replacement or logout during server advance rejects returned item`() = runTest {
         for (replace in listOf(false, true)) {
             val player = QueuePlayer(listOf(item(1)))

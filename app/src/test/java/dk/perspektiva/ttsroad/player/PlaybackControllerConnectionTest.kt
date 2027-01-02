@@ -22,15 +22,22 @@ import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.LoginResponse
 import dk.perspektiva.ttsroad.data.MobileUser
+import dk.perspektiva.ttsroad.data.PlaybackInfo
+import dk.perspektiva.ttsroad.media.OfflineGapChapterId
 import dk.perspektiva.ttsroad.media.QueuedFictionEdit
+import dk.perspektiva.ttsroad.media.SessionBoundQueue
+import dk.perspektiva.ttsroad.media.TtsRoadMediaItems
 import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
+import dk.perspektiva.ttsroad.media.withOfflineGap
 import java.time.Duration
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicReference
 import dk.perspektiva.ttsroad.widget.toggleWidgetPlayback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -483,6 +490,112 @@ class PlaybackControllerConnectionTest {
     }
 
     @Test
+    fun `reconnecting at a download boundary installs the successor immediately at the exact pause`() =
+        verifyReconnectedQueue(PlaybackInfo(positionSeconds = 58.5, isPlayed = true), expectedPosition = 58_499L)
+
+    @Test
+    fun `reconnecting replaces a marked stop even before a new chapter appears`() =
+        verifyReconnectedQueue(PlaybackInfo(positionSeconds = 58.5), expectedPosition = 58_499L, successor = false)
+
+    @Test
+    fun `a newer saved rewind takes precedence when replacing a short queue`() =
+        verifyReconnectedQueue(
+            PlaybackInfo(positionSeconds = 17.25, lastListenedAt = "2026-01-02T03:04:05Z"),
+            expectedPosition = 17_250L,
+        )
+
+    @Test
+    fun `an explicit server reset wins when replacing a download boundary`() =
+        verifyReconnectedQueue(PlaybackInfo(clientUpdatedAt = "2026-01-02T03:04:05Z"), expectedPosition = 0L)
+
+    private fun verifyReconnectedQueue(saved: PlaybackInfo, expectedPosition: Long, successor: Boolean = true) = runTest {
+        val tokens = ServiceLocator.tokenStore(context)
+        val server = "https://example.test/"
+        tokens.saveLogin(server, LoginResponse(token = "test", user = MobileUser(1, "Listener")))
+        val target = ChapterSummary(
+            id = 10, fictionId = 7, audioDuration = 60.0,
+            audio = AudioInfo(url = "${server}10.mp3"), playback = saved,
+        )
+        val next = target.copy(id = 11, audio = AudioInfo(url = "${server}11.mp3"), playback = null)
+        val item = requireNotNull(TtsRoadMediaItems.chapter(target, serverUrl = server)).withOfflineGap(next)
+        player.entries = listOf(FakePlayer.item(item.mediaId, extras = item.mediaMetadata.extras))
+        player.ready = false
+        player.position = 58_499L
+        player.publish()
+        session.release()
+        session = MediaSession.Builder(context, player).setCallback(object : MediaSession.Callback {
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                        .add(TtsRoadSessionCommands.installQueueCommand).build(),
+                ).build()
+
+            override fun onCustomCommand(
+                session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle,
+            ): ListenableFuture<SessionResult> = scope.future {
+                SessionBoundQueue.install(args.getString("ticket"), player, tokens) {}
+            }
+        }).build()
+        val controller = connectedController()
+        try {
+            assertEquals(11, player.currentMediaItem?.mediaMetadata?.extras?.getInt(OfflineGapChapterId))
+            val chapters = if (successor) listOf(target, next) else listOf(target)
+            val operation = scope.async { controller.playQueue(chapters, 10) }
+            val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+            while (!operation.isCompleted && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+                Thread.yield()
+            }
+            assertTrue("The service did not finish queue installation", operation.isCompleted)
+            assertTrue(operation.await())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(player.isPlaying)
+            assertEquals(expectedPosition, player.currentPosition)
+            assertEquals("chapter:10", player.currentMediaItem?.mediaId)
+            assertFalse(player.currentMediaItem?.mediaMetadata?.extras?.containsKey(OfflineGapChapterId) == true)
+            assertEquals(successor, player.hasNextMediaItem())
+            if (successor) assertEquals("chapter:11", player.getMediaItemAt(1).mediaId)
+        } finally {
+            controller.release()
+            tokens.clearToken()
+        }
+    }
+
+    @Test
+    fun `first pause beats an untouched playback row before the service writes its first tick`() = runTest {
+        val tokens = ServiceLocator.tokenStore(context)
+        tokens.saveLogin("https://example.test/", LoginResponse(token = "test", user = MobileUser(1, "Listener")))
+        val extras = Bundle().apply {
+            putInt("fiction_id", 7)
+            putInt("chapter_id", 10)
+        }
+        player.entries = listOf(FakePlayer.item("chapter:10", extras = extras), player.entries.last())
+        player.position = 7_375L
+        player.publish()
+        val controller = connectedController()
+        try {
+            controller.togglePlayPause()
+            shadowOf(Looper.getMainLooper()).idle()
+            val chapter = ChapterSummary(
+                id = 10, fictionId = 7, audioDuration = 60.0,
+                audio = AudioInfo(url = "https://example.test/10.mp3"),
+                playback = dk.perspektiva.ttsroad.data.PlaybackInfo(),
+            )
+            val pausedAt = requireNotNull(controller.state.value.pausedPositionAtMs)
+            val reset = chapter.copy(playback = chapter.playback!!.copy(clientUpdatedAt = iso8601Utc(pausedAt + 1)))
+            assertFalse(controller.state.value.canResumePaused(reset))
+            assertTrue(controller.playQueue(listOf(chapter), 10))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(player.isPlaying)
+            assertEquals(7_375L, player.currentPosition)
+            assertEquals(2, player.mediaItemCount)
+        } finally {
+            controller.release()
+            tokens.clearToken()
+        }
+    }
+
+    @Test
     fun `a newer same-chapter observation sends Home Resume through the service`() = runTest {
         val tokens = ServiceLocator.tokenStore(context)
         tokens.saveLogin("https://example.test/", LoginResponse(token = "test", user = MobileUser(1, "Listener")))
@@ -590,6 +703,44 @@ class PlaybackControllerConnectionTest {
             assertTrue(controller.state.value.waitingForAudio)
             assertEquals(58_499L, player.currentPosition)
             assertEquals(listOf("chapter:10", "chapter:11"), controller.state.value.queue.map { it.mediaId })
+        } finally {
+            controller.release()
+            tokens.clearToken()
+        }
+    }
+
+    @Test
+    fun `Book details Resume preserves an exact pause inside the replay tail and opens during buffering`() = runTest {
+        val tokens = ServiceLocator.tokenStore(context)
+        tokens.saveLogin("https://example.test/", LoginResponse(token = "test", user = MobileUser(1, "Listener")))
+        val extras = Bundle().apply {
+            putInt("fiction_id", 7)
+            putInt("chapter_id", 10)
+        }
+        player.entries = listOf(FakePlayer.item("chapter:10", durationMs = 90_000L, extras = extras), player.entries.last())
+        player.ready = false
+        player.position = 81_001L
+        player.publish()
+        val controller = connectedController()
+        try {
+            val chapter = ChapterSummary(
+                id = 10, fictionId = 7, title = "The road", audioDuration = 90.0,
+                audio = AudioInfo(url = "https://example.test/10.mp3"),
+                playback = dk.perspektiva.ttsroad.data.PlaybackInfo(positionSeconds = 81.001, isPlayed = true),
+            )
+            assertEquals(0.0, chapter.startPositionSeconds, 0.0)
+            assertTrue(controller.playQueue(listOf(chapter), 10))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(player.isPlaying)
+            assertEquals(81_001L, player.currentPosition)
+            assertEquals(2, player.mediaItemCount)
+
+            player.playback = Player.STATE_BUFFERING
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(controller.playQueue(listOf(chapter), 10))
+            assertEquals(81_001L, player.currentPosition)
+            assertEquals(2, player.mediaItemCount)
         } finally {
             controller.release()
             tokens.clearToken()

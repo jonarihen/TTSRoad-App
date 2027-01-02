@@ -16,11 +16,14 @@ import dk.perspektiva.ttsroad.data.LocalReaderPreferences
 import dk.perspektiva.ttsroad.data.PlaybackPreferences
 import dk.perspektiva.ttsroad.data.ReadAlongFileStore
 import dk.perspektiva.ttsroad.data.ReaderPreferenceStore
+import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.TokenStore
 import dk.perspektiva.ttsroad.download.AudioHashRecord
 import dk.perspektiva.ttsroad.download.OfflineDownloads
 import dk.perspektiva.ttsroad.download.StaleDownloadScanner
+import dk.perspektiva.ttsroad.player.BackupGap
+import dk.perspektiva.ttsroad.player.InProcessPlayer
 import dk.perspektiva.ttsroad.player.PendingProgressStore
 import dk.perspektiva.ttsroad.player.PlayedMarks
 import dk.perspektiva.ttsroad.player.PlaybackController
@@ -102,6 +105,9 @@ object ServiceLocator {
     @Volatile
     private var progressSync: ProgressSync? = null
 
+    @Volatile
+    private var nowPlayingStore: NowPlayingStore? = null
+
     /** What this process knows about chapters' played flags; read by the service, fed by marks. */
     val playedMarks: PlayedMarks = PlayedMarks()
 
@@ -140,7 +146,7 @@ object ServiceLocator {
                     // Signed out from a session this process saw. The media service clears the note
                     // too when it is running; this covers sign-out with the service already gone.
                     if (previous != null && key == null) {
-                        NowPlayingStore(context).clear()
+                        nowPlayingStore(context).run { clearAt(nextGeneration()) }
                         // The offline copy of the library is this account's too (#327).
                         LibrarySnapshotStore(context.applicationContext).clear()
                         ChapterListStore(context.applicationContext).clear()
@@ -215,7 +221,7 @@ object ServiceLocator {
     fun fictionSpeedPreferences(context: Context): FictionSpeedPreferences =
         fictionSpeedPreferences ?: synchronized(this) {
             fictionSpeedPreferences
-                ?: FictionSpeedPreferences(context.applicationContext)
+                ?: FictionSpeedPreferences(context.applicationContext, tokenStore(context).session)
                     .also { fictionSpeedPreferences = it }
         }
 
@@ -263,14 +269,49 @@ object ServiceLocator {
                 ?: PendingProgressStore(context.applicationContext).also { pendingProgress = it }
         }
 
+    /** Playback, sign-out and corrections share the note's write ordering. */
+    fun nowPlayingStore(context: Context): NowPlayingStore =
+        nowPlayingStore ?: synchronized(this) {
+            nowPlayingStore ?: NowPlayingStore(context.applicationContext).also { nowPlayingStore = it }
+        }
+
+    private suspend fun clearSupersededNote(
+        context: Context,
+        session: SessionState,
+        fictionId: Int,
+        throughMillis: Map<Int, Long>,
+    ) {
+        val cleared = withContext(Dispatchers.IO) {
+            nowPlayingStore(context).clearSuperseded(historyAccountKeys(session), fictionId, throughMillis)
+        }
+        if (cleared) runCatching { NowPlayingWidget().updateAll(context.applicationContext) }
+    }
+
+    internal suspend fun prepareListeningBackup(context: Context, owner: SessionState): BackupGap {
+        val controller = playbackController(context)
+        val active = InProcessPlayer.isAttached() || controller.state.value.hasMedia
+        return progressSync(context).checkBackup(owner, active, controller::requestBackupFlush)
+    }
+
     fun progressSync(context: Context): ProgressSync =
         progressSync ?: synchronized(this) {
             progressSync ?: ProgressSync(
                 repository = repository(context),
                 store = pendingProgress(context),
-                // The service shares this process with the UI, so the open chapter list hears of
-                // chapters the service marks played (#526).
-                onPlayed = { fictionId, ids -> libraryCache(context).applyPlayed(fictionId, ids, played = true) },
+                onSettled = { owner, positions, rejected ->
+                    val corrections = positions.filter { it.superseded }
+                    if (owner.isSameSession(tokenStore(context).current())) {
+                        val applicable = positions.filter { position ->
+                            !position.superseded ||
+                                playedMarks.applyCorrection(rejected.getValue(position.chapterId), position.played)
+                        }
+                        libraryCache(context).settlePlayback(owner, applicable)
+                        corrections.groupBy { it.fictionId }.forEach { (fictionId, entries) ->
+                            val cutoffs = entries.associate { it.chapterId to rejected.getValue(it.chapterId).recordedAtMillis }
+                            clearSupersededNote(context, owner, fictionId, cutoffs)
+                        }
+                    }
+                },
             ).also { progressSync = it }
         }
 
@@ -282,6 +323,15 @@ object ServiceLocator {
                 chapterLists = ChapterListStore(context.applicationContext),
                 accountKey = { historyAccountKey(tokenStore(context).current()) },
                 formerAccountKeys = { historyAccountKeys(tokenStore(context).current()) },
+                onMarked = { owner, fictionId, ids, now ->
+                    withContext(Dispatchers.IO) {
+                        val store = pendingProgress(context)
+                        store.resolve(store.pendingFor(owner).filter {
+                            it.fictionId == fictionId && it.chapterId in ids && it.recordedAtMillis <= now
+                        })
+                    }
+                    clearSupersededNote(context, owner, fictionId, ids.associateWith { now })
+                },
                 // This account's own backlog only: another account's chapter ids mean nothing here.
                 unsentPositions = { offline ->
                     val session = tokenStore(context).current()
@@ -289,7 +339,7 @@ object ServiceLocator {
                         localListeningPositions(
                             session,
                             pendingProgress(context).pendingFor(session),
-                            if (offline) NowPlayingStore(context).read() else null,
+                            if (offline) nowPlayingStore(context).read() else null,
                         )
                     }
                 },
