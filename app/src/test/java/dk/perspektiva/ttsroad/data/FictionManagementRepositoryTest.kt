@@ -226,6 +226,26 @@ class FictionManagementRepositoryTest {
     }
 
     @Test
+    fun `the optional file preview belongs to this book or the warning falls back`() = runTest {
+        val repository = repository()
+        val preview = """{"fiction_id":7,"source_deleted":true,"cover_deleted":false,"total_label":"42 MB"}"""
+        server.enqueue(json(preview))
+        assertEquals(FictionDeletionPreview(7, true, false, "42 MB"), repository.deletionPreview(7))
+        server.takeRequest()
+        server.takeRequest().let {
+            assertEquals("GET", it.method)
+            assertEquals("/api/fictions/7/deletion-preview", it.path)
+            assertEquals("Bearer t0ken", it.getHeader("Authorization"))
+        }
+        server.enqueue(json(preview))
+        assertNull(repository.deletionPreview(8))
+        server.enqueue(json("""{"fiction_id":7}"""))
+        assertNull(repository.deletionPreview(7))
+        server.enqueue(json("{}", code = 404))
+        assertNull(repository.deletionPreview(7))
+    }
+
+    @Test
     fun `deleting sends DELETE to the mobile route and believes the body`() = runTest {
         val repository = repository()
         server.enqueue(
@@ -239,6 +259,20 @@ class FictionManagementRepositoryTest {
         assertEquals("/api/mobile/fictions/7", request.path)
         assertEquals("DELETE", request.method)
         assertEquals(true, deleted)
+    }
+
+    @Test
+    fun `unconfirmed deletion and a response for another book cannot trigger local removal`() = runTest {
+        val repository = repository()
+        server.enqueue(json("""{"fiction_id":7,"deleted":false}"""))
+        assertEquals(false, repository.deleteFiction(7))
+        server.enqueue(json("""{"fiction_id":17,"deleted":true}"""))
+        assertEquals(false, repository.deleteFiction(7))
+        server.enqueue(json("{}", code = 503))
+        assertTrue(runCatching { repository.deleteFiction(7) }.isFailure)
+        val stale = repository.currentSession().copy(token = "another-session")
+        assertTrue(runCatching { repository.deleteFiction(7, stale) }.isFailure)
+        assertEquals(4, server.requestCount)
     }
 
     @Test

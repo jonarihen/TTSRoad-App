@@ -35,6 +35,9 @@ const val NoAuthHeader = "X-TtsRoad-No-Auth"
  */
 const val SlowUploadHeader = "X-TtsRoad-Slow-Upload"
 
+/** Prevent a transport retry from consuming a second entry after a lost response. */
+internal const val SingleAttemptHeader = "X-TtsRoad-Single-Attempt"
+
 interface TtsRoadApi {
     @Headers("$NoAuthHeader: 1")
     @GET("api/mobile/capabilities")
@@ -99,6 +102,7 @@ interface TtsRoadApi {
         @Query("playable_only") playableOnly: Boolean = false,
         @Query("include_excluded") includeExcluded: Boolean = false,
         @Query("updated_since") updatedSince: String? = null,
+        @Query("limit") limit: Int? = null,
     ): ChaptersResponse
 
     /** Cheap change index used before pulling sparse library and chapter payloads (#110). */
@@ -157,6 +161,7 @@ interface TtsRoadApi {
     suspend fun queue(): QueueResponse
 
     /** Every mutation, including `advance`, whose reply carries the item to play. */
+    @Headers("$SingleAttemptHeader: 1")
     @POST("api/mobile/queue")
     suspend fun updateQueue(@Body request: QueueRequest): QueueAdvanceResponse
 
@@ -247,6 +252,10 @@ interface TtsRoadApi {
      */
     @GET("api/mobile/fictions/{fiction_id}/import-scan")
     suspend fun importScan(@Path("fiction_id") fictionId: Int): ImportScanResponse
+
+    /** File impact only. The preview excludes completed exports and Publisher manuscripts. */
+    @GET("api/fictions/{fiction_id}/deletion-preview")
+    suspend fun deletionPreview(@Path("fiction_id") fictionId: Int): FictionDeletionPreview
 
     /** Destroys the fiction, its chapters and its audio, for every account on the server. */
     @DELETE("api/mobile/fictions/{fiction_id}")
@@ -426,10 +435,6 @@ interface TtsRoadApi {
      */
     @POST("api/mobile/notifications/{notification_id}/dismiss")
     suspend fun dismissChapterNotification(@Path("notification_id") notificationId: Int)
-
-    /** Clears everything that plays, and deliberately nothing that does not. */
-    @POST("api/mobile/notifications/dismiss-read")
-    suspend fun dismissReadChapterNotifications()
 
     @GET("api/mobile/logs")
     suspend fun serverLogs(

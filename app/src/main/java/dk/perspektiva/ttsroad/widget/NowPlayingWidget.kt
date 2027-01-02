@@ -13,6 +13,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.Image
 import androidx.glance.ImageProvider
+import androidx.glance.LocalContext
 import androidx.glance.LocalSize
 import androidx.glance.action.Action
 import androidx.glance.action.clickable
@@ -45,8 +46,16 @@ import dk.perspektiva.ttsroad.core.ServiceLocator
 import dk.perspektiva.ttsroad.data.DefaultSkipIntervalMs
 import dk.perspektiva.ttsroad.ui.AarisColor
 
-/** Below this height the widget is one launcher cell tall and only the essentials fit. */
-private val CompactCeiling = 100.dp
+// The expanded layout needs room for the title, a 48 dp transport row, the gap and padding.
+// Glance can choose a responsive size before the launcher supplies its actual constraints.
+private val ExpandedWidget = DpSize(320.dp, 154.dp)
+
+@Composable
+private fun compactWidget(): Boolean {
+    val size = LocalSize.current
+    val scale = LocalContext.current.resources.configuration.fontScale.coerceAtLeast(1f)
+    return size.width < ExpandedWidget.width || size.height < ExpandedWidget.height * scale
+}
 
 /** Smallest touch target Android accessibility guidance allows; the widget is used one-handed in the dark (#501). */
 internal val WidgetMinTouchTarget = 48.dp
@@ -65,23 +74,23 @@ internal val WidgetMinTouchTarget = 48.dp
  */
 class NowPlayingWidget : GlanceAppWidget() {
     /**
-     * Two shapes rather than one that clips.
-     *
-     * A one-cell strip has room for the book, the chapter and pause; a two-cell one also has room
-     * for the time remaining and the skips. Glance builds both and the launcher picks,
-     * so resizing does not require this to be redrawn from the service.
+     * Let the launcher choose a narrow strip, a wider one with artwork, or the expanded
+     * transport. A taller size keeps the expanded controls reachable with enlarged text.
      */
     override val sizeMode = SizeMode.Responsive(
-        setOf(DpSize(180.dp, 60.dp), DpSize(250.dp, 110.dp)),
+        setOf(DpSize(180.dp, 60.dp), DpSize(250.dp, 60.dp), ExpandedWidget, DpSize(360.dp, 250.dp)),
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val snapshot = NowPlayingStore(context).read()
-        // Read once, outside the composition: the widget is drawn in whatever process the launcher
+        // Read outside the composition: the widget is drawn in whatever process the launcher
         // woke, and a signed-out phone must not show the previous account's book.
-        val signedIn = runCatching { ServiceLocator.tokenStore(context).current().isLoggedIn }
-            .getOrDefault(false)
-        val view = widgetView(snapshot, signedIn = signedIn, now = System.currentTimeMillis())
+        suspend fun currentView() = widgetView(
+            snapshot = snapshot,
+            session = runCatching { ServiceLocator.tokenStore(context).current() }.getOrNull(),
+            now = System.currentTimeMillis(),
+        )
+        val initial = currentView()
         // The skips move by the configured interval, so the buttons say so (#335). Read here for the
         // same reason as the session: the process that draws this may have no service running.
         val skips = skipButtonLabels(
@@ -90,7 +99,11 @@ class NowPlayingWidget : GlanceAppWidget() {
         )
         // Fetched before the composition rather than inside it: a launcher is handed pixels, not a
         // URL, and composition is not the place to be on the network.
-        val cover = (view as? WidgetView.Playback)?.let { loadCoverBitmap(context, it.coverUrl) }
+        val artwork = (initial as? WidgetView.Playback)?.let { loadCoverBitmap(context, it.coverUrl) }
+        // A cover request can outlast an account change. Revalidate before handing the
+        // launcher either the pixels or the previous listener's title and transport actions.
+        val view = if (initial is WidgetView.Playback) currentView() else initial
+        val cover = artwork.takeIf { view is WidgetView.Playback }
 
         // Built here because it needs a Context. A tap on something that names a chapter should
         // land on that chapter's player, exactly as a notification tap does — but there is nothing
@@ -110,7 +123,7 @@ class NowPlayingWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun WidgetBody(view: WidgetView, cover: Bitmap?, open: Intent, skips: SkipButtonLabels) {
+internal fun WidgetBody(view: WidgetView, cover: Bitmap?, open: Intent, skips: SkipButtonLabels) {
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
@@ -119,7 +132,7 @@ private fun WidgetBody(view: WidgetView, cover: Bitmap?, open: Intent, skips: Sk
             .clickable(actionStartActivity(open))
             // 60 dp - 2 x 6 dp leaves exactly the 48 dp the compact layout's one button needs; 12 dp
             // padding would have clipped it by 12 dp.
-            .padding(if (LocalSize.current.height < CompactCeiling) 6.dp else 12.dp),
+            .padding(if (compactWidget()) 6.dp else 10.dp),
         verticalAlignment = Alignment.Vertical.CenterVertically,
     ) {
         when (view) {
@@ -140,12 +153,12 @@ private fun Message(text: String) {
 
 @Composable
 private fun PlaybackBody(view: WidgetView.Playback, cover: Bitmap?, skips: SkipButtonLabels) {
-    val compact = LocalSize.current.height < CompactCeiling
+    val compact = compactWidget()
     Row(
         modifier = GlanceModifier.fillMaxWidth(),
         verticalAlignment = Alignment.Vertical.CenterVertically,
     ) {
-        if (cover != null) {
+        if (cover != null && (!compact || LocalSize.current.width >= 220.dp)) {
             Image(
                 provider = ImageProvider(cover),
                 // The chapter title sits beside it and says the same thing; announcing the cover
@@ -157,7 +170,8 @@ private fun PlaybackBody(view: WidgetView.Playback, cover: Bitmap?, skips: SkipB
             Spacer(GlanceModifier.width(10.dp))
         }
         Column(modifier = GlanceModifier.defaultWeight()) {
-            view.fictionTitle?.let { fiction ->
+            val largeText = LocalContext.current.resources.configuration.fontScale > 1.2f
+            view.fictionTitle?.takeUnless { compact && largeText }?.let { fiction ->
                 Text(
                     text = fiction,
                     maxLines = 1,
@@ -184,7 +198,11 @@ private fun PlaybackBody(view: WidgetView.Playback, cover: Bitmap?, skips: SkipB
                     // "Last heard" rather than a countdown when the note went stale: claiming time
                     // remaining on audio that stopped at an unknown moment would be a guess dressed
                     // as a fact.
-                    text = if (view.wentQuiet) "Last heard" else view.remainingLabel.orEmpty(),
+                    text = when {
+                        view.wentQuiet -> "Last heard"
+                        view.waitingForAudio -> "Waiting for audio"
+                        else -> view.remainingLabel.orEmpty()
+                    },
                     maxLines = 1,
                     style = TextStyle(color = ColorProvider(AarisColor.Dim), fontSize = 12.sp),
                 )
@@ -192,12 +210,14 @@ private fun PlaybackBody(view: WidgetView.Playback, cover: Bitmap?, skips: SkipB
         }
         if (compact) {
             Spacer(GlanceModifier.width(8.dp))
-            PlayPauseButton(view)
+            val width = if (LocalContext.current.resources.configuration.fontScale > 1.2f) 112.dp else 90.dp
+            PlayPauseButton(view, GlanceModifier.width(width))
         } else {
             // Beside the title rather than in the transport row, where a fourth button would be
             // under 48 dp wide; fixed width keeps the target at 48 dp or more.
             Spacer(GlanceModifier.width(8.dp))
-            TransportButton("Sleep", actionRunCallback<SleepTimerToggleAction>(), modifier = GlanceModifier.width(64.dp))
+            val width = if (LocalContext.current.resources.configuration.fontScale > 1.2f) 112.dp else 88.dp
+            TransportButton("Sleep", actionRunCallback<SleepTimerToggleAction>(), modifier = GlanceModifier.width(width))
         }
     }
     if (!compact) {
@@ -206,7 +226,7 @@ private fun PlaybackBody(view: WidgetView.Playback, cover: Bitmap?, skips: SkipB
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.Vertical.CenterVertically,
         ) {
-            // Equal shares of a full-width row (at least 250 dp here), so each is well over 48 dp wide.
+            // Equal shares of a full-width row, so each is well over 48 dp wide.
             TransportButton(
                 skips.back,
                 actionRunCallback<SkipBackAction>(),
@@ -232,7 +252,7 @@ private fun PlayPauseButton(view: WidgetView.Playback, modifier: GlanceModifier 
         // Labelled for what the tap will do, not for what is happening. A stale note that still
         // claims to be playing has already been resolved to false by widgetView, so this cannot
         // offer Pause for audio that stopped hours ago.
-        text = if (view.isPlaying) "Pause" else "Play",
+        text = if (view.canPause) "Pause" else "Play",
         action = actionRunCallback<TogglePlayPauseAction>(),
         accent = true,
         modifier = modifier,

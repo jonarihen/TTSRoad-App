@@ -25,6 +25,12 @@ data class StoredLibrary(
     val library: LibraryResponse = LibraryResponse(),
 )
 
+/** The service tracks the next delta cursor separately. A cursor-only poll does not rewrite
+ * the shared file, so keep the content's original timestamp in memory as well. Otherwise
+ * it can outrank a later local correction that retained the saved shelf's original age. */
+internal fun LibraryResponse?.withRefreshedContents(response: LibraryResponse): LibraryResponse =
+    if (this != null && copy(serverTime = response.serverTime) == response) this else response
+
 /**
  * Home and the media service share a file but keep separate in-memory shelves.
  * Adopt the whole newer shelf, including removals. When a server supplies no
@@ -37,6 +43,18 @@ internal fun LibraryResponse?.withSavedLibrary(saved: LibraryResponse?): Library
     val savedTime = parseServerInstant(saved.serverTime)
     return if (currentTime != null && savedTime != null && currentTime > savedTime) this else saved
 }
+
+/** A server deletion is authoritative even when the next library request fails. */
+internal fun LibraryResponse.withoutFiction(id: Int) = withoutFictions(setOf(id))
+
+/** One pass over even a large shelf for both stopped lists. */
+internal fun LibraryResponse.withoutFictions(ids: Set<Int>) = copy(
+    fictions = fictions.filterNot { it.id in ids },
+    followingIds = followingIds.filterNot { it in ids },
+    continueListening = continueListening.filterNot { it.resolvedFictionId in ids },
+    recentChapters = recentChapters.filterNot { it.resolvedFictionId in ids },
+    browseEndings = browseEndings?.minus(ids),
+)
 
 /**
  * The library on disk, for a cold start with no network (#327).
@@ -78,8 +96,40 @@ class LibrarySnapshotStore internal constructor(file: File) {
         }
     }
 
+    /** A progress response only changes playback. Keep the shelf, its cursor and its original age. */
+    internal fun updatePlayback(
+        accountKey: String,
+        formerKeys: Collection<String>,
+        update: (LibraryResponse) -> LibraryResponse,
+    ) = synchronized(lock) {
+        val stored = read(accountKey, formerKeys) ?: return@synchronized
+        val updated = update(stored.library)
+        if (updated != stored.library) write(accountKey, updated, stored.savedAt)
+    }
+
+    /** A car refresh can reach disk after the phone has already committed a deletion. */
+    internal fun writeAfterRefresh(accountKey: String?, library: LibraryResponse, generation: Long) {
+        synchronized(lock) {
+            if (generation == removalGeneration) write(accountKey, library)
+        }
+    }
+
+    /** Edit the account's own saved copy atomically. Keep its original age and cursor. */
+    internal fun removeFiction(accountKey: String, formerKeys: Collection<String>, fictionId: Int) =
+        removeFictions(accountKey, formerKeys, setOf(fictionId))
+
+    internal fun removeFictions(accountKey: String, formerKeys: Collection<String>, ids: Set<Int>) {
+        synchronized(lock) {
+            removalGeneration++
+            val stored = read(accountKey, formerKeys) ?: return
+            val updated = stored.library.withoutFictions(ids)
+            if (updated != stored.library) write(accountKey, updated, stored.savedAt)
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
+            removalGeneration++
             runCatching { file.deleteUnderLock() }
         }
     }
@@ -87,6 +137,8 @@ class LibrarySnapshotStore internal constructor(file: File) {
     companion object {
         const val FileName = "library_snapshot.json"
         private val lock = Any()
+        @Volatile internal var removalGeneration = 0L
+            private set
     }
 }
 

@@ -59,7 +59,52 @@ class PlaybackHistoryStoreOrderingTest {
     val temporaryFolder = TemporaryFolder()
 
     private fun store(persistence: HistoryPersistence, scope: CoroutineScope) =
-        PlaybackHistoryStore(persistence, scope)
+        PlaybackHistoryStore(persistence, scope) { 0L }
+
+    @Test
+    fun `expired history is removed on startup and foreground without another recording`() = runTest {
+        var clock = HistoryMaxAgeMs + 2
+        val persistence = RecordingPersistence(
+            """[
+                {"timestamp":1,"mediaId":"chapter:1","fictionId":10,"chapterId":1,"title":"Dec","positionMs":1000},
+                {"timestamp":2,"mediaId":"chapter:2","fictionId":10,"chapterId":2,"title":"Jan","positionMs":2000}
+            ]""",
+        )
+        val history = PlaybackHistoryStore(persistence, this) { clock }
+        assertEquals(2, history.snapshots.value.single().chapterId)
+        assertNull(history.snapshots.value.single().playing)
+        history.trimExpired()
+        advanceUntilIdle()
+        assertEquals(listOf("write"), persistence.operations)
+        assertEquals(history.snapshots.value, store(persistence, this).snapshots.value)
+
+        clock++
+        history.trimExpired()
+        assertTrue(history.snapshots.value.isEmpty())
+        advanceUntilIdle()
+        assertEquals(listOf("write", "delete"), persistence.operations)
+        assertNull(persistence.stored())
+    }
+
+    @Test
+    fun `rapid play pause and completion boundaries survive persistence`() = runTest {
+        val persistence = RecordingPersistence()
+        val history = store(persistence, this)
+        fun sample(t: Long, playing: Boolean, start: Boolean = false, marked: Boolean = false) {
+            history.record(t, "chapter:1", 10, 1, "C1", "F", t, playing, start, marked)
+        }
+        sample(100L, true, start = true)
+        sample(120L, true, marked = true)
+        sample(130L, true)
+        sample(150L, false)
+        sample(200L, true, start = true)
+        advanceUntilIdle()
+        val saved = store(persistence, this).snapshots.value
+        assertEquals(5, saved.size)
+        assertEquals(listOf(true, true, true, false, true), saved.map { it.playing })
+        assertEquals(120L, saved.single { it.newlyPlayed }.timestamp)
+        assertEquals(listOf(100L, 200L), saved.filter { it.startsSession }.map { it.timestamp })
+    }
 
     @Test
     fun `a persist that starts late writes the newest history, not the one it was queued with`() = runTest {

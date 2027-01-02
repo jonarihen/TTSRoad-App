@@ -63,6 +63,9 @@ class NewChaptersRetryTest {
                     "/api/mobile/capabilities" ->
                         json("""{"capabilities":{"notifications":true,"follows":true,"chapter_maintenance":$maintenance}}""")
                     "/api/mobile/chapters/101/retry" -> retryResponse()
+                    "/api/mobile/fictions/7/chapters" -> json(
+                        """{"fiction":{"id":7,"title":"Test Serial"},"chapters":[{"id":101,"status":"done"}]}""",
+                    )
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -92,7 +95,7 @@ class NewChaptersRetryTest {
         compose.waitUntil(5_000) { state.refreshRequest == 1 }
 
         assertTrue(requests.contains("POST /api/mobile/chapters/101/retry"))
-        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.onNodeWithText("Refresh").assertDoesNotExist()
     }
 
     @Test
@@ -120,8 +123,31 @@ class NewChaptersRetryTest {
         compose.onNodeWithText("Convert again").assertDoesNotExist()
     }
 
-    private fun show(): NewChaptersState {
-        val session = SessionState(serverUrl = server.url("/").toString(), token = "test-token")
+    @Test
+    fun `a failed row left by a previous account cannot restart a conversion`() {
+        val former = SessionState(serverUrl = server.url("/").toString(), token = "former")
+        val state = show(owner = former)
+
+        compose.onNodeWithText("Convert again").performClick()
+        compose.onNodeWithText("Sign-in changed. Open New Chapters again.").assertIsDisplayed()
+
+        assertFalse(requests.any { it.endsWith("/retry") })
+        assertEquals(0, state.refreshRequest)
+    }
+
+    @Test
+    fun `a stale admin notification cannot replace working audio`() {
+        show(isAdmin = true)
+        compose.onNodeWithText("Convert again").performClick()
+        compose.waitUntil(7_000) {
+            compose.onAllNodesWithText("This chapter is ready", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(requests.contains("GET /api/mobile/fictions/7/chapters"))
+        assertFalse(requests.any { it.startsWith("POST") })
+    }
+
+    private fun show(owner: SessionState? = null, isAdmin: Boolean = false): NewChaptersState {
+        val session = SessionState(serverUrl = server.url("/").toString(), token = "test-token", isAdmin = isAdmin)
         val repository = TtsRoadRepository(FakeSessionStore(session))
         runBlocking { repository.refreshCurrentCapabilities() }
         val state = NewChaptersState().apply {
@@ -136,6 +162,7 @@ class NewChaptersRetryTest {
                     padding = PaddingValues(0.dp),
                     state = state,
                     repository = repository,
+                    owner = owner ?: session,
                     onPlay = {},
                     onSelectBook = {},
                     onOpenFiction = {},

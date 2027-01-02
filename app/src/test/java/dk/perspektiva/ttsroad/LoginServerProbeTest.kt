@@ -4,6 +4,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
@@ -119,6 +121,46 @@ class LoginServerProbeTest {
         compose.waitForIdle()
         compose.onNodeWithText(Unreachable, useUnmergedTree = true).assertDoesNotExist()
         assertEquals(1, requests.size)
+    }
+
+    @Test
+    fun `editing a challenged login resets the code and keeps secrets out of rotation`() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path != "/api/mobile/login") return MockResponse().setResponseCode(404)
+                requests += request
+                return MockResponse().setResponseCode(401).setBody("""{"detail":{"totp_required":true}}""")
+            }
+        }
+        val tester = StateRestorationTester(compose)
+        val repository = TtsRoadRepository(FakeSessionStore(SessionState()))
+        tester.setContent { TtsRoadTheme { LoginScreen(repository, SessionState()) } }
+        fun signIn() {
+            compose.onNode(hasText("Sign in") and hasClickAction()).assertIsEnabled().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("Sign-in code")).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        val address = server.url("/").toString()
+        compose.onNodeWithText("Server address").performTextReplacement(address)
+        compose.onNodeWithText("Username").performTextReplacement("first")
+        compose.onNodeWithText("Password").performTextReplacement("synthetic")
+        signIn()
+        compose.onNodeWithText("Sign-in code").performTextReplacement("123456")
+        compose.onNodeWithText("Username").performTextReplacement("second")
+        compose.onNodeWithText("Sign-in code").assertDoesNotExist()
+        signIn()
+        val second = requests.last().body.readUtf8()
+        assertTrue(second.contains("second"))
+        assertTrue(!second.contains("totp_code"))
+        compose.onNodeWithText("Server address").performTextReplacement("https://other.invalid/")
+        compose.onNodeWithText("Sign-in code").assertDoesNotExist()
+        compose.onNode(hasText("Sign in") and hasClickAction()).assertIsNotEnabled()
+        compose.onNodeWithText("Password").performTextReplacement("only until rotation")
+        tester.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("second").assertExists()
+        compose.onNodeWithText("https://other.invalid/").assertExists()
+        compose.onNode(hasText("Sign in") and hasClickAction()).assertIsNotEnabled()
     }
 
     @Test

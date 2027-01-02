@@ -7,6 +7,19 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class AppNavigationTest {
+    @Test
+    fun `opening the current book keeps a path back to the player without duplicate book state`() {
+        val original = AppScreen.Fiction(fiction(1))
+        val requested = original.copy(reload = true)
+        val fromBook = rootBackStack.navigateTo(original).navigateTo(AppScreen.Player).openPlayingBook(requested)
+        assertEquals(original, fromBook.last())
+        assertEquals(1, fromBook.count { it.saveKey == original.saveKey })
+        assertEquals(AppScreen.Player, fromBook.popScreen().last())
+        val fromWidget = rootBackStack.navigateTo(AppScreen.Player).openPlayingBook(requested)
+        assertEquals(requested, fromWidget.last())
+        assertEquals(AppScreen.Player, fromWidget.popScreen().last())
+    }
+
 
     @Test
     fun `settings categories return through settings to the previous screen`() {

@@ -124,6 +124,8 @@ internal fun FictionDetailHeader(
     importScanNote: String? = null,
     stoppedBanner: (@Composable () -> Unit)? = null,
     onReview: (() -> Unit)? = null,
+    onStartOver: ((ChapterSummary) -> Unit)? = null,
+    openPlayer: Boolean = false,
 ) {
     // Match Android Auto and the offline queue, including the next unread chapter after a
     // finished one. The chapter list here can be fresher than the library's saved progress.
@@ -146,6 +148,10 @@ internal fun FictionDetailHeader(
                 summary = listeningSummary,
                 speed = playbackSpeed,
                 onPlay = { onPlay(target) },
+                openPlayer = openPlayer,
+                onStartOver = if (onStartOver != null && livePositionMs != null && livePositionMs > 0 && !openPlayer) {
+                    { onStartOver(target) }
+                } else null,
             )
         }
 
@@ -329,6 +335,8 @@ private fun BookPlaybackCard(
     summary: FictionListeningSummary,
     speed: Float,
     onPlay: () -> Unit,
+    openPlayer: Boolean,
+    onStartOver: (() -> Unit)?,
 ) {
     val duration = chapter.audioDuration?.takeIf { it.isFinite() && it > 0.0 }
     val time = chapter.audioDurationLabel?.takeIf(String::isNotBlank) ?: duration?.let(::serverClockLabel)
@@ -367,7 +375,20 @@ private fun BookPlaybackCard(
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (resume) "Resume" else "Play", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    when {
+                        openPlayer -> "Open player"
+                        resume -> "Resume"
+                        else -> "Play"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            if (onStartOver != null) {
+                TextButton(
+                    onClick = onStartOver,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = MinTouchTargetSize),
+                ) { Text("Start over") }
             }
             if (summary.playable > 0) {
                 MetaText(

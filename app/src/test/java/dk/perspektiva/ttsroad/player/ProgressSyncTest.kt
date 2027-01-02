@@ -5,9 +5,15 @@ import dk.perspektiva.ttsroad.data.MobileUser
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.SessionStore
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
+import dk.perspektiva.ttsroad.data.UnsentPosition
 import dk.perspektiva.ttsroad.data.normalizeBaseUrl
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.Dispatcher
@@ -111,6 +117,96 @@ class ProgressSyncTest {
     private val owner get() = SessionState(serverUrl = server.url("/").toString(), token = "t0ken", username = "reader")
 
     @Test
+    fun `a backup observes a permanent refusal from the service flush already in flight`() = runBlocking {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        store.record(1, 7, 45.0, false, owner = owner)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sync = ProgressSync(repository, store)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                started.countDown()
+                if (!release.await(10, TimeUnit.SECONDS)) return MockResponse().setResponseCode(503)
+                return MockResponse().setBody(
+                    """{"accepted":[],"rejected":[{"chapter_id":7,"reason":"not_found"}],"server_state":[]}""",
+                )
+            }
+        }
+        val tick = async(Dispatchers.IO) { sync.flush() }
+        try {
+            assertTrue(started.await(10, TimeUnit.SECONDS))
+            val gap = sync.checkBackup(owner, hasMedia = false) { ticket ->
+                val requestOwner = checkNotNull(sync.backupOwner(ticket))
+                release.countDown()
+                val drained = sync.flushForBackup(requestOwner)
+                assertEquals(0, drained.refused)
+                true
+            }
+            assertEquals(1, tick.await().refused)
+            assertEquals(BackupGap(refused = 1), gap)
+            assertTrue(store.isEmpty())
+            // The warning belongs to this export, not every future one on the same account.
+            assertEquals(BackupGap(), sync.checkBackup(owner, hasMedia = false) { error("Already drained") })
+            assertEquals(2, server.requestCount)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun `a live player receives a request even between ticks and a failed request expires`() = runTest {
+        val sync = ProgressSync(repository(batchProgress = true), pendingStore())
+        var request: String? = null
+        val error = runCatching {
+            sync.checkBackup(owner, hasMedia = true) { ticket ->
+                request = ticket
+                assertTrue(owner.isSameSession(sync.backupOwner(ticket)))
+                false
+            }
+        }.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
+        assertTrue(!request.isNullOrEmpty())
+        assertNull(sync.backupOwner(request))
+    }
+
+    @Test
+    fun `an unavailable media controller leaves an unsent update available for retry`() = runTest {
+        val store = pendingStore()
+        store.record(1, 7, 12.0, false, owner = owner)
+        val sync = ProgressSync(repository(batchProgress = true), store)
+        assertEquals(BackupGap(queued = 1), sync.checkBackup(owner, hasMedia = false) { false })
+        assertEquals(1, server.requestCount)
+        assertEquals(7, store.pending().single().chapterId)
+    }
+
+    @Test
+    fun `backup excludes other accounts and distinguishes permanent refusal from a newer destination`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        val other = owner.copy(username = "second")
+        store.record(1, 7, 30.0, false, owner = owner)
+        store.record(1, 8, 30.0, false, owner = owner)
+        store.record(1, 9, 30.0, false, owner = other)
+        server.enqueue(MockResponse().setBody(
+            """{"accepted":[],"rejected":[{"chapter_id":7,"reason":"stale"},{"chapter_id":8,"reason":"not_found"}],"server_state":[]}""",
+        ))
+        val sync = ProgressSync(repository, store)
+        var request: String? = null
+        val gap = sync.checkBackup(owner, hasMedia = false) { ticket ->
+            request = ticket
+            sync.flushForBackup(checkNotNull(sync.backupOwner(ticket)))
+            true
+        }
+        assertNull(sync.backupOwner(request))
+        assertEquals(0, gap.queued)
+        assertEquals(1, gap.refused)
+        assertEquals(9, store.pending().single().chapterId)
+        server.takeRequest()
+        assertFalse(server.takeRequest().body.readUtf8().contains(""""chapter_id":9"""))
+    }
+
+    @Test
     fun `queued positions go to the batch endpoint with their stamps`() = runTest {
         val repository = repository(batchProgress = true)
         val store = pendingStore { 1_700_000_000_000L }
@@ -154,6 +250,160 @@ class ProgressSyncTest {
         ProgressSync(repository, store) { fiction, ids -> told += fiction to ids.toList() }.flush()
 
         assertEquals(listOf(1 to listOf(7)), told)
+    }
+
+    @Test
+    fun `a web Forget retires its own record while other pending entries and new listening survive`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        val updates = mutableListOf<UnsentPosition>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, _ -> updates.addAll(rows) })
+        val rejected = store.record(1, 7, 150.0, true, owner = owner)
+        store.record(2, 8, 30.0, false, owner = owner)
+        server.enqueue(MockResponse().setBody(
+            """{"accepted":[],"rejected":[{"chapter_id":7,"reason":"forgotten"},
+                {"chapter_id":8,"reason":"retry_later"}],
+                "server_state":[{"chapter_id":7,"position_seconds":0,"is_played":false}]}""",
+        ))
+
+        val first = sync.flush()
+        assertFalse(first.drained)
+        assertEquals(7, first.overriddenByServer.single().chapterId)
+        assertEquals(
+            UnsentPosition(7, 0.0, false, null, 1, superseded = true, resetAt = rejected.clientUpdatedAt),
+            updates.single(),
+        )
+        assertEquals(8, store.pendingFor(owner).single().chapterId)
+        server.enqueue(MockResponse().setBody("""{"accepted":[{"chapter_id":8}]}"""))
+        assertEquals(0, sync.flushBeforeSignOut())
+        server.takeRequest() // discovery
+        server.takeRequest() // first flush
+        assertFalse(server.takeRequest().body.readUtf8().contains("\"chapter_id\":7"))
+        assertTrue(sync.flush().drained)
+        assertEquals(3, server.requestCount)
+
+        store.record(1, 7, 4.5, false, owner = owner)
+        server.enqueue(MockResponse().setBody("""{"accepted":[{"chapter_id":7}]}"""))
+        assertEquals(1, sync.flush().accepted)
+        assertEquals(4.5, updates.last().positionSeconds, 0.0)
+        assertFalse(updates.last().superseded)
+    }
+
+    @Test
+    fun `a correction cannot outrank a manual mark after its record has been retired`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        val marks = PlayedMarks()
+        marks.remember(listOf(7), played = true)
+        val seen = marks.revision
+        for (id in 7..9) store.record(1, id, 42.0, id == 7, owner, playedRevision = seen)
+        val corrected = mutableListOf<Int>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, rejected ->
+            assertTrue(store.isEmpty())
+            // The async cleanup for a mark can no longer find these rejected records.
+            marks.remember(listOf(7), played = false)
+            marks.remember(listOf(8), played = true)
+            for (row in rows) {
+                val entry = rejected.getValue(row.chapterId)
+                assertEquals(seen, entry.playedRevision)
+                if (marks.applyCorrection(entry, row.played)) corrected += row.chapterId
+            }
+        })
+        server.enqueue(MockResponse().setBody(
+            """{"rejected":[{"chapter_id":7,"reason":"stale"},{"chapter_id":8,"reason":"forgotten"},
+                {"chapter_id":9,"reason":"stale"}],"server_state":[
+                {"chapter_id":7,"position_seconds":90.0,"is_played":true},
+                {"chapter_id":9,"position_seconds":90.0,"is_played":true}]}""",
+        ))
+
+        assertTrue(sync.flush().drained)
+        assertEquals(listOf(9), corrected)
+        assertFalse(marks.resolve(7, loadedAsPlayed = true, thresholdReached = false, snapshotRevision = seen))
+        assertTrue(marks.resolve(8, loadedAsPlayed = false, thresholdReached = false, snapshotRevision = seen))
+        assertTrue(marks.resolve(9, loadedAsPlayed = false, thresholdReached = false, snapshotRevision = seen))
+    }
+
+    @Test
+    fun `a delayed batch retires notes through each rejected observation without touching accepted ones`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        store.record(1, 7, 150.0, true, owner = owner, observedAtMillis = 1_000L)
+        store.record(1, 8, 150.0, true, owner = owner, observedAtMillis = 5_000L)
+        store.record(1, 9, 15.0, false, owner = owner, observedAtMillis = 6_000L)
+        var retired = emptyMap<Int, Long>()
+        val sync = ProgressSync(repository, store, onSettled = { _, _, rejected ->
+            retired = rejected.mapValues { it.value.recordedAtMillis }
+        })
+        server.enqueue(MockResponse().setBody(
+            """{"accepted":[{"chapter_id":9}],"rejected":[
+                {"chapter_id":7,"reason":"forgotten"},{"chapter_id":8,"reason":"stale"}],
+                "server_state":[{"chapter_id":8,"position_seconds":30.0,"is_played":false,
+                "last_listened_at":"2026-03-01T10:00:00Z"}]}""",
+        ))
+        assertTrue(sync.flush().drained)
+        assertEquals(mapOf(7 to 1_000L, 8 to 5_000L), retired)
+    }
+
+    @Test
+    fun `only superseded empty playback carries a reset time preferring the client stamp`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        for (id in 7..12) store.record(1, id, 100.0, true, owner = owner)
+        val updates = mutableListOf<UnsentPosition>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, _ -> updates.addAll(rows) })
+        server.enqueue(MockResponse().setBody(
+            """{"accepted":[{"chapter_id":12}],"rejected":[
+                {"chapter_id":7,"reason":"stale"},{"chapter_id":8,"reason":"stale"},
+                {"chapter_id":9,"reason":"stale"},{"chapter_id":10,"reason":"stale"},
+                {"chapter_id":11,"reason":"stale"}],"server_state":[
+                {"chapter_id":7,"client_updated_at":"2026-03-01T10:01:00Z","updated_at":"2026-03-01T10:02:00Z"},
+                {"chapter_id":8,"updated_at":"2026-03-01T10:03:00Z"},
+                {"chapter_id":9,"position_seconds":12.5},{"chapter_id":10,"is_played":true},
+                {"chapter_id":11,"last_listened_at":"2026-03-01T10:04:00Z"},{"chapter_id":12}]}""",
+        ))
+        assertTrue(sync.flush().drained)
+        assertEquals(
+            listOf("2026-03-01T10:01:00Z", "2026-03-01T10:03:00Z", null, null, null, null),
+            updates.sortedBy { it.chapterId }.map { it.resetAt },
+        )
+    }
+
+    @Test
+    fun `the legacy ignored forgotten response also clears the overlay and sign-out warning`() = runTest {
+        val repository = repository(batchProgress = false)
+        val store = pendingStore()
+        val updates = mutableListOf<UnsentPosition>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, _ -> updates.addAll(rows) })
+        val rejected = store.record(1, 7, 150.0, true, owner = owner)
+        server.enqueue(MockResponse().setBody("""{"status":"ignored","chapter_id":7,"reason":"forgotten"}"""))
+
+        val result = sync.flush()
+        assertTrue(result.drained)
+        assertEquals(0, result.accepted)
+        assertEquals(
+            UnsentPosition(7, 0.0, false, null, 1, superseded = true, resetAt = rejected.clientUpdatedAt),
+            updates.single(),
+        )
+        assertEquals(0, sync.flushBeforeSignOut())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a forgotten reply cannot clear a newer seek recorded during its request`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        val updates = mutableListOf<UnsentPosition>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, _ -> updates.addAll(rows) })
+        store.record(1, 7, 150.0, true, owner = owner)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                store.record(1, 7, 13.0, false, owner = owner)
+                return MockResponse().setBody("""{"rejected":[{"chapter_id":7,"reason":"forgotten"}]}""")
+            }
+        }
+        assertFalse(sync.flush().drained)
+        assertTrue(updates.isEmpty())
+        assertEquals(13.0, store.pendingFor(owner).single().positionSeconds, 0.0)
     }
 
     @Test
@@ -428,6 +678,67 @@ class ProgressSyncTest {
         assertEquals(0, result.sent)
         server.takeRequest()
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a password rotation carries accepted progress into local copies of only the proven listener`() = runTest {
+        val original = owner.copy(userId = 42, serverInstanceId = "installation")
+        val rotated = original.copy(token = "replacement")
+        val sessions = AtomicReference(original)
+        val next = AtomicReference(rotated)
+        val store = pendingStore()
+        val settled = mutableListOf<Pair<SessionState, List<UnsentPosition>>>()
+        for (batch in listOf(true, false)) {
+            val repository = TtsRoadRepository(ScriptedSessionStore { sessions.get() })
+            val sync = ProgressSync(repository, store, onSettled = { current, updates, _ -> settled += current to updates })
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.path == "/api/mobile/capabilities") {
+                        return MockResponse().setBody(capabilities(batch, maxItems = 1))
+                    }
+                    sessions.set(next.get())
+                    return MockResponse().setBody(
+                        if (batch) """{"accepted":[{"chapter_id":7}]}""" else """{"status":"saved","chapter_id":7}""",
+                    )
+                }
+            }
+            sessions.set(original)
+            repository.refreshCurrentCapabilities()
+            assertEquals("/api/mobile/capabilities", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+            for (replacement in listOf(
+                rotated,
+                rotated.copy(userId = 43),
+                rotated.copy(userId = null),
+                rotated.copy(username = "other"),
+                rotated.copy(username = ""),
+                rotated.copy(serverUrl = "https://other.example"),
+                rotated.copy(serverInstanceId = "different-installation"),
+                rotated.copy(token = null),
+            )) {
+                sessions.set(original)
+                next.set(replacement)
+                settled.clear()
+                store.clear()
+                val saved = store.record(1, 7, 45.0, false, owner = original)
+                store.record(1, 8, 60.0, false, owner = original)
+
+                assertEquals(1, sync.flush().accepted)
+                val sent = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("Bearer t0ken", sent.getHeader("Authorization"))
+                assertEquals(if (batch) "/api/mobile/playback/sync" else "/api/mobile/playback/progress", sent.path)
+                assertEquals(listOf(8), store.pendingFor(original).map { it.chapterId })
+                if (replacement == rotated) {
+                    assertEquals(rotated, settled.single().first)
+                    assertEquals(
+                        UnsentPosition(7, 45.0, false, saved.clientUpdatedAt, 1),
+                        settled.single().second.single(),
+                    )
+                } else {
+                    assertTrue(settled.isEmpty())
+                }
+            }
+        }
+        assertEquals(18, server.requestCount)
     }
 
     @Test

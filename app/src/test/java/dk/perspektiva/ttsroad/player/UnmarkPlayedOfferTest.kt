@@ -15,6 +15,8 @@ class UnmarkPlayedOfferTest {
         title = "Chapter $chapterId",
         fictionTitle = "Book",
         positionMs = 0L,
+        playing = true,
+        newlyPlayed = chapterId == 11,
     )
 
     private val fellAsleep = snap(1_000, chapterId = 10)
@@ -22,7 +24,7 @@ class UnmarkPlayedOfferTest {
 
     @Test
     fun `a successful jump offers chapters only after landing at the requested snapshot`() = runTest {
-        var offered: Map<Int, Set<Int>>? = null
+        var offered: List<SleepCompletion>? = null
         var jumpedTo: HistorySnapshot? = null
         assertNull(jumpBackAndOffer(fellAsleep, night, { offered = it }) {
             assertNull(offered)
@@ -30,7 +32,7 @@ class UnmarkPlayedOfferTest {
             null
         })
         assertEquals(fellAsleep, jumpedTo)
-        assertEquals(mapOf(7 to setOf(10, 11, 12)), offered)
+        assertEquals(listOf(11), offered?.map { it.chapterId })
     }
 
     @Test
@@ -43,7 +45,7 @@ class UnmarkPlayedOfferTest {
 
     @Test
     fun `a jump within one chapter has nothing to unmark`() = runTest {
-        var offered = mapOf(7 to setOf(99))
+        var offered = chaptersPlayedAfter(night, fellAsleep)
         assertNull(jumpBackAndOffer(fellAsleep, listOf(fellAsleep), { offered = it }) { null })
         assertTrue(offered.isEmpty())
     }

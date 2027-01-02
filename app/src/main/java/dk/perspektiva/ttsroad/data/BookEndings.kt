@@ -241,12 +241,46 @@ fun endingChoice(
     return EndingChoice(ending, request, label)
 }
 
-/** The second question before a Never again deletes the book for everyone. */
-fun deleteForEveryoneWarning(title: String): String =
-    "Delete \"$title\" from the server for everyone? Its audio, chapters and cover are deleted, and " +
-        "it leaves every listener’s library. Your rating, review and listening history are kept, so " +
-        "it stays on your Never again list and in your Hunt export. Other listeners keep their own " +
-        "history too."
+/** Optional admin-only estimate for files owned exclusively by this book. */
+data class FictionDeletionPreview(
+    @param:Json(name = "fiction_id") val fictionId: Int,
+    @param:Json(name = "source_deleted") val sourceDeleted: Boolean,
+    @param:Json(name = "cover_deleted") val coverDeleted: Boolean,
+    @param:Json(name = "total_label") val totalLabel: String? = null,
+)
+
+/** Both server removal routes have the same scope. The chapter count omits excluded rows. */
+internal fun deleteForEveryoneWarning(
+    fiction: FictionSummary,
+    preview: FictionDeletionPreview?,
+    neverAgain: Boolean,
+    hasHunt: Boolean,
+): String = buildString {
+    append("This cannot be undone. Every listener loses their saved positions and bookmarks.\n\n")
+    append("“${fiction.title}” leaves everyone’s library. The server deletes all chapters, ")
+    append("including excluded ones, their audio and any completed audiobook exports.")
+    if (fiction.sourceType == SourceType.Publisher) {
+        append("\n\nThe writer’s manuscript on this server is deleted too.")
+    }
+    when {
+        preview?.sourceDeleted == true -> append("\n\nThe original EPUB on this server is deleted too.")
+        fiction.sourceType == SourceType.Epub && preview == null ->
+            append("\n\nThe original EPUB on this server is deleted unless another book uses it.")
+        fiction.sourceType == SourceType.Epub -> append("\n\nNo original EPUB file is marked for deletion.")
+    }
+    when (preview?.coverDeleted) {
+        true -> append(" The uploaded cover is deleted.")
+        false -> append(" No cover file is marked for deletion.")
+        null -> append(" The server removes any unshared cover file.")
+    }
+    preview?.totalLabel?.takeIf { it.isNotBlank() }?.let {
+        append("\n\nEstimated storage freed for audio, EPUB and cover files only — $it.")
+    }
+    if (hasHunt || neverAgain) {
+        append("\n\nFiction Hunt keeps each listener’s ratings, reviews and listening history.")
+        if (neverAgain) append(" This book stays on your Never again list.")
+    }
+}
 
 /** What to say once the server has answered a stop. */
 fun endingDoneMessage(ending: BookEnding, response: FictionEndingResponse): String = when {

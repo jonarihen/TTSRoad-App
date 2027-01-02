@@ -449,6 +449,27 @@ class FictionHeaderLayoutTest {
     }
 
     @Test
+    fun `a paused chapter offers separate resume and start over targets`() {
+        val chapter = chapters.first().copy(
+            audioDuration = 90.0,
+            playback = PlaybackInfo(positionSeconds = 81.0, isPlayed = true),
+        )
+        val actions = mutableListOf<Pair<String, Int>>()
+        compose.setContent {
+            TtsRoadTheme {
+                FictionDetailHeader(
+                    fiction = fiction, chapters = listOf(chapter), livePositionMs = 81_000L,
+                    onPlay = { actions += "resume" to it.resolvedChapterId },
+                    onStartOver = { actions += "restart" to it.resolvedChapterId },
+                )
+            }
+        }
+        compose.onNodeWithText("Resume").assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Start over").assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf("resume" to chapter.id, "restart" to chapter.id), actions)
+    }
+
+    @Test
     fun `the book disclosure keeps synopsis and download totals easily reachable`() {
         compose.setContent {
             TtsRoadTheme {

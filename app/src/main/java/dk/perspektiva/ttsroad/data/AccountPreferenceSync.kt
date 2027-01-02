@@ -1,18 +1,22 @@
 package dk.perspektiva.ttsroad.data
 
 import android.content.Context
+import dk.perspektiva.ttsroad.player.historyAccountKeys
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** The same stable server and listener identity as offline history, independent of token rotation. */
+internal fun SessionState.preferenceOwners(): List<String> {
+    if (username.isNullOrBlank() && userId == null) return emptyList()
+    return historyAccountKeys(this).map { "$it.${userId ?: "legacy"}" }
+}
+
+internal fun SessionState.preferenceOwner(): String? = preferenceOwners().firstOrNull()
 
 /**
- * Keeps the phone's copy of the shared settings in step with the account.
- *
- * Deliberately thin, and deliberately one-directional per call. [pull] reads the account and writes
- * back only the local values the server actually disagrees with; the `push*` calls send one changed
- * key each. Nothing here writes on a read, which is what keeps the lossy reader mappings in
- * `AccountPreferences.kt` from ping-ponging between two clients.
- *
- * The local stores stay the source of truth for the UI. That is not a fallback arrangement — it is
- * what lets every setting keep working with no network, on a server too old to hold them, and
- * before the first sync of a session has finished.
+ * The UI reads the local stores immediately. Keep edits pending while capability discovery
+ * is unresolved. Store values with their owner, since a second account can change this
+ * phone's local settings before the first one reconnects.
  */
 class AccountPreferenceSync(
     private val repository: TtsRoadRepository,
@@ -37,25 +41,39 @@ class AccountPreferenceSync(
         )
     }
 
-    /**
-     * Read the account and adopt whatever it holds that this phone does not.
-     *
-     * Answers the reconciled snapshot, or null when there was nothing to read — an older server, a
-     * failed call, or no session. Callers treat null as "carry on with what you have"; there is no
-     * error to show, because every one of these settings already has a working local value.
-     */
-    suspend fun pull(): SyncedPreferences? {
-        val server = repository.accountPreferences() ?: return null
-        val local = localSnapshot()
-        // A key changed while its PATCH could not go out is owed to the account, not taken from it
-        // (#453): the server still holds the value the user changed away from.
-        val owed = unsynced.current()
-        if (owed.isNotEmpty()) {
-            val patch = local.asPatch().filterKeys { it in owed }
-            if (repository.updateAccountPreferences(patch) != null) unsynced.remove(patch.keys)
-        }
-        val reconciled = reconcileAccountPreferences(server - owed, local)
+    // Never block a local edit on the network. Serialize remote requests so an older PATCH
+    // can't finish after a newer one. A pull merges any edits made while its GET was in flight.
+    private val localChanges = Mutex()
+    private val remote = Mutex()
 
+    suspend fun pull(): SyncedPreferences? {
+        val session = repository.currentSession()
+        return remote.withLock {
+            val owner = localChanges.withLock {
+                if (!session.isSameSession(repository.currentSession())) return null
+                val owner = unsynced.claim(session) ?: return null
+                if (!discoveredFor(session)) return null
+                if (!repository.currentCapabilities.value.playerPreferences) {
+                    // A provisional edit on a server now known to be local-only stays local.
+                    unsynced.acknowledge(owner, unsynced.current(owner))
+                    return null
+                }
+                owner
+            }
+            val server = repository.accountPreferences(session) ?: return null
+            val reconciled = localChanges.withLock {
+                if (!session.isSameSession(repository.currentSession())) return null
+                val local = localSnapshot()
+                val values = reconcileAccountPreferences(server + unsynced.current(owner), local)
+                adopt(values, local)
+                values
+            }
+            deliver(session, owner)
+            reconciled
+        }
+    }
+
+    private suspend fun adopt(reconciled: SyncedPreferences, local: SyncedPreferences) {
         // Only what actually moved. Writing an unchanged value would wake every collector on the
         // DataStore and recompose the screens reading it for no reason.
         if (reconciled.chapterFilter != local.chapterFilter) {
@@ -82,95 +100,127 @@ class AccountPreferenceSync(
         if (reconciled.skipAdSegments != local.skipAdSegments) {
             playbackPreferences.setSkipAdSegments(reconciled.skipAdSegments)
         }
-        return reconciled
     }
 
-    // The push half. Each writes the local store first and then tells the account, so the setting
-    // takes effect on this phone whether or not the server is reachable — and a failed PATCH is
-    // silent for the same reason [pull] is: the local value is already correct. It is remembered,
-    // though, so the next [pull] sends it rather than reverting it.
+    private fun discoveredFor(session: SessionState): Boolean =
+        repository.currentCapabilitiesResolved.value &&
+            repository.currentCapabilities.value.discoveryBaseUrl == session.serverUrl
 
-    /** Marked before the call, so a 401 or a process death mid-PATCH still leaves the key owed. */
-    private suspend fun push(changes: Map<String, Any?>) {
-        unsynced.add(changes.keys)
-        if (repository.updateAccountPreferences(changes) != null) unsynced.remove(changes.keys)
+    private suspend fun change(patch: Map<String, Any?>, applyLocal: suspend () -> Unit) {
+        val session = repository.currentSession()
+        val target = localChanges.withLock {
+            if (!session.isSameSession(repository.currentSession())) return
+            applyLocal()
+            val owner = unsynced.claim(session) ?: return
+            val known = discoveredFor(session)
+            if (known && !repository.currentCapabilities.value.playerPreferences) {
+                unsynced.acknowledge(owner, unsynced.current(owner))
+                return
+            }
+            unsynced.add(owner, patch)
+            if (!known) return
+            owner
+        }
+        remote.withLock { deliver(session, target) }
     }
 
-    suspend fun setChapterFilter(filter: ChapterFilter) {
+    private suspend fun deliver(session: SessionState, owner: String) {
+        val owed = unsynced.current(owner)
+        if (owed.isEmpty()) return
+        if (repository.updateAccountPreferences(owed, session) != null) {
+            unsynced.acknowledge(owner, owed)
+        }
+    }
+
+    suspend fun setChapterFilter(filter: ChapterFilter) = change(chapterFilterPatch(filter)) {
         chapterListPreferences.setFilter(filter)
-        push(chapterFilterPatch(filter))
     }
 
-    suspend fun setAutoMarkPlayed(enabled: Boolean) {
+    suspend fun setAutoMarkPlayed(enabled: Boolean) = change(autoMarkPlayedPatch(enabled)) {
         playbackPreferences.setAutoMarkPlayed(enabled)
-        push(autoMarkPlayedPatch(enabled))
     }
 
-    suspend fun setSleepTimerDefaultMinutes(minutes: Int) {
+    suspend fun setSleepTimerDefaultMinutes(minutes: Int) = change(sleepTimerDefaultPatch(minutes)) {
         playbackPreferences.setSleepTimerDefaultMinutes(minutes)
-        push(sleepTimerDefaultPatch(minutes))
     }
 
-    suspend fun setSkipAdSegments(enabled: Boolean) {
+    suspend fun setSkipAdSegments(enabled: Boolean) = change(skipAdSegmentsPatch(enabled)) {
         playbackPreferences.setSkipAdSegments(enabled)
-        push(skipAdSegmentsPatch(enabled))
     }
 
-    suspend fun setReaderFontScale(scale: Float) {
+    suspend fun setReaderFontScale(scale: Float) = change(readerFontScalePatch(scale)) {
         readerPreferences.setFontScale(scale)
-        push(readerFontScalePatch(scale))
     }
 
-    suspend fun setReaderLineHeight(height: Float) {
+    suspend fun setReaderLineHeight(height: Float) = change(readerLineHeightPatch(height)) {
         readerPreferences.setLineHeight(height)
-        push(readerLineHeightPatch(height))
     }
 
-    suspend fun setReaderTheme(theme: ReaderTheme) {
+    suspend fun setReaderTheme(theme: ReaderTheme) = change(readerThemePatch(theme)) {
         readerPreferences.setTheme(theme)
-        push(readerThemePatch(theme))
     }
 
-    suspend fun setReaderHighlight(granularity: HighlightGranularity) {
+    suspend fun setReaderHighlight(granularity: HighlightGranularity) = change(readerHighlightPatch(granularity)) {
         readerPreferences.setHighlight(granularity)
-        push(readerHighlightPatch(granularity))
     }
 }
 
-/** Every key this client syncs, as the account would store [this]. */
-private fun SyncedPreferences.asPatch(): Map<String, Any?> =
-    chapterFilterPatch(chapterFilter) +
-        autoMarkPlayedPatch(autoMarkPlayed) +
-        sleepTimerDefaultPatch(sleepTimerDefaultMinutes) +
-        readerFontScalePatch(readerFontScale) +
-        readerLineHeightPatch(readerLineHeight) +
-        readerThemePatch(readerTheme) +
-        readerHighlightPatch(readerHighlight) +
-        skipAdSegmentsPatch(skipAdSegments)
-
 /**
- * Account preference keys changed on this phone that the account has not accepted yet (#453).
- *
- * Device-wide like the local stores they shadow: the value is this phone's, whichever account the
- * next successful push reaches.
+ * Only primitive account fields are persisted. Ignore the old unowned key list on upgrade.
+ * Its current local values stay on the device, but they cannot be attributed to an account.
  */
 class UnsyncedPreferenceKeys(context: Context) {
     private val prefs = context.getSharedPreferences("account_preferences_unsynced", Context.MODE_PRIVATE)
 
+    /** Adopt the verified aliases of this login when discovery learns a stronger identity.
+     * Merge each field independently. A value already stored under the stronger key wins. */
     @Synchronized
-    fun current(): Set<String> = prefs.getStringSet(Key, null).orEmpty().toSet()
-
-    @Synchronized
-    fun add(keys: Set<String>) {
-        prefs.edit().putStringSet(Key, current() + keys).apply()
+    internal fun claim(session: SessionState): String? {
+        val owners = session.preferenceOwners()
+        val owner = owners.firstOrNull() ?: return null
+        val earlier = owners.drop(1).filter { current(it).isNotEmpty() }
+        if (earlier.isNotEmpty()) {
+            val values = (earlier.asReversed() + owner).flatMap { current(it).toList() }.toMap()
+            write(owner, values, earlier)
+        }
+        return owner
     }
 
     @Synchronized
-    fun remove(keys: Set<String>) {
-        prefs.edit().putStringSet(Key, current() - keys).apply()
+    fun current(owner: String): Map<String, Any> {
+        val values = prefs.all
+        return AccountPreferenceKeys.Synced.mapNotNull { key ->
+            values["$owner.$key"]?.let { key to it }
+        }.toMap()
     }
 
-    private companion object {
-        const val Key = "keys"
+    @Synchronized
+    fun add(owner: String, patch: Map<String, Any?>) = write(owner, patch, emptyList())
+
+    private fun write(owner: String, patch: Map<String, Any?>, earlier: List<String>) {
+        val edit = prefs.edit().remove("keys")
+        earlier.forEach { alias -> AccountPreferenceKeys.Synced.forEach { edit.remove("$alias.$it") } }
+        for ((key, value) in patch) {
+            require(key in AccountPreferenceKeys.Synced)
+            val name = "$owner.$key"
+            when (value) {
+                is Boolean -> edit.putBoolean(name, value)
+                is String -> edit.putString(name, value)
+                is Int -> edit.putInt(name, value)
+                is Float -> edit.putFloat(name, value)
+                else -> error("Invalid preference value for $key")
+            }
+        }
+        edit.apply()
+    }
+
+    @Synchronized
+    fun acknowledge(owner: String, sent: Map<String, Any>) {
+        val latest = current(owner)
+        val edit = prefs.edit()
+        sent.forEach { (key, value) ->
+            if (latest[key] == value) edit.remove("$owner.$key")
+        }
+        edit.apply()
     }
 }
