@@ -3,6 +3,9 @@ package dk.perspektiva.ttsroad.widget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -282,5 +285,28 @@ class NowPlayingStoreOrderingTest {
         val store = NowPlayingStore(RecordingSnapshotPersistence("{ this is not json"))
 
         assertNull(store.read())
+    }
+
+    @Test
+    fun `an open widget sees applied notes only and a fresh store starts from disk`() = runTest {
+        val persistence = RecordingSnapshotPersistence()
+        val store = NowPlayingStore(persistence)
+        val seen = Channel<NowPlayingSnapshot?>(Channel.UNLIMITED)
+        backgroundScope.launch { store.notes.collect { seen.send(it) } }
+        assertNull(seen.receive())
+
+        store.publish(store.nextGeneration(), playing, stoppedAt = 1_000L)
+        assertEquals(playing, seen.receive())
+
+        val late = store.nextGeneration()
+        val paused = playing.copy(isPlaying = false, positionRecordedAt = 2_000L, updatedAt = 2_000L)
+        store.publish(store.nextGeneration(), paused, stoppedAt = 2_000L)
+        assertEquals(paused, seen.receive())
+        assertEquals(paused, NowPlayingStore(persistence).notes.first())
+
+        // A tick captured before the pause is refused, so the next thing seen is the sign-out.
+        store.publish(late, playing, stoppedAt = 1_500L)
+        store.clearAt(store.nextGeneration())
+        assertNull(seen.receive())
     }
 }

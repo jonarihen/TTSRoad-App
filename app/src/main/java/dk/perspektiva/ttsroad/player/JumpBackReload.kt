@@ -35,7 +35,9 @@ internal suspend fun reloadMoment(
             if (failure.code() == 404 || failure.code() == 410) {
                 error("This book is no longer available. Choose another book from Home.")
             }
-            throw failure
+            // A reverse proxy can answer while the server behind it is down.
+            if (failure.code() < 500) throw failure
+            null
         } catch (_: IOException) {
             // Wi-Fi can be connected while the server is unreachable.
             null

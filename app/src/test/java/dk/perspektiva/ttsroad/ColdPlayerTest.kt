@@ -14,6 +14,7 @@ import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,6 +24,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import retrofit2.HttpException
+import retrofit2.Response
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp")
@@ -102,6 +105,9 @@ class ColdPlayerTest {
         val saved = FictionSummary(7, "Summer Archive")
         assertEquals(saved, lastHeardBook(7, false, { error("Offline") }, { saved }))
         assertEquals(saved, lastHeardBook(7, true, { throw IOException() }, { saved }))
+        fun failed(code: Int) = HttpException(Response.error<Unit>(code, "".toResponseBody(null)))
+        assertEquals(saved, lastHeardBook(7, true, { throw failed(502) }, { saved }))
+        assertTrue(runCatching { lastHeardBook(7, true, { throw failed(404) }, { saved }) }.isFailure)
         assertNull(lastHeardBook(7, false, { error("Offline") }, { null }))
         assertNull(lastHeardBook(7, true, { FictionSummary(3, "Deleted") }, { saved }))
     }

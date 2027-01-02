@@ -145,6 +145,27 @@ class JumpBackReloadTest {
     }
 
     @Test
+    fun `a proxy answering for a stopped server still reaches the download`() = runBlocking {
+        for (code in listOf(502, 503, 504)) {
+            val moment = reloadMoment(
+                snap, connected = true,
+                load = { throw HttpException(Response.error<Unit>(code, "".toResponseBody(null))) },
+                saved = { book }, downloads = { local },
+            )
+            assertEquals(snap.chapterId, moment.chapterId)
+            assertEquals(snap.positionMs, moment.positionMs)
+        }
+        val denied = runCatching {
+            reloadMoment(
+                snap, connected = true,
+                load = { throw HttpException(Response.error<Unit>(403, "".toResponseBody(null))) },
+                saved = { error("A refusal is the server's answer") }, downloads = { local },
+            )
+        }.exceptionOrNull()
+        assertEquals(403, (denied as HttpException).code())
+    }
+
+    @Test
     fun `a moment still in the queue is a seek, with no reload`() = runBlocking {
         var reloaded = false
         val result = jumpBackTo(snap, seekInQueue = { _, _ -> true }, connected = true) { reloaded = true; true }

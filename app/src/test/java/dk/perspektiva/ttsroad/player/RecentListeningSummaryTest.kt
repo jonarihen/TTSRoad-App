@@ -393,4 +393,26 @@ class RecentListeningSummaryTest {
         assertEquals(everything[400].timestamp, summary.oldestAt)
         assertEquals(everything.last().timestamp, summary.newestAt)
     }
+
+    @Test
+    fun `skips and short stalls stay in one sitting while a pause starts another`() {
+        val start = at(today, 8, 0)
+        val skipped = listOf(
+            snap(start, 0L).copy(playing = true, startsSession = true),
+            snap(start + 15_000, 45_000).copy(playing = false),
+            snap(start + 15_000, 45_000).copy(playing = true),
+            snap(start + 30_000, 90_000).copy(playing = false),
+            snap(start + 32_000, 90_000).copy(playing = true),
+            snap(start + 47_000, 105_000).copy(playing = false),
+        )
+        assertEquals(1, summarise(skipped).todaySittings)
+        assertEquals(45_000L, summarise(skipped).todayMs)
+
+        val resumed = skipped + listOf(
+            snap(start + 50_000, 105_000).copy(playing = true, startsSession = true),
+            snap(start + 65_000, 120_000).copy(playing = true),
+        )
+        assertEquals(2, summarise(resumed).todaySittings)
+        assertEquals(60_000L, summarise(resumed).todayMs)
+    }
 }

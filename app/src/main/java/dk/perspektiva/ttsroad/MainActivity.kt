@@ -1714,8 +1714,8 @@ private fun FictionScreen(
     }
 
     /** Both deletion routes must retire the book before returning to the shelves. */
-    fun bookDeleted() {
-        cache.removeFiction(fiction.id, session)
+    fun bookDeleted(ending: BookEnding? = null) {
+        cache.removeFiction(fiction.id, session, ending)
         playbackController.fictionDeleted(fiction.id, session)
         onBookNoticesChanged()
         onDeleted()
@@ -1740,7 +1740,7 @@ private fun FictionScreen(
                 }
                 showStopListening = false
                 if (response.removed) {
-                    bookDeleted()
+                    bookDeleted(choice.ending)
                     return@launch
                 }
                 if (stoppedPlayback(playerState.fictionId, fiction.id, removed = false) == StoppedPlayback.Pause) {
@@ -4104,9 +4104,10 @@ private suspend fun unmarkPlayedAfterJump(
 ): PlayerActionFeedback {
     val byId = selected.associateBy { it.chapterId }
     val chaptersByFiction = selected.groupBy({ it.fictionId }, { it.chapterId })
+    val history = ServiceLocator.playbackHistory(context).snapshots
     return try {
         val ids = repository.markPlayedChanges(chaptersByFiction, played = false, asSession = session) { chapter ->
-            byId[chapter.resolvedChapterId]?.stillAppliesTo(chapter) == true
+            byId[chapter.resolvedChapterId]?.observedSince(history.value)?.stillAppliesTo(chapter) == true
         }
         ServiceLocator.playedMarks.remember(ids, played = false)
         val cache = ServiceLocator.libraryCache(context)

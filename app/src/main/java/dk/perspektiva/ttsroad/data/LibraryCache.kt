@@ -411,7 +411,10 @@ class LibraryCache(
      * A successful server deletion wins over stale reads on both shelves. Keep local downloads
      * independent and remove the book from the saved shelf before it can serve as a fallback.
      */
-    fun removeFiction(fictionId: Int, owner: SessionState? = null) {
+    fun removeFiction(fictionId: Int, owner: SessionState? = null, ending: BookEnding? = null) {
+        if (owner != null && ending != null) {
+            scope.launch { updateSavedEndings(owner) { it + (fictionId to ending) } }
+        }
         val inFlight = libraryJob
         inFlight?.cancel()
         chapterJobs.remove(fictionId)?.cancel()
@@ -467,7 +470,7 @@ class LibraryCache(
                 )
             },
         )
-        if (following || ending != null || removed) {
+        if (following || ending != null) {
             val state = chapterState(fictionId)
             scope.launch {
                 val owner = repository.currentSession()
