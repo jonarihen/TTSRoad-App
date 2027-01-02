@@ -276,11 +276,10 @@ object ServiceLocator {
         context: Context,
         session: SessionState,
         fictionId: Int,
-        ids: Set<Int>,
-        throughMillis: Long,
+        throughMillis: Map<Int, Long>,
     ) {
         val cleared = withContext(Dispatchers.IO) {
-            nowPlayingStore(context).clearSuperseded(historyAccountKeys(session), fictionId, ids, throughMillis)
+            nowPlayingStore(context).clearSuperseded(historyAccountKeys(session), fictionId, throughMillis)
         }
         if (cleared) runCatching { NowPlayingWidget().updateAll(context.applicationContext) }
     }
@@ -296,8 +295,7 @@ object ServiceLocator {
             progressSync ?: ProgressSync(
                 repository = repository(context),
                 store = pendingProgress(context),
-                onSettled = { owner, positions ->
-                    val now = System.currentTimeMillis()
+                onSettled = { owner, positions, rejectedThrough ->
                     val corrections = positions.filter { it.superseded }
                     if (owner.isSameSession(tokenStore(context).current())) {
                         for (position in corrections) {
@@ -305,7 +303,8 @@ object ServiceLocator {
                         }
                         libraryCache(context).settlePlayback(owner, positions)
                         corrections.groupBy { it.fictionId }.forEach { (fictionId, entries) ->
-                            clearSupersededNote(context, owner, fictionId, entries.map { it.chapterId }.toSet(), now)
+                            val cutoffs = entries.associate { it.chapterId to rejectedThrough.getValue(it.chapterId) }
+                            clearSupersededNote(context, owner, fictionId, cutoffs)
                         }
                     }
                 },
@@ -327,7 +326,7 @@ object ServiceLocator {
                             it.fictionId == fictionId && it.chapterId in ids && it.recordedAtMillis <= now
                         })
                     }
-                    clearSupersededNote(context, owner, fictionId, ids, now)
+                    clearSupersededNote(context, owner, fictionId, ids.associateWith { now })
                 },
                 // This account's own backlog only: another account's chapter ids mean nothing here.
                 unsentPositions = { offline ->

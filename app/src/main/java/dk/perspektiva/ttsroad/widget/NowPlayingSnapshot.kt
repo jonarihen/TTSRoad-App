@@ -130,6 +130,31 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
     /** Guarded by [mutex]: the newest generation that has actually reached the disk. */
     private var appliedGeneration = 0L
 
+    /**
+     * A correction is narrower than a sign-out. It can arrive before a captured pause reaches
+     * disk, while another book is visible or before the first note has been written at all.
+     * Keep its per-chapter cutoffs only until a newer capture makes those writes obsolete.
+     */
+    private class Correction(
+        val throughGeneration: Long,
+        private val owners: Set<String>,
+        private val fictionId: Int,
+        private val throughMillis: Map<Int, Long>,
+    ) {
+        fun retires(note: NowPlayingSnapshot): Boolean {
+            val cutoff = throughMillis[note.chapterId] ?: return false
+            return note.ownerKey in owners && note.fictionId == fictionId &&
+                (note.positionRecordedAt ?: note.updatedAt) <= cutoff
+        }
+    }
+
+    private val corrections = mutableListOf<Correction>()
+
+    private fun advance(generation: Long) {
+        appliedGeneration = generation
+        corrections.removeAll { it.throughGeneration <= generation }
+    }
+
     fun read(): NowPlayingSnapshot? =
         runCatching { persistence.read()?.let { adapter.fromJson(it) } }
             .getOrNull()
@@ -162,7 +187,10 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
     suspend fun publish(generation: Long, snapshot: NowPlayingSnapshot?, stoppedAt: Long) {
         mutex.withLock {
             if (generation <= appliedGeneration) return@withLock
-            appliedGeneration = generation
+            if (snapshot != null && corrections.any { generation <= it.throughGeneration && it.retires(snapshot) }) {
+                return@withLock
+            }
+            advance(generation)
             if (snapshot != null) {
                 write(snapshot)
             } else {
@@ -185,18 +213,14 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
     internal suspend fun clearSuperseded(
         ownerKeys: Collection<String>,
         fictionId: Int,
-        chapterIds: Set<Int>,
-        throughMillis: Long,
+        throughMillis: Map<Int, Long>,
     ): Boolean {
-        val generation = nextGeneration()
+        val correction = Correction(generation.get(), ownerKeys.toSet(), fictionId, throughMillis.toMap())
         return mutex.withLock {
-            if (generation <= appliedGeneration) return@withLock false
+            if (correction.throughGeneration > appliedGeneration) corrections += correction
             val note = read() ?: return@withLock false
-            if (note.ownerKey == null || note.ownerKey !in ownerKeys ||
-                note.fictionId != fictionId || note.chapterId !in chapterIds ||
-                (note.positionRecordedAt ?: note.updatedAt) > throughMillis
-            ) return@withLock false
-            appliedGeneration = generation
+            if (!correction.retires(note)) return@withLock false
+            // Do not advance the global cursor: an unrelated capture may still be in flight.
             clear()
             true
         }
@@ -210,7 +234,7 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
     internal suspend fun removeFictionAt(generation: Long, fictionId: Int, owners: Collection<String>) {
         mutex.withLock {
             if (generation <= appliedGeneration) return@withLock
-            appliedGeneration = generation
+            advance(generation)
             val note = read() ?: return@withLock
             if (note.fictionId == fictionId && (note.ownerKey == null || note.ownerKey in owners)) clear()
         }
@@ -220,7 +244,7 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
     suspend fun clearAt(generation: Long) {
         mutex.withLock {
             if (generation <= appliedGeneration) return@withLock
-            appliedGeneration = generation
+            advance(generation)
             clear()
         }
     }

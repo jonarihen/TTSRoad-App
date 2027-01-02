@@ -2,8 +2,10 @@ package dk.perspektiva.ttsroad.data
 
 import java.io.File
 import java.nio.file.Files
+import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -19,6 +21,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -139,6 +142,101 @@ class LibraryCacheOfflineTest {
         }
         assertEquals(13.0, snapshots.read("account-a")!!.library.continueListening.single().resolvedPositionSeconds, 0.0)
         assertEquals(13.0, chapterLists.read("account-a", 7, false)!!.response.chapters.single().resolvedPositionSeconds, 0.0)
+    }
+
+    private fun seedSavedProgress() {
+        val row = savedRow.withRecordedPlayback(80.0, true, Instant.EPOCH.toString())
+        snapshots.write("account-a", LibraryResponse(
+            followingIds = listOf(7), continueListening = listOf(row), recentChapters = listOf(row),
+        ))
+        for (playable in listOf(false, true)) {
+            chapterLists.write("account-a", 7, playable, ChaptersResponse(
+                fiction = FictionSummary(7, "Book"), chapters = listOf(row),
+            ))
+        }
+    }
+
+    private fun savedProgressRows(): List<ChapterSummary> = listOf(
+        chapterLists.read("account-a", 7, false)!!.response.chapters.single(),
+        chapterLists.read("account-a", 7, true)!!.response.chapters.single(),
+        snapshots.read("account-a")!!.library.recentChapters.single(),
+    )
+
+    @Test
+    fun `a newer synced pause follows an unmark even while the old widget is being cleared`() = runBlocking {
+        seedSavedProgress()
+        val owner = SessionState(server.url("/").toString(), "token")
+        val clearing = CompletableDeferred<Long>()
+        val resume = CompletableDeferred<Unit>()
+        val firstWrite = CompletableDeferred<Unit>()
+        val cache = LibraryCache(
+            TtsRoadRepository(FakeSessionStore(owner)), snapshots, chapterLists,
+            accountKey = { firstWrite.complete(Unit); "account-a" },
+            onMarked = { _, _, _, at ->
+                clearing.complete(at)
+                resume.await()
+            },
+        )
+
+        cache.applyPlayed(7, listOf(42), played = false)
+        val later = Instant.ofEpochMilli(withTimeout(10_000) { clearing.await() } + 1_000).toString()
+        val synced = async(start = CoroutineStart.UNDISPATCHED) {
+            cache.settlePlayback(owner, listOf(UnsentPosition(42, 19.875, false, later, 7)))
+        }
+        try {
+            // The newer save has reached persistence but cannot overtake the in-flight reset.
+            assertFalse(firstWrite.isCompleted)
+        } finally {
+            resume.complete(Unit)
+        }
+        withTimeout(10_000) { synced.await() }
+        val card = snapshots.read("account-a")!!.library.continueListening.single()
+        for (row in savedProgressRows() + card) {
+            assertEquals(19.875, row.resolvedPositionSeconds, 0.0)
+            assertFalse(row.resolvedIsPlayed)
+            assertEquals(later, row.resolvedLastListenedAt)
+            assertNull(row.playback?.clientUpdatedAt)
+        }
+    }
+
+    @Test
+    fun `a slow earlier settlement and a late old pause cannot undo a quick mark then unmark`() = runBlocking {
+        seedSavedProgress()
+        val owner = SessionState(server.url("/").toString(), "token")
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val undone = CompletableDeferred<Long>()
+        var callbacks = 0
+        val cache = LibraryCache(
+            TtsRoadRepository(FakeSessionStore(owner)), snapshots, chapterLists,
+            accountKey = {
+                if (writing.complete(Unit)) release.await()
+                "account-a"
+            },
+            onMarked = { _, _, _, at -> if (++callbacks == 2) undone.complete(at) },
+        )
+
+        val older = UnsentPosition(42, 24.0, false, Instant.ofEpochMilli(1_000).toString(), 7)
+        val first = async(start = CoroutineStart.UNDISPATCHED) { cache.settlePlayback(owner, listOf(older)) }
+        withTimeout(10_000) { writing.await() }
+        try {
+            cache.applyPlayed(7, listOf(42), played = true)
+            cache.applyPlayed(7, listOf(42), played = false)
+            assertEquals(0, callbacks)
+        } finally {
+            release.complete(Unit)
+        }
+        withTimeout(10_000) { first.await() }
+        val reset = Instant.ofEpochMilli(withTimeout(10_000) { undone.await() }).toString()
+        // The server may finish replying to an earlier pause after the mark calls returned.
+        cache.settlePlayback(owner, listOf(older))
+        assertTrue(snapshots.read("account-a")!!.library.continueListening.isEmpty())
+        for (row in savedProgressRows()) {
+            assertEquals(0.0, row.resolvedPositionSeconds, 0.0)
+            assertFalse(row.resolvedIsPlayed)
+            assertNull(row.resolvedLastListenedAt)
+            assertEquals(reset, row.playback?.clientUpdatedAt)
+        }
     }
 
     @Test

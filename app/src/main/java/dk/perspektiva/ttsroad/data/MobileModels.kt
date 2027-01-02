@@ -694,6 +694,9 @@ data class PlaybackInfo(
     @param:Json(name = "last_listened_at") val lastListenedAt: String? = null,
     @param:Json(name = "remaining_seconds") val remainingSeconds: Double? = null,
     @param:Json(name = "remaining_label") val remainingLabel: String? = null,
+    // A confirmed reset clears last_listened_at. Unheard rows have neither update clock.
+    @param:Json(name = "updated_at") val updatedAt: String? = null,
+    @param:Json(name = "client_updated_at") val clientUpdatedAt: String? = null,
 )
 
 data class PlaybackProgressRequest(

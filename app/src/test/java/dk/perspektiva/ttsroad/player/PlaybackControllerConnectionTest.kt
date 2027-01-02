@@ -482,6 +482,40 @@ class PlaybackControllerConnectionTest {
     }
 
     @Test
+    fun `first pause beats an untouched playback row before the service writes its first tick`() = runTest {
+        val tokens = ServiceLocator.tokenStore(context)
+        tokens.saveLogin("https://example.test/", LoginResponse(token = "test", user = MobileUser(1, "Listener")))
+        val extras = Bundle().apply {
+            putInt("fiction_id", 7)
+            putInt("chapter_id", 10)
+        }
+        player.entries = listOf(FakePlayer.item("chapter:10", extras = extras), player.entries.last())
+        player.position = 7_375L
+        player.publish()
+        val controller = connectedController()
+        try {
+            controller.togglePlayPause()
+            shadowOf(Looper.getMainLooper()).idle()
+            val chapter = ChapterSummary(
+                id = 10, fictionId = 7, audioDuration = 60.0,
+                audio = AudioInfo(url = "https://example.test/10.mp3"),
+                playback = dk.perspektiva.ttsroad.data.PlaybackInfo(),
+            )
+            val pausedAt = requireNotNull(controller.state.value.pausedPositionAtMs)
+            val reset = chapter.copy(playback = chapter.playback!!.copy(clientUpdatedAt = iso8601Utc(pausedAt + 1)))
+            assertFalse(controller.state.value.canResumePaused(reset))
+            assertTrue(controller.playQueue(listOf(chapter), 10))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(player.isPlaying)
+            assertEquals(7_375L, player.currentPosition)
+            assertEquals(2, player.mediaItemCount)
+        } finally {
+            controller.release()
+            tokens.clearToken()
+        }
+    }
+
+    @Test
     fun `a newer same-chapter observation sends Home Resume through the service`() = runTest {
         val tokens = ServiceLocator.tokenStore(context)
         tokens.saveLogin("https://example.test/", LoginResponse(token = "test", user = MobileUser(1, "Listener")))

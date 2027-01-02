@@ -14,6 +14,8 @@ data class UnsentPosition(
     val superseded: Boolean = false,
     /** Live only. A paused queue can resume its last seconds even after auto-completion. */
     val paused: Boolean = false,
+    /** An explicit reset keeps its correction clock even when the listening date was cleared. */
+    val resetAt: String? = null,
 ) {
     internal val time = parseServerInstant(recordedAt)?.toEpochMilli()
     internal val isReset get() = superseded && recordedAt == null && !played && positionSeconds == 0.0
@@ -24,14 +26,26 @@ internal fun List<UnsentPosition>.forBook(id: Int) = filter { it.fictionId == id
 private val ChapterSummary.heardAt: Long?
     get() = parseServerInstant(resolvedLastListenedAt)?.toEpochMilli()
 
-private fun UnsentPosition.olderThan(row: ChapterSummary?) =
-    time != null && time < (row?.heardAt ?: Long.MIN_VALUE)
+// A reset clears the listening date. Keep its edit clock for comparisons only, so a delayed
+// earlier pause cannot restore a position after a manual undo or a confirmed server reset.
+private val ChapterSummary.playbackAt: Long?
+    get() = heardAt ?: if (!resolvedIsPlayed && resolvedPositionSeconds == 0.0) {
+        parseServerInstant(playback?.clientUpdatedAt ?: playback?.updatedAt)?.toEpochMilli()
+    } else null
+
+private fun UnsentPosition.olderThan(row: ChapterSummary?): Boolean {
+    val observed = time ?: parseServerInstant(resetAt)?.toEpochMilli() ?: return false
+    return observed < (row?.playbackAt ?: Long.MIN_VALUE)
+}
 
 /** Keep the chapter's audio and metadata, using the fresher of two reports for this same row. */
 internal fun ChapterSummary.withLatestPlaybackFrom(other: ChapterSummary): ChapterSummary {
     if (other.resolvedChapterId != resolvedChapterId || other.resolvedFictionId != resolvedFictionId) return this
-    if ((heardAt ?: Long.MIN_VALUE) > (other.heardAt ?: Long.MIN_VALUE)) return this
-    return withRecordedPlayback(other.resolvedPositionSeconds, other.resolvedIsPlayed, other.resolvedLastListenedAt)
+    if ((playbackAt ?: Long.MIN_VALUE) > (other.playbackAt ?: Long.MIN_VALUE)) return this
+    return withRecordedPlayback(
+        other.resolvedPositionSeconds, other.resolvedIsPlayed, other.resolvedLastListenedAt,
+        resetAt = other.playback?.let { it.clientUpdatedAt ?: it.updatedAt },
+    )
 }
 
 /** A library pull may have refreshed Continue since the offline chapter list was saved. */
@@ -51,6 +65,7 @@ private fun ChapterSummary.withPosition(position: UnsentPosition): ChapterSummar
         position.positionSeconds,
         position.played || (position.preservePlayed && resolvedIsPlayed),
         position.recordedAt,
+        resetAt = position.resetAt,
     )
 }
 
@@ -93,7 +108,9 @@ internal inline fun LibraryResponse.withLocalListening(
         // A forgotten batch can contain several chapters from one book, all with null dates.
         // Check the actual card against every reset, independent of the order of the response.
         val entries = byBook[id].orEmpty()
-        val reset = existing != null && entries.any { it.isReset && it.chapterId == existing.resolvedChapterId }
+        val reset = existing != null && entries.any {
+            it.isReset && it.chapterId == existing.resolvedChapterId && !it.olderThan(existing)
+        }
         if (reset) current.remove(existing)
         if (local.isReset || (!reset && local.olderThan(existing))) continue
         val same = existing?.takeIf { it.resolvedChapterId == local.chapterId }
@@ -135,6 +152,7 @@ internal fun LibraryResponse.withSettledListening(
             UnsentPosition(
                 local.chapterId, row.resolvedPositionSeconds, row.resolvedIsPlayed,
                 row.resolvedLastListenedAt, local.fictionId, superseded = true,
+                resetAt = row.playback?.let { it.clientUpdatedAt ?: it.updatedAt },
             )
         } else local
     }
@@ -161,7 +179,7 @@ internal class ChapterMark(
                 played = true,
                 lastListenedAt = at,
             )
-            else -> row.withRecordedPlayback(positionSeconds = 0.0, played = false, lastListenedAt = null)
+            else -> row.withRecordedPlayback(positionSeconds = 0.0, played = false, lastListenedAt = null, resetAt = at)
         }
     }
 

@@ -105,8 +105,9 @@ class LibraryCache(
     private var snapshotRemoval: Job? = null
     private val chapterJobs = mutableMapOf<Int, Job>()
 
+    // Marks and settled pauses update the same files. Reserve their order before a widget redraw
+    // or an account lookup can suspend, including when a quick undo is already waiting.
     private val playbackWrites = Mutex()
-    private val markWrites = Mutex()
     private var pausedChapter: Pair<Int, Int>? = null
     private val libraryMutex = Mutex()
     private val browseAllMutex = Mutex()
@@ -574,12 +575,12 @@ class LibraryCache(
         scope.launch {
             // Clearing a prior note may redraw a widget. A quick undo must still reach disk
             // after the mark it reverses, even if the second call has no widget to refresh.
-            markWrites.withLock {
+            playbackWrites.withLock {
                 val owner = repository.currentSession()
                 if (chapterStates[fictionId] !== state || !owner.isLoggedIn) return@withLock
                 onMarked(owner, fictionId, mark.ids, now)
                 if (chapterStates[fictionId] !== state) return@withLock
-                persistPlayback(owner, setOf(fictionId), { _, list -> mark.applyTo(list) }) { library, books ->
+                persistPlaybackLocked(owner, setOf(fictionId), { _, list -> mark.applyTo(list) }) { library, books ->
                     mark.applyTo(library, books[fictionId].orEmpty())
                 }
             }
@@ -591,15 +592,15 @@ class LibraryCache(
      * account keys before hopping to IO, then guard every read-modify-write with the store's
      * file lock. A late reply cannot create a shelf or overwrite a different account's file.
      */
-    private suspend fun persistPlayback(
+    private suspend fun persistPlaybackLocked(
         session: SessionState,
         fictionIds: Set<Int>,
         updateRows: (Int, List<ChapterSummary>) -> List<ChapterSummary>,
         updateLibrary: (LibraryResponse, Map<Int, List<ChapterSummary>>) -> LibraryResponse,
-    ) = playbackWrites.withLock {
-        val key = accountKey() ?: return@withLock
+    ) {
+        val key = accountKey() ?: return
         val former = formerAccountKeys()
-        if (!session.isSameSession(repository.currentSession())) return@withLock
+        if (!session.isSameSession(repository.currentSession())) return
         withContext(Dispatchers.IO) {
             // The shelf still contains the original chapter contributions. Pass the matching
             // pre-update rows to avoid counting the new seconds or completions a second time.
@@ -631,8 +632,12 @@ class LibraryCache(
                 shelf.value = previous.copy(value = updated)
             }
         }
-        persistPlayback(session, byBook.keys, { id, rows -> rows.withUnsent(byBook.getValue(id)) }) { shelf, books ->
-            shelf.withSettledListening(positions, books)
+        // The visible pause is immediate. Its durable acknowledgement must also follow every
+        // earlier mark, including an unmark that is still clearing the old widget snapshot.
+        playbackWrites.withLock {
+            persistPlaybackLocked(session, byBook.keys, { id, rows -> rows.withUnsent(byBook.getValue(id)) }) { shelf, books ->
+                shelf.withSettledListening(positions, books)
+            }
         }
     }
 
@@ -701,6 +706,7 @@ internal fun ChapterSummary.withRecordedPlayback(
     positionSeconds: Double,
     played: Boolean,
     lastListenedAt: String?,
+    resetAt: String? = null,
 ): ChapterSummary {
     val duration = audioDuration?.takeIf { it > 0.0 }
     val remaining = if (duration == null) 0.0 else (duration - positionSeconds).coerceAtLeast(0.0)
@@ -712,6 +718,8 @@ internal fun ChapterSummary.withRecordedPlayback(
             positionSeconds = positionSeconds,
             isPlayed = played,
             lastListenedAt = lastListenedAt,
+            clientUpdatedAt = resetAt,
+            updatedAt = null,
             remainingSeconds = remaining,
             remainingLabel = serverClockLabel(remaining),
         ),

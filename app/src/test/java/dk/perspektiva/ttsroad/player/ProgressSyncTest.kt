@@ -11,6 +11,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -256,8 +257,8 @@ class ProgressSyncTest {
         val repository = repository(batchProgress = true)
         val store = pendingStore()
         val updates = mutableListOf<UnsentPosition>()
-        val sync = ProgressSync(repository, store, onSettled = { _, rows -> updates.addAll(rows) })
-        store.record(1, 7, 150.0, true, owner = owner)
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, _ -> updates.addAll(rows) })
+        val rejected = store.record(1, 7, 150.0, true, owner = owner)
         store.record(2, 8, 30.0, false, owner = owner)
         server.enqueue(MockResponse().setBody(
             """{"accepted":[],"rejected":[{"chapter_id":7,"reason":"forgotten"},
@@ -268,7 +269,10 @@ class ProgressSyncTest {
         val first = sync.flush()
         assertFalse(first.drained)
         assertEquals(7, first.overriddenByServer.single().chapterId)
-        assertEquals(UnsentPosition(7, 0.0, false, null, 1, superseded = true), updates.single())
+        assertEquals(
+            UnsentPosition(7, 0.0, false, null, 1, superseded = true, resetAt = rejected.clientUpdatedAt),
+            updates.single(),
+        )
         assertEquals(8, store.pendingFor(owner).single().chapterId)
         server.enqueue(MockResponse().setBody("""{"accepted":[{"chapter_id":8}]}"""))
         assertEquals(0, sync.flushBeforeSignOut())
@@ -286,18 +290,64 @@ class ProgressSyncTest {
     }
 
     @Test
+    fun `a delayed batch retires notes through each rejected observation without touching accepted ones`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        store.record(1, 7, 150.0, true, owner = owner, observedAtMillis = 1_000L)
+        store.record(1, 8, 150.0, true, owner = owner, observedAtMillis = 5_000L)
+        store.record(1, 9, 15.0, false, owner = owner, observedAtMillis = 6_000L)
+        var retired = emptyMap<Int, Long>()
+        val sync = ProgressSync(repository, store, onSettled = { _, _, through -> retired = through })
+        server.enqueue(MockResponse().setBody(
+            """{"accepted":[{"chapter_id":9}],"rejected":[
+                {"chapter_id":7,"reason":"forgotten"},{"chapter_id":8,"reason":"stale"}],
+                "server_state":[{"chapter_id":8,"position_seconds":30.0,"is_played":false,
+                "last_listened_at":"2026-03-01T10:00:00Z"}]}""",
+        ))
+        assertTrue(sync.flush().drained)
+        assertEquals(mapOf(7 to 1_000L, 8 to 5_000L), retired)
+    }
+
+    @Test
+    fun `only superseded empty playback carries a reset time preferring the client stamp`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        for (id in 7..12) store.record(1, id, 100.0, true, owner = owner)
+        val updates = mutableListOf<UnsentPosition>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, _ -> updates.addAll(rows) })
+        server.enqueue(MockResponse().setBody(
+            """{"accepted":[{"chapter_id":12}],"rejected":[
+                {"chapter_id":7,"reason":"stale"},{"chapter_id":8,"reason":"stale"},
+                {"chapter_id":9,"reason":"stale"},{"chapter_id":10,"reason":"stale"},
+                {"chapter_id":11,"reason":"stale"}],"server_state":[
+                {"chapter_id":7,"client_updated_at":"2026-03-01T10:01:00Z","updated_at":"2026-03-01T10:02:00Z"},
+                {"chapter_id":8,"updated_at":"2026-03-01T10:03:00Z"},
+                {"chapter_id":9,"position_seconds":12.5},{"chapter_id":10,"is_played":true},
+                {"chapter_id":11,"last_listened_at":"2026-03-01T10:04:00Z"},{"chapter_id":12}]}""",
+        ))
+        assertTrue(sync.flush().drained)
+        assertEquals(
+            listOf("2026-03-01T10:01:00Z", "2026-03-01T10:03:00Z", null, null, null, null),
+            updates.sortedBy { it.chapterId }.map { it.resetAt },
+        )
+    }
+
+    @Test
     fun `the legacy ignored forgotten response also clears the overlay and sign-out warning`() = runTest {
         val repository = repository(batchProgress = false)
         val store = pendingStore()
         val updates = mutableListOf<UnsentPosition>()
-        val sync = ProgressSync(repository, store, onSettled = { _, rows -> updates.addAll(rows) })
-        store.record(1, 7, 150.0, true, owner = owner)
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, _ -> updates.addAll(rows) })
+        val rejected = store.record(1, 7, 150.0, true, owner = owner)
         server.enqueue(MockResponse().setBody("""{"status":"ignored","chapter_id":7,"reason":"forgotten"}"""))
 
         val result = sync.flush()
         assertTrue(result.drained)
         assertEquals(0, result.accepted)
-        assertEquals(UnsentPosition(7, 0.0, false, null, 1, superseded = true), updates.single())
+        assertEquals(
+            UnsentPosition(7, 0.0, false, null, 1, superseded = true, resetAt = rejected.clientUpdatedAt),
+            updates.single(),
+        )
         assertEquals(0, sync.flushBeforeSignOut())
         assertEquals(2, server.requestCount)
     }
@@ -307,7 +357,7 @@ class ProgressSyncTest {
         val repository = repository(batchProgress = true)
         val store = pendingStore()
         val updates = mutableListOf<UnsentPosition>()
-        val sync = ProgressSync(repository, store, onSettled = { _, rows -> updates.addAll(rows) })
+        val sync = ProgressSync(repository, store, onSettled = { _, rows, _ -> updates.addAll(rows) })
         store.record(1, 7, 150.0, true, owner = owner)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -592,6 +642,67 @@ class ProgressSyncTest {
         assertEquals(0, result.sent)
         server.takeRequest()
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a password rotation carries accepted progress into local copies of only the proven listener`() = runTest {
+        val original = owner.copy(userId = 42, serverInstanceId = "installation")
+        val rotated = original.copy(token = "replacement")
+        val sessions = AtomicReference(original)
+        val next = AtomicReference(rotated)
+        val store = pendingStore()
+        val settled = mutableListOf<Pair<SessionState, List<UnsentPosition>>>()
+        for (batch in listOf(true, false)) {
+            val repository = TtsRoadRepository(ScriptedSessionStore { sessions.get() })
+            val sync = ProgressSync(repository, store, onSettled = { current, updates, _ -> settled += current to updates })
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.path == "/api/mobile/capabilities") {
+                        return MockResponse().setBody(capabilities(batch, maxItems = 1))
+                    }
+                    sessions.set(next.get())
+                    return MockResponse().setBody(
+                        if (batch) """{"accepted":[{"chapter_id":7}]}""" else """{"status":"saved","chapter_id":7}""",
+                    )
+                }
+            }
+            sessions.set(original)
+            repository.refreshCurrentCapabilities()
+            assertEquals("/api/mobile/capabilities", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+            for (replacement in listOf(
+                rotated,
+                rotated.copy(userId = 43),
+                rotated.copy(userId = null),
+                rotated.copy(username = "other"),
+                rotated.copy(username = ""),
+                rotated.copy(serverUrl = "https://other.example"),
+                rotated.copy(serverInstanceId = "different-installation"),
+                rotated.copy(token = null),
+            )) {
+                sessions.set(original)
+                next.set(replacement)
+                settled.clear()
+                store.clear()
+                val saved = store.record(1, 7, 45.0, false, owner = original)
+                store.record(1, 8, 60.0, false, owner = original)
+
+                assertEquals(1, sync.flush().accepted)
+                val sent = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("Bearer t0ken", sent.getHeader("Authorization"))
+                assertEquals(if (batch) "/api/mobile/playback/sync" else "/api/mobile/playback/progress", sent.path)
+                assertEquals(listOf(8), store.pendingFor(original).map { it.chapterId })
+                if (replacement == rotated) {
+                    assertEquals(rotated, settled.single().first)
+                    assertEquals(
+                        UnsentPosition(7, 45.0, false, saved.clientUpdatedAt, 1),
+                        settled.single().second.single(),
+                    )
+                } else {
+                    assertTrue(settled.isEmpty())
+                }
+            }
+        }
+        assertEquals(18, server.requestCount)
     }
 
     @Test

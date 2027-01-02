@@ -103,11 +103,16 @@ data class PlayerUiState(
         if (!pausedForResume || fictionId != chapter.resolvedFictionId ||
             currentMediaId != TtsRoadMediaIds.chapter(chapter.resolvedChapterId)
         ) return false
-        // A successful explicit unmark is different from an older server omitting playback.
-        // The server removes the date too, so comparing timestamps alone would revive the pause.
-        if (chapter.playback != null && !chapter.resolvedIsPlayed && chapter.resolvedPositionSeconds == 0.0 &&
+        // A first pause can beat the service's disk write. The untouched row is all zeroes,
+        // just like an explicit reset, but only a real correction has an update clock.
+        val playback = chapter.playback
+        if (playback != null && !chapter.resolvedIsPlayed && chapter.resolvedPositionSeconds == 0.0 &&
             chapter.resolvedLastListenedAt == null && positionMs > 0L
-        ) return false
+        ) {
+            val pause = pausedPositionAtMs ?: return false
+            val reset = parseListeningInstant(playback.clientUpdatedAt) ?: parseListeningInstant(playback.updatedAt)
+            return reset == null || Instant.ofEpochMilli(pause) > reset
+        }
         val savedAt = parseListeningInstant(chapter.resolvedLastListenedAt) ?: return true
         if (pausedPositionAtMs != null && savedAt <= Instant.ofEpochMilli(pausedPositionAtMs)) return true
         // The service can stamp the very same pause just after the controller. Keep its exact

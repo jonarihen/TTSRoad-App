@@ -6,6 +6,7 @@ import dk.perspektiva.ttsroad.data.PlaybackSyncState
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.UnsentPosition
+import dk.perspektiva.ttsroad.data.sameServerAddress
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -92,8 +93,8 @@ val CapabilityRetryDelaysMs: List<Long> = listOf(5_000L, 15_000L, 45_000L, 180_0
 class ProgressSync(
     private val repository: TtsRoadRepository,
     private val store: PendingProgressStore,
-    /** Keep offline copies current even when the flush was requested outside the media service. */
-    private val onSettled: suspend (SessionState, List<UnsentPosition>) -> Unit = { _, _ -> },
+    /** Reconcile local copies, retiring observations only through each rejected chapter's own stamp. */
+    private val onSettled: suspend (SessionState, List<UnsentPosition>, Map<Int, Long>) -> Unit = { _, _, _ -> },
     /** Told which chapters a flush just got the server to hold as played, so open lists can follow (#526). */
     private val onPlayed: (fictionId: Int, chapterIds: Collection<Int>) -> Unit = { _, _ -> },
 ) {
@@ -289,10 +290,22 @@ class ProgressSync(
         // down. No network request or retry belongs inside this section.
         withContext(NonCancellable) {
             val resolved = withContext(Dispatchers.IO) { store.resolve(records) }
-            if (resolved.isEmpty() || !session.isSameSession(repository.currentSession())) return@withContext
-            reconcile(session, resolved, accepted, states, forgotten)
+            if (resolved.isEmpty()) return@withContext
+            val current = repository.currentSession()
+            if (!session.isSameSession(current) && !session.sameListenerAfterRotation(current)) return@withContext
+            reconcile(current, resolved, accepted, states, forgotten)
         }
     }
+
+    /**
+     * A password change can rotate the credential while an accepted response is on its way
+     * back. Only the local copies can follow a proven owner across that boundary. Requests and
+     * retries remain bound to the exact login that supplied the queued positions.
+     */
+    private fun SessionState.sameListenerAfterRotation(current: SessionState): Boolean =
+        isLoggedIn && current.isLoggedIn && !username.isNullOrBlank() && username == current.username &&
+            userId != null && userId == current.userId && sameServerAddress(serverUrl, current.serverUrl) &&
+            serverInstanceId == current.serverInstanceId
 
     private suspend fun reconcile(
         session: SessionState,
@@ -302,6 +315,7 @@ class ProgressSync(
         forgotten: Set<Int>,
     ) {
         val byChapter = states.associateBy { it.chapterId }
+        val rejectedThrough = mutableMapOf<Int, Long>()
         val updates = resolved.mapNotNull { entry ->
             val id = entry.chapterId
             val remote = byChapter[id]
@@ -310,16 +324,24 @@ class ProgressSync(
                     id, remote?.positionSeconds ?: entry.positionSeconds, remote?.isPlayed ?: entry.isPlayed,
                     remote?.lastListenedAt ?: entry.clientUpdatedAt, entry.fictionId,
                 )
-                remote != null || id in forgotten -> UnsentPosition(
-                    id, remote?.positionSeconds ?: 0.0, remote?.isPlayed == true, remote?.lastListenedAt,
-                    entry.fictionId, superseded = true,
-                )
+                remote != null || id in forgotten -> {
+                    rejectedThrough[id] = entry.recordedAtMillis
+                    val position = remote?.positionSeconds ?: 0.0
+                    val played = remote?.isPlayed == true
+                    val resetAt = if (position == 0.0 && !played && remote?.lastListenedAt == null) {
+                        remote?.clientUpdatedAt ?: remote?.updatedAt ?: entry.clientUpdatedAt
+                    } else null
+                    UnsentPosition(
+                        id, position, played, remote?.lastListenedAt, entry.fictionId,
+                        superseded = true, resetAt = resetAt,
+                    )
+                }
                 else -> null
             }
         }
         resolved.filter { it.chapterId in accepted && it.isPlayed }.groupBy({ it.fictionId }, { it.chapterId })
             .forEach { (fictionId, ids) -> onPlayed(fictionId, ids) }
-        if (updates.isNotEmpty()) onSettled(session, updates)
+        if (updates.isNotEmpty()) onSettled(session, updates, rejectedThrough)
     }
 
     /**
