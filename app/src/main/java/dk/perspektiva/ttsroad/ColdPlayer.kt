@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import retrofit2.HttpException
 
 /** A widget intent names a destination, never an account, a book, or a request to start audio. */
 internal fun NowPlayingSnapshot.belongsTo(session: SessionState): Boolean =
@@ -56,6 +57,10 @@ internal suspend fun lastHeardBook(
         try {
             withTimeoutOrNull(12_000L) { load(id) }
         } catch (_: IOException) {
+            null
+        } catch (failure: HttpException) {
+            // A reverse proxy can answer while the server behind it is down.
+            if (failure.code() < 500) throw failure
             null
         }
     } else null
