@@ -99,6 +99,7 @@ interface TtsRoadApi {
         @Query("playable_only") playableOnly: Boolean = false,
         @Query("include_excluded") includeExcluded: Boolean = false,
         @Query("updated_since") updatedSince: String? = null,
+        @Query("limit") limit: Int? = null,
     ): ChaptersResponse
 
     /** Cheap change index used before pulling sparse library and chapter payloads (#110). */
@@ -246,6 +247,10 @@ interface TtsRoadApi {
      */
     @GET("api/mobile/fictions/{fiction_id}/import-scan")
     suspend fun importScan(@Path("fiction_id") fictionId: Int): ImportScanResponse
+
+    /** File impact only. The preview excludes completed exports and Publisher manuscripts. */
+    @GET("api/fictions/{fiction_id}/deletion-preview")
+    suspend fun deletionPreview(@Path("fiction_id") fictionId: Int): FictionDeletionPreview
 
     /** Destroys the fiction, its chapters and its audio, for every account on the server. */
     @DELETE("api/mobile/fictions/{fiction_id}")

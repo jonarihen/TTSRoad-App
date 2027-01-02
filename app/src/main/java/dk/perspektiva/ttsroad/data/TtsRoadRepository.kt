@@ -987,14 +987,29 @@ class TtsRoadRepository(
     // A *failure* throws — these are buttons the listener pressed and is waiting to hear about.
 
     /** DNF or Never again for this account, as [choice] says, with its admin switch if it has one. */
-    suspend fun stopBook(fictionId: Int, choice: EndingChoice): FictionEndingResponse? {
+    suspend fun stopBook(
+        fictionId: Int,
+        choice: EndingChoice,
+        owner: SessionState? = null,
+    ): FictionEndingResponse? {
         if (!_currentCapabilities.value.canStopBooks) return null
-        return withAuthorizedApi { api ->
-            when (choice.ending) {
+        return withBookSession(owner) { api ->
+            val response = when (choice.ending) {
                 BookEnding.Dnf -> api.dnfFiction(fictionId, choice.request)
                 BookEnding.NeverAgain -> api.neverAgainFiction(fictionId, choice.request)
             }
+            check(response.fictionId == fictionId) { "Could not verify the book that was stopped." }
+            response
         }
+    }
+
+    /** The book's ID and an administrator's confirmation belong to one signed-in server. */
+    private suspend fun <T> withBookSession(
+        owner: SessionState?,
+        block: suspend (TtsRoadApi) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        check(owner == null || owner.isSameSession(currentSession())) { "Sign-in changed. Open the book again." }
+        authorizedWithSession(owner) { api, _ -> block(api) }
     }
 
     suspend fun libraryEndings(): LibraryEndings? =
@@ -1230,6 +1245,14 @@ class TtsRoadRepository(
         }
     }
 
+    /** Every chapter page carries the complete current book. Never cache this one-row slice. */
+    internal suspend fun fictionForEdit(fictionId: Int, owner: SessionState): FictionSummary =
+        withBookSession(owner) { api ->
+            val latest = api.chapters(fictionId, limit = 1).fiction
+            check(latest.id == fictionId) { "Could not verify the current book. Try again." }
+            latest
+        }
+
     /**
      * Correct a fiction's metadata by hand, or hand a field back to the source.
      *
@@ -1242,12 +1265,16 @@ class TtsRoadRepository(
      * Admin-only server-side. The editor is hidden for a non-admin account, so a [Refused] here
      * means the session lost admin since it signed in.
      */
-    suspend fun updateFiction(fictionId: Int, changes: FictionUpdateRequest): FictionEditResult {
+    suspend fun updateFiction(
+        fictionId: Int,
+        changes: FictionUpdateRequest,
+        owner: SessionState? = null,
+    ): FictionEditResult {
         if (!_currentCapabilities.value.fictionManagement) return FictionEditResult.Unsupported
         return try {
-            FictionEditResult.Saved(
-                withAuthorizedApi { it.updateFiction(fictionId, changes) }.fiction,
-            )
+            withBookSession(owner) { api ->
+                FictionEditResult.Saved(api.updateFiction(fictionId, changes).fiction)
+            }
         } catch (e: HttpException) {
             if (e.code() == 401) throw e
             FictionEditResult.Refused(
@@ -1299,6 +1326,22 @@ class TtsRoadRepository(
         }
     }
 
+    /** Older servers and an unavailable preview still need the full conditional warning. */
+    internal suspend fun deletionPreview(fictionId: Int): FictionDeletionPreview? {
+        val capabilities = _currentCapabilities.value
+        if (fictionId <= 0 || (!capabilities.fictionManagement && !capabilities.canStopBooks)) return null
+        return try {
+            withAuthorizedApi { it.deletionPreview(fictionId) }.takeIf { it.fictionId == fictionId }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            if (e.code() == 401) throw e
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
      * Delete a fiction, its chapters and its audio. True when it is gone.
      *
@@ -1306,10 +1349,11 @@ class TtsRoadRepository(
      * on a stale list — is the outcome the caller wanted. Null means this server has no fiction
      * management at all, which is a different answer from "the delete failed".
      */
-    suspend fun deleteFiction(fictionId: Int): Boolean? {
+    suspend fun deleteFiction(fictionId: Int, owner: SessionState? = null): Boolean? {
         if (!_currentCapabilities.value.fictionManagement) return null
         return try {
-            withAuthorizedApi { it.deleteFiction(fictionId) }.deleted
+            val response = withBookSession(owner) { it.deleteFiction(fictionId) }
+            response.deleted && response.fictionId == fictionId
         } catch (e: HttpException) {
             if (e.code() == 404) true else throw e
         }

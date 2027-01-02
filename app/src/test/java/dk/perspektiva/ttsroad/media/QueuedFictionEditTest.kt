@@ -120,6 +120,47 @@ class QueuedFictionEditTest {
     }
 
     @Test
+    fun `confirmed deletion clears a matching paused or playing queue only for its owner`() {
+        for (playing in listOf(false, true)) {
+            player.setMediaItems(listOf(chapter(book, 1), chapter(book, 2)), 1, 23_000L)
+            player.playWhenReady = playing
+            val original = queue()
+            clearDeletedFiction(player, otherBook.id) { true }
+            clearDeletedFiction(player, book.id) { false }
+            idle()
+            assertEquals(original, queue())
+            assertEquals(playing, player.playWhenReady)
+            assertEquals(23_000L, player.currentPosition)
+
+            clearDeletedFiction(player, book.id) { true }
+            idle()
+            assertTrue(queue().isEmpty())
+            assertNull(player.currentMediaItem)
+            assertEquals(false, player.playWhenReady)
+        }
+    }
+
+    @Test
+    fun `deleting a different book removes its queued chapters without replacing what is playing`() {
+        val other = upNext(otherBook, 12)
+        val later = upNext(otherBook, 15)
+        player.setMediaItems(
+            listOf(upNext(book, 11), other, upNext(book, 13), upNext(book, 14), later),
+            1, 23_000L,
+        )
+        player.playWhenReady = true
+        idle()
+        val currentWindow = windowUids()[1]
+        clearDeletedFiction(player, book.id) { true }
+        idle()
+        assertEquals(listOf(other, later), queue())
+        assertEquals(currentWindow, windowUids().first())
+        assertEquals(other, player.currentMediaItem)
+        assertTrue(player.playWhenReady)
+        assertEquals(23_000L, player.currentPosition)
+    }
+
+    @Test
     fun `every chapter of the edited book takes the new cover title and author`() {
         player.setMediaItems(listOf(chapter(book, 1), chapter(book, 2), chapter(book, 3)))
 

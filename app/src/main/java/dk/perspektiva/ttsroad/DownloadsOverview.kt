@@ -100,6 +100,7 @@ internal fun DownloadsOverview(
             body = "${cleanup.chapterIds.size} downloaded chapters are removed from this phone. " +
                 "Nothing is lost on the server, and they stream again if you play them.",
             confirmLabel = "Delete",
+            destructive = true,
             onConfirm = {
                 pending = null
                 val failed = cleanup.chapterIds.count { !downloads.remove(it) }

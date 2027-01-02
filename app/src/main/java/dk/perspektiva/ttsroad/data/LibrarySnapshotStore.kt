@@ -38,6 +38,15 @@ internal fun LibraryResponse?.withSavedLibrary(saved: LibraryResponse?): Library
     return if (currentTime != null && savedTime != null && currentTime > savedTime) this else saved
 }
 
+/** A server deletion is authoritative even when the next library request fails. */
+internal fun LibraryResponse.withoutFiction(id: Int) = copy(
+    fictions = fictions.filterNot { it.id == id },
+    followingIds = followingIds - id,
+    continueListening = continueListening.filterNot { it.resolvedFictionId == id },
+    recentChapters = recentChapters.filterNot { it.resolvedFictionId == id },
+    browseEndings = browseEndings?.minus(id),
+)
+
 /**
  * The library on disk, for a cold start with no network (#327).
  *
@@ -78,8 +87,25 @@ class LibrarySnapshotStore internal constructor(file: File) {
         }
     }
 
+    /** A car refresh can reach disk after the phone has already committed a deletion. */
+    internal fun writeAfterRefresh(accountKey: String?, library: LibraryResponse, generation: Long) {
+        synchronized(lock) {
+            if (generation == removalGeneration) write(accountKey, library)
+        }
+    }
+
+    /** Edit the account's own saved copy atomically. Keep its original age and cursor. */
+    internal fun removeFiction(accountKey: String, formerKeys: Collection<String>, fictionId: Int) {
+        synchronized(lock) {
+            removalGeneration++
+            val stored = read(accountKey, formerKeys) ?: return
+            write(accountKey, stored.library.withoutFiction(fictionId), stored.savedAt)
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
+            removalGeneration++
             runCatching { file.deleteUnderLock() }
         }
     }
@@ -87,6 +113,8 @@ class LibrarySnapshotStore internal constructor(file: File) {
     companion object {
         const val FileName = "library_snapshot.json"
         private val lock = Any()
+        @Volatile internal var removalGeneration = 0L
+            private set
     }
 }
 

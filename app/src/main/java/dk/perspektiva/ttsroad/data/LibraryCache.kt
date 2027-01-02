@@ -99,6 +99,7 @@ class LibraryCache(
     // One in-flight load per key. A pull-to-refresh landing on top of the initial load should not
     // produce two requests racing to write the same state.
     private var libraryJob: Job? = null
+    private var snapshotRemoval: Job? = null
     private val chapterJobs = mutableMapOf<Int, Job>()
 
     private val libraryMutex = Mutex()
@@ -202,6 +203,8 @@ class LibraryCache(
         libraryJob = scope.launch {
             val recovering = _library.value.error != null
             _library.value = _library.value.copy(isRefreshing = true, error = null, errorDetails = null)
+            // A retry can fall back to disk even before the first shelf has loaded.
+            snapshotRemoval?.join()
             val next = runCatching { refreshedLibrary() }.fold(
                 onSuccess = { library ->
                     // runCatching swallows the cancellation from clear(), so a sign-out mid-write must
@@ -330,26 +333,53 @@ class LibraryCache(
     }
 
     /**
+     * A successful server deletion wins over stale reads on both shelves. Keep local downloads
+     * independent and remove the book from the saved shelf before it can serve as a fallback.
+     */
+    fun removeFiction(fictionId: Int, owner: SessionState? = null) {
+        val inFlight = libraryJob
+        inFlight?.cancel()
+        chapterJobs.remove(fictionId)?.cancel()
+        chapterStates[fictionId]?.value = Cached(value = emptyList())
+        chapterFictions[fictionId]?.value = null
+        chapterCursors.remove(fictionId)
+        _library.value = _library.value.copy(value = _library.value.value?.withoutFiction(fictionId))
+        _browseAll.value = _browseAll.value.copy(value = _browseAll.value.value?.withoutFiction(fictionId))
+        snapshots?.let { store ->
+            val previous = snapshotRemoval
+            snapshotRemoval = scope.launch {
+                val key = accountKey() ?: return@launch
+                val former = formerAccountKeys()
+                if (owner != null && !owner.isSameSession(repository.currentSession())) return@launch
+                // A cancelled refresh may already be writing its pre-deletion copy.
+                previous?.join()
+                inFlight?.join()
+                withContext(Dispatchers.IO) { store.removeFiction(key, former, fictionId) }
+            }
+        }
+        libraryCursor = null
+        browseAllCursor = null
+        if (_browseAll.value.isRefreshing) refreshBrowseAll()
+        refreshLibrary()
+    }
+
+    /**
      * Reflect a follow change immediately and refresh the saved shelf for offline starts.
      *
      * Both are updated: the fiction's row in browse has to show its new state, and the shelf has to
      * gain or lose it — otherwise following something from browse leaves the home screen wrong
      * until the next refresh.
      */
-    fun applyFollowing(fictionId: Int, following: Boolean, ending: BookEnding? = null, removed: Boolean = false) {
+    fun applyFollowing(fictionId: Int, following: Boolean, ending: BookEnding? = null) {
         _browseAll.value = _browseAll.value.copy(
             value = _browseAll.value.value?.let { response ->
                 response.copy(
-                    fictions = response.fictions.mapNotNull {
-                        when {
-                            it.id != fictionId -> it
-                            removed -> null
-                            else -> it.copy(following = following)
-                        }
+                    fictions = response.fictions.map {
+                        if (it.id == fictionId) it.copy(following = following) else it
                     },
                     browseEndings = response.browseEndings?.let { endings ->
                         when {
-                            following || removed -> endings - fictionId
+                            following -> endings - fictionId
                             ending != null -> endings + (fictionId to ending)
                             else -> endings // An ordinary unfollow still belongs in All.
                         }
@@ -365,21 +395,14 @@ class LibraryCache(
         // Following hides any previous Hunt verdict. Unfollowing can uncover it, and an
         // existing Never again takes precedence even after a DNF. Recheck those cases and
         // restart any overlapping pull that could otherwise roll back this tap.
-        val checkEnding = !following && !removed && ending != BookEnding.NeverAgain &&
+        val checkEnding = !following && ending != BookEnding.NeverAgain &&
             _browseAll.value.value?.browseEndings != null
         if (checkEnding || _browseAll.value.isRefreshing) refreshBrowseAll()
         // The shelf cannot gain a fiction it has never loaded, so an unfollow is applied in place
         // and a follow falls back to a refetch — the server decides what the shelf contains.
         val shelf = _library.value.value
         if (shelf != null && !following) {
-            _library.value = _library.value.copy(
-                value = shelf.copy(
-                    fictions = shelf.fictions.filterNot { it.id == fictionId },
-                    followingIds = shelf.followingIds - fictionId,
-                    continueListening = shelf.continueListening.filterNot { it.resolvedFictionId == fictionId },
-                    recentChapters = shelf.recentChapters.filterNot { it.resolvedFictionId == fictionId },
-                ),
-            )
+            _library.value = _library.value.copy(value = shelf.withoutFiction(fictionId))
         }
         refreshLibrary()
     }
