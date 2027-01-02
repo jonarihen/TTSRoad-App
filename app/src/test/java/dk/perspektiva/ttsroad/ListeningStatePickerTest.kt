@@ -137,7 +137,14 @@ class ListeningStatePickerTest {
         server.enqueue(MockResponse().setResponseCode(503))
         compose.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
-                TtsRoadTheme { ListeningStateSettings(repo, session, progress) }
+                TtsRoadTheme {
+                    ListeningStateSettings(repo, session) {
+                        progress.checkBackup(session, hasMedia = false) { ticket ->
+                            progress.flushForBackup(checkNotNull(progress.backupOwner(ticket)))
+                            true
+                        }
+                    }
+                }
             }
         }
         compose.onNodeWithText("Save a copy").performClick()

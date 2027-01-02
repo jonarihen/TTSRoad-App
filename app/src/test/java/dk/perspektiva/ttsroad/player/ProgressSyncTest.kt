@@ -7,7 +7,11 @@ import dk.perspektiva.ttsroad.data.SessionStore
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.normalizeBaseUrl
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.Dispatcher
@@ -111,6 +115,70 @@ class ProgressSyncTest {
     private val owner get() = SessionState(serverUrl = server.url("/").toString(), token = "t0ken", username = "reader")
 
     @Test
+    fun `a backup observes a permanent refusal from the service flush already in flight`() = runBlocking {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        store.record(1, 7, 45.0, false, owner = owner)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sync = ProgressSync(repository, store)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                started.countDown()
+                if (!release.await(10, TimeUnit.SECONDS)) return MockResponse().setResponseCode(503)
+                return MockResponse().setBody(
+                    """{"accepted":[],"rejected":[{"chapter_id":7,"reason":"not_found"}],"server_state":[]}""",
+                )
+            }
+        }
+        val tick = async(Dispatchers.IO) { sync.flush() }
+        try {
+            assertTrue(started.await(10, TimeUnit.SECONDS))
+            val gap = sync.checkBackup(owner, hasMedia = false) { ticket ->
+                val requestOwner = checkNotNull(sync.backupOwner(ticket))
+                release.countDown()
+                val drained = sync.flushForBackup(requestOwner)
+                assertEquals(0, drained.refused)
+                true
+            }
+            assertEquals(1, tick.await().refused)
+            assertEquals(BackupGap(refused = 1), gap)
+            assertTrue(store.isEmpty())
+            // The warning belongs to this export, not every future one on the same account.
+            assertEquals(BackupGap(), sync.checkBackup(owner, hasMedia = false) { error("Already drained") })
+            assertEquals(2, server.requestCount)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun `a live player receives a request even between ticks and a failed request expires`() = runTest {
+        val sync = ProgressSync(repository(batchProgress = true), pendingStore())
+        var request: String? = null
+        val error = runCatching {
+            sync.checkBackup(owner, hasMedia = true) { ticket ->
+                request = ticket
+                assertTrue(owner.isSameSession(sync.backupOwner(ticket)))
+                false
+            }
+        }.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
+        assertTrue(!request.isNullOrEmpty())
+        assertNull(sync.backupOwner(request))
+    }
+
+    @Test
+    fun `an unavailable media controller leaves an unsent update available for retry`() = runTest {
+        val store = pendingStore()
+        store.record(1, 7, 12.0, false, owner = owner)
+        val sync = ProgressSync(repository(batchProgress = true), store)
+        assertEquals(BackupGap(queued = 1), sync.checkBackup(owner, hasMedia = false) { false })
+        assertEquals(1, server.requestCount)
+        assertEquals(7, store.pending().single().chapterId)
+    }
+
+    @Test
     fun `backup excludes other accounts and distinguishes permanent refusal from a newer destination`() = runTest {
         val repository = repository(batchProgress = true)
         val store = pendingStore()
@@ -121,7 +189,14 @@ class ProgressSyncTest {
         server.enqueue(MockResponse().setBody(
             """{"accepted":[],"rejected":[{"chapter_id":7,"reason":"stale"},{"chapter_id":8,"reason":"not_found"}],"server_state":[]}""",
         ))
-        val gap = ProgressSync(repository, store).flushForBackup(owner)
+        val sync = ProgressSync(repository, store)
+        var request: String? = null
+        val gap = sync.checkBackup(owner, hasMedia = false) { ticket ->
+            request = ticket
+            sync.flushForBackup(checkNotNull(sync.backupOwner(ticket)))
+            true
+        }
+        assertNull(sync.backupOwner(request))
         assertEquals(0, gap.queued)
         assertEquals(1, gap.refused)
         assertEquals(9, store.pending().single().chapterId)

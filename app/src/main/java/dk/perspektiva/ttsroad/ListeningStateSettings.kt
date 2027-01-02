@@ -41,7 +41,6 @@ import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.listeningStateFileName
 import dk.perspektiva.ttsroad.data.listeningStateImportSummary
 import dk.perspektiva.ttsroad.player.BackupGap
-import dk.perspektiva.ttsroad.player.ProgressSync
 import dk.perspektiva.ttsroad.ui.AarisCard
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.ErrorLine
@@ -54,14 +53,15 @@ import kotlinx.coroutines.withContext
 /** Fetch and check a backup before the system creates a file. Never put it in saved state. */
 @Composable
 internal fun ListeningStateSettings(repository: TtsRoadRepository, session: SessionState) {
-    ListeningStateSettings(repository, session, ServiceLocator.progressSync(LocalContext.current))
+    val context = LocalContext.current
+    ListeningStateSettings(repository, session) { ServiceLocator.prepareListeningBackup(context, session) }
 }
 
 @Composable
 internal fun ListeningStateSettings(
     repository: TtsRoadRepository,
     session: SessionState,
-    progress: ProgressSync,
+    prepareBackup: suspend () -> BackupGap,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -96,7 +96,7 @@ internal fun ListeningStateSettings(
 
     suspend fun fetch(uri: Uri?, acceptGap: Boolean = false): ListeningStateBackup? {
         if (!acceptGap) {
-            val result = progress.flushForBackup(session)
+            val result = prepareBackup()
             gap = result.copy(refused = result.refused + gap.refused)
             if (gap.total > 0) {
                 destination = uri

@@ -5,6 +5,7 @@ import dk.perspektiva.ttsroad.data.PlaybackSyncItem
 import dk.perspektiva.ttsroad.data.PlaybackSyncState
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -103,12 +104,45 @@ class ProgressSync(
      */
     suspend fun flush(): ProgressFlushResult = flushAs(null)
 
-    /** Wait behind a service flush, then retry only this export's listener. */
-    internal suspend fun flushForBackup(owner: SessionState): BackupGap {
-        if (store.pendingFor(owner).isEmpty()) return BackupGap()
-        val result = flushAs(owner)
-        return BackupGap(queued = store.pendingFor(owner).size, refused = result.refused)
+    // Only opaque request IDs cross the controller boundary. Observe all completions for this
+    // session while an export waits, including a flush already holding the mutex when it began.
+    private class Export(val owner: SessionState, var refused: Int = 0)
+    private val exports = mutableMapOf<String, Export>()
+
+    internal suspend fun checkBackup(
+        owner: SessionState,
+        hasMedia: Boolean,
+        requestServiceFlush: suspend (String) -> Boolean,
+    ): BackupGap {
+        val ticket = UUID.randomUUID().toString()
+        val export = Export(owner)
+        synchronized(exports) { exports[ticket] = export }
+        try {
+            if (!hasMedia && store.pendingFor(owner).isEmpty()) {
+                // A flush removes settled rows before publishing its outcome. Wait through
+                // that small window before treating an empty queue as a complete backup.
+                flushing.withLock {
+                    if (store.pendingFor(owner).isEmpty()) {
+                        return BackupGap(refused = synchronized(exports) { export.refused })
+                    }
+                }
+            }
+            val delivered = requestServiceFlush(ticket)
+            check(owner.isSameSession(repository.currentSession())) { "Sign-in changed. Start the export again." }
+            val queued = store.pendingFor(owner).size
+            val refused = synchronized(exports) { export.refused }
+            check(delivered || queued + refused > 0) { "Could not check the current position. Try saving again." }
+            return BackupGap(queued, refused)
+        } finally {
+            synchronized(exports) { exports.remove(ticket) }
+        }
     }
+
+    internal fun backupOwner(ticket: String?): SessionState? =
+        synchronized(exports) { exports[ticket]?.owner }
+
+    /** Called only by the media service, which also handles another device taking over. */
+    internal suspend fun flushForBackup(owner: SessionState): ProgressFlushResult = flushAs(owner)
 
     private suspend fun flushAs(owner: SessionState?): ProgressFlushResult = flushing.withLock {
         // Only the signed-in account's own entries. Another account's wait for it to come back;
@@ -125,11 +159,17 @@ class ProgressSync(
         val capabilities = repository.resolvedCapabilitiesFor(session.serverUrl)
             ?: return@withLock ProgressFlushResult(drained = false, capabilitiesUnresolved = true)
 
-        return@withLock if (capabilities.batchProgress) {
+        val result = if (capabilities.batchProgress) {
             flushBatched(queued, session, repository.playbackSyncBatchLimit(capabilities))
         } else {
             flushOneAtATime(queued, session)
         }
+        if (result.refused > 0) synchronized(exports) {
+            for (export in exports.values) {
+                if (export.owner.isSameSession(session)) export.refused += result.refused
+            }
+        }
+        result
     }
 
     /**
