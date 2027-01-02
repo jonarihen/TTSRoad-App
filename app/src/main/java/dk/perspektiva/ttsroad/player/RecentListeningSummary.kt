@@ -19,25 +19,10 @@ import java.time.ZoneId
  * overwritten days ago. Everything below is scoped to what is still on disk, and the surface that
  * renders it says so.
  *
- * **How time is counted.** A snapshot is a point, not a span, so listening time is the gap between
- * consecutive snapshots — but only where that gap was really spent listening. Three rules do the
- * work, and each exists because the naive sum gets a real case wrong:
- *
- * - A gap longer than [ContinuousGapMs] is a break, not listening. Playback logs on a fifteen-second
- *   tick, on pause and at the end of a chapter, so nothing is recorded while paused: the gap from a
- *   pause at midnight to a resume at eight is nine hours of sleep, and summing it would report a
- *   night in bed as a night of listening.
- * - Within a chapter, the counted time is capped by how far the audio actually moved. Pausing
- *   twenty seconds past the tick and resuming a minute later leaves one gap under the break
- *   threshold that holds twenty seconds of listening and forty of silence; the position only
- *   advanced by the twenty. This also makes the count right at speed — someone listening at 1.75x
- *   covers twenty-six seconds of audio in a fifteen-second tick, and the answer to "how long did
- *   you listen" is fifteen.
- * - A gap where the position did not move at all counts as nothing. A stalled stream and a chapter
- *   that ran out on the nightstand both keep logging the same position, and neither is listening.
- *
- * Every rule errs downwards. A summary that quietly rounds a night's sleep up into listening time
- * is worse than one that loses the fifteen seconds between a resume and the next tick.
+ * Newer snapshots carry the player's active state at each tick and every start and stop. Count
+ * only the wall-clock intervals that started with audio playing. A speed change, a seek and the
+ * amount of audio skipped during silence removal have no bearing on the time a listener spent.
+ * Older logs lack state transitions, so keep the conservative position-based estimate for those.
  */
 data class RecentListeningSummary(
     /** Listening attributed to the local day containing `now`. */
@@ -198,6 +183,9 @@ fun recentListeningSummary(
  * the break threshold.
  */
 private fun listenedMs(from: HistorySnapshot, to: HistorySnapshot, gap: Long): Long = when {
+    to.startsSession || from.playing == false -> 0L
+    from.playing == true -> gap
+    // Legacy log without play/pause boundaries.
     from.mediaId != to.mediaId -> gap
     // Capped by the audio actually covered: a pause inside the interval, or playback above 1x.
     to.positionMs > from.positionMs -> minOf(gap, to.positionMs - from.positionMs)

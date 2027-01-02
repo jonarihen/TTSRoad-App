@@ -228,7 +228,7 @@ class TransitionFinishedItemTest {
         player.clearMediaItems()
         testScheduler.runCurrent()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(history.snapshots.value, restarted.snapshots.value)
         assertEquals(listOf("chapter:1", "chapter:2"), restarted.snapshots.value.map { it.mediaId })
         assertEquals(listOf(27_456L, 6_000L), restarted.snapshots.value.map { it.positionMs })
@@ -252,7 +252,7 @@ class TransitionFinishedItemTest {
         player.advanceAutomatically()
         testScheduler.runCurrent()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals("chapter:1", restarted.snapshots.value.single().mediaId)
         assertEquals(120_000L, restarted.snapshots.value.single().positionMs)
         val saved = saves.single()
@@ -288,7 +288,7 @@ class TransitionFinishedItemTest {
         finishSave.complete(Unit)
         testScheduler.runCurrent()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(history.snapshots.value, restarted.snapshots.value)
         assertEquals(listOf("chapter:1", "chapter:2", "chapter:3"), restarted.snapshots.value.map { it.mediaId })
         assertEquals(listOf(23_456L, 4_000L, 6_000L), restarted.snapshots.value.map { it.positionMs })
@@ -319,7 +319,7 @@ class TransitionFinishedItemTest {
         }
         history.flush()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(pausedHistory, history.snapshots.value)
         assertEquals(pausedHistory, restarted.snapshots.value)
         assertEquals(pauseTimestamp, recentListeningSummary(restarted.snapshots.value, testScheduler.currentTime).newestAt)
@@ -343,7 +343,7 @@ class TransitionFinishedItemTest {
         }
         history.flush()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(history.snapshots.value, restarted.snapshots.value)
         assertEquals(111_000L, restarted.snapshots.value.last().positionMs)
         assertEquals(10_000L, restarted.snapshots.value.last().timestamp)
@@ -377,7 +377,7 @@ class TransitionFinishedItemTest {
 
         assertEquals(Player.STATE_IDLE, player.playbackState)
         assertTrue(player.currentMediaItem != null)
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(pausedHistory, history.snapshots.value)
         assertEquals(pausedHistory, restarted.snapshots.value)
         assertEquals(10_000L, recentListeningSummary(restarted.snapshots.value, testScheduler.currentTime).newestAt)
@@ -405,7 +405,7 @@ class TransitionFinishedItemTest {
         player.stop()
         testScheduler.runCurrent()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(history.snapshots.value, restarted.snapshots.value)
         assertEquals(111_000L, restarted.snapshots.value.last().positionMs)
         assertEquals(10_000L, restarted.snapshots.value.last().timestamp)

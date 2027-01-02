@@ -33,6 +33,21 @@ class WidgetPresentationTest {
     )
 
     @Test
+    fun `time left follows speed while progress stays in audiobook time`() {
+        val paused = base.copy(isPlaying = false, positionMs = 120_000L)
+        val slow = paused.copy(speed = 0.5f)
+        val fast = paused.copy(speed = 2f)
+        fun view(note: NowPlayingSnapshot) =
+            widgetView(note, signedIn = true, now = base.updatedAt) as WidgetView.Playback
+
+        assertEquals("16m left", view(slow).remainingLabel)
+        assertEquals("4m left", view(fast).remainingLabel)
+        assertEquals(20, view(slow).progressPercent)
+        assertEquals(20, view(fast).progressPercent)
+        assertFalse(widgetRedrawKey(slow) == widgetRedrawKey(fast))
+    }
+
+    @Test
     fun `launcher rechecks the note owner even on direct account switches and missing ownership`() {
         val owner = SessionState("https://reading.test", "local", "one")
         val note = base.copy(ownerKey = historyAccountKey(owner))

@@ -1,9 +1,14 @@
 package dk.perspektiva.ttsroad
 
 import android.content.Intent
+import dk.perspektiva.ttsroad.data.SessionState
+import dk.perspektiva.ttsroad.nav.AppScreen
+import dk.perspektiva.ttsroad.nav.saveKey
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onEach
 
 /**
  * Text handed to the app through Android's Share menu (#347).
@@ -50,6 +55,9 @@ internal enum class SharedLinkAction {
     /** Capabilities not known yet: keep it and decide once discovery answers. */
     WaitForServer,
 
+    /** Initial discovery failed, or the listener has started another task. */
+    DeferUntilResumed,
+
     /** Open the add-fiction sheet with the link filled in. */
     OpenAddSheet,
 
@@ -60,15 +68,23 @@ internal enum class SharedLinkAction {
     NotALink,
 }
 
+/** A direct switch to Browse would bypass the editor's busy and discard checks. Resume uses
+ * the same guarded exit as Back, even when a link arrived with the server already online. */
+internal fun AppScreen.shareWouldInterrupt(receivedAt: String): Boolean =
+    this is AppScreen.FictionEdit || saveKey != receivedAt
+
 internal fun sharedLinkAction(
     link: SharedFictionLink,
     signedIn: Boolean,
     capabilitiesResolved: Boolean,
     isAdmin: Boolean,
     canAddByUrl: Boolean,
+    discoveryFinished: Boolean = false,
+    interruptsTask: Boolean = false,
 ): SharedLinkAction = when {
     link is SharedFictionLink.NotALink -> SharedLinkAction.NotALink
     !signedIn -> SharedLinkAction.WaitForSignIn
+    interruptsTask || (!capabilitiesResolved && discoveryFinished) -> SharedLinkAction.DeferUntilResumed
     !capabilitiesResolved -> SharedLinkAction.WaitForServer
     isAdmin && canAddByUrl -> SharedLinkAction.OpenAddSheet
     else -> SharedLinkAction.CannotAdd
@@ -89,6 +105,35 @@ internal const val SharedCannotAddMessage =
 internal object SharedFictionInbox {
     private val _pending = MutableStateFlow<String?>(null)
     val pending: StateFlow<String?> = _pending.asStateFlow()
+    private val _deferred = MutableStateFlow<String?>(null)
+    val deferred: StateFlow<String?> = _deferred.asStateFlow()
+
+    private var signedInOwner: String? = null
+
+    /**
+     * Bind before the UI observes each login, including a direct switch between two signed-in
+     * sessions. An unclaimed share can pass through the sign-in form once. After that, ending or
+     * replacing the login drops both a pending link and a deferred one. Recollecting the same
+     * session on rotation keeps both, without retaining its token here.
+     */
+    fun trackSessions(sessions: Flow<SessionState>): Flow<SessionState> = sessions.onEach { session ->
+        val next = session.takeIf { it.isLoggedIn }?.let(::notificationSessionKey)
+        if (signedInOwner != null && signedInOwner != next) clear()
+        signedInOwner = next
+    }
+
+    /** Recovery after an offline share must not unexpectedly navigate away from another task. */
+    fun defer(url: String) {
+        if (_pending.compareAndSet(url, null)) _deferred.value = url
+    }
+
+    fun resume(url: String) {
+        if (_deferred.compareAndSet(url, null)) offer(url)
+    }
+
+    fun dismiss(url: String) {
+        _deferred.compareAndSet(url, null)
+    }
 
     fun offer(url: String) {
         _pending.value = url
@@ -102,5 +147,6 @@ internal object SharedFictionInbox {
 
     fun clear() {
         _pending.value = null
+        _deferred.value = null
     }
 }

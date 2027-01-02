@@ -54,6 +54,7 @@ import dk.perspektiva.ttsroad.data.forBook
 import dk.perspektiva.ttsroad.data.withUnsent
 import dk.perspektiva.ttsroad.data.withLocalListening
 import dk.perspektiva.ttsroad.data.withLatestPlaybackFrom
+import dk.perspektiva.ttsroad.data.withRefreshedContents
 import dk.perspektiva.ttsroad.data.withSavedLibrary
 import dk.perspektiva.ttsroad.data.withoutFiction
 import dk.perspektiva.ttsroad.notificationSessionKey
@@ -434,6 +435,19 @@ class TtsRoadMediaService : MediaLibraryService() {
                         otherDeviceWatch.reset()
                         yieldedToOtherDevice = false
                         autoArmSleepTimer()
+                        // Anchor local elapsed time at the start of actual playback. A pause,
+                        // buffering or a new process must never add time between two ticks.
+                        player.currentMediaItem?.let { item ->
+                            val position = player.currentPosition
+                            val observedAt = System.currentTimeMillis()
+                            serviceScope.launch {
+                                recording.withLock {
+                                    if (ownsProgress(item, tokenStore.current())) {
+                                        recordHistory(item, position, observedAt, playing = true, startsSession = true)
+                                    }
+                                }
+                            }
+                        }
                         // Do not wait for the first 15-second progress tick to turn Play into Pause.
                         serviceScope.launch { publishNowPlaying(forcePlaying = true) }
                     }
@@ -610,7 +624,10 @@ class TtsRoadMediaService : MediaLibraryService() {
                 sleepTimerProgress::deferPlayedMark,
             ) { observation, entry ->
                 applyRecordedProgress(observation, entry, paused = false)
-                recordHistory(observation.item, observation.position, entry.pending.recordedAtMillis)
+                recordHistory(
+                    observation.item, observation.position, entry.pending.recordedAtMillis, observation.playing,
+                    newlyPlayed = entry.newlyPlayed,
+                )
             }
         }
         shakeDetector?.stop()
@@ -1166,7 +1183,14 @@ class TtsRoadMediaService : MediaLibraryService() {
         if (visibleChange) runCatching { NowPlayingWidget().updateAll(this) }
     }
 
-    private fun recordHistory(mediaItem: MediaItem, position: Long, timestamp: Long = System.currentTimeMillis()) {
+    private fun recordHistory(
+        mediaItem: MediaItem,
+        position: Long,
+        timestamp: Long = System.currentTimeMillis(),
+        playing: Boolean = player.isPlaying,
+        startsSession: Boolean = false,
+        newlyPlayed: Boolean = false,
+    ) {
         val extras = mediaItem.mediaMetadata.extras
         ServiceLocator.playbackHistory(this).record(
             timestamp = timestamp,
@@ -1176,6 +1200,9 @@ class TtsRoadMediaService : MediaLibraryService() {
             title = mediaItem.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: "Chapter",
             fictionTitle = mediaItem.mediaMetadata.albumTitle?.toString(),
             positionMs = position,
+            playing = playing,
+            startsSession = startsSession,
+            newlyPlayed = newlyPlayed,
         )
     }
 
@@ -1198,8 +1225,9 @@ class TtsRoadMediaService : MediaLibraryService() {
         flushHistory: Boolean = queueEnded,
     ) {
         val observedAt = System.currentTimeMillis()
+        val playing = player.isPlaying
         val deferPlayedMark = sleepTimerProgress.deferPlayedMark(mediaItem)
-        val observation = ProgressObservation(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt, player.isPlaying)
+        val observation = ProgressObservation(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt, playing)
         suspend fun ownsProgress(): Boolean = ownsProgress(mediaItem, tokenStore.current())
         val extras = mediaItem.mediaMetadata.extras
         val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 }
@@ -1213,7 +1241,10 @@ class TtsRoadMediaService : MediaLibraryService() {
             if (!owned) return@withLock null
             // Equal-clock writes can be separated by one millisecond in the pending store.
             // Jump back must match the exact observation that reached the server.
-            recordHistory(mediaItem, position, entry?.pending?.recordedAtMillis ?: observedAt)
+            recordHistory(
+                mediaItem, position, entry?.pending?.recordedAtMillis ?: observedAt, playing,
+                newlyPlayed = entry?.newlyPlayed == true,
+            )
             if (flushHistory) ServiceLocator.playbackHistory(this).flush()
             entry?.pending
         }
@@ -1461,8 +1492,9 @@ class TtsRoadMediaService : MediaLibraryService() {
             if (loaded != lastLibrary) searchCacheGeneration++
             // Kept on disk for a cold start with no network (#327). Only when something other than
             // the cursor moved: a delta that changed nothing is not worth rewriting the file.
-            val changed = loaded.copy(serverTime = null) != lastLibrary?.copy(serverTime = null)
-            lastLibrary = loaded
+            val refreshed = lastLibrary.withRefreshedContents(loaded)
+            val changed = refreshed !== lastLibrary
+            lastLibrary = refreshed
             lastLibraryCursor = nextCursor
             if (changed) {
                 val key = historyAccountKey(tokenStore.current())

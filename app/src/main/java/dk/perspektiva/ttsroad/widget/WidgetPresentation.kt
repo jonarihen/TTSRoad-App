@@ -111,7 +111,7 @@ fun estimatedPositionMs(
 ): Long {
     val elapsed = (now - snapshot.updatedAt).coerceAtLeast(0L)
     val advancing = snapshot.isPlaying && elapsed <= staleAfterMs
-    val speed = snapshot.speed.takeIf { it > 0f } ?: 1f
+    val speed = snapshot.speed.takeIf { it.isFinite() && it > 0f } ?: 1f
     val advanced = if (advancing) {
         snapshot.positionMs + (elapsed * speed).roundToLong()
     } else {
