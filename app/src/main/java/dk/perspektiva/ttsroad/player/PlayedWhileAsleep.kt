@@ -34,8 +34,8 @@ internal data class SleepCompletion(
 }
 
 /**
- * Which starts of audio begin a new listening session: the first in this process, and the first
- * after playback was no longer wanted. A seek, a stall or a handoff at the end of a queue stops
+ * Which starts of audio begin a new listening session: the first in this process, the first after
+ * playback was no longer wanted, and the first in a queue the listener chose. A seek, a stall or a handoff at the end of a queue stops
  * the audio for a moment without anyone having paused it.
  */
 internal class ListeningSessionStarts {
@@ -43,6 +43,11 @@ internal class ListeningSessionStarts {
 
     fun onPlayWhenReadyChanged(playWhenReady: Boolean) {
         if (!playWhenReady) next = true
+    }
+
+    /** Choosing another chapter mid-playback leaves playWhenReady set, but someone is awake to do it. */
+    fun onQueueChosen() {
+        next = true
     }
 
     /** Whether the audio that just became audible starts a session. */

@@ -1832,6 +1832,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 return service.serviceScope.future {
                     SessionBoundQueue.install(args.getString("ticket"), session.player, service.tokenStore) { owner ->
                         ++selectionGeneration
+                        service.sessionStarts.onQueueChosen()
                         service.boundQueueSession = owner
                         service.audioAuth = owner.audioAuthSnapshot()
                     }
@@ -1974,6 +1975,7 @@ class TtsRoadMediaService : MediaLibraryService() {
             resolve: suspend (AudioAuthSnapshot, Long) -> MediaSession.MediaItemsWithStartPosition?,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = service.serviceScope.future {
             val request = ++selectionGeneration
+            service.sessionStarts.onQueueChosen()
             val origin = service.currentAudioAuth()
             val generation = service.librarySessionGeneration
             suspend fun current(): Boolean = service.sessionStillCurrent(generation) &&

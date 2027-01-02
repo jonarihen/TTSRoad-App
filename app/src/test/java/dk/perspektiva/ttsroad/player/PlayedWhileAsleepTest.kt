@@ -109,6 +109,10 @@ class PlayedWhileAsleepTest {
         starts.onPlayWhenReadyChanged(true)
         assertTrue(starts.onPlaying())
         assertFalse(starts.onPlaying())
+        // Picking another chapter while audio plays is a listener who is awake.
+        starts.onQueueChosen()
+        assertTrue(starts.onPlaying())
+        assertFalse(starts.onPlaying())
         assertTrue(ListeningSessionStarts().onPlaying())
     }
 
