@@ -35,7 +35,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * #356: "Play next", "Add to queue", "Mark all previous" and "Convert again" were behind an
+ * #356: "Queue first", "Add to queue", "Mark all previous" and "Convert again" were behind an
  * unlabelled long press on the chapter row. The press is now named, and a ⋮ button opens the same
  * sheet without a gesture, including on the smallest phones.
  */
@@ -226,7 +226,7 @@ class ChapterRowActionsTest {
                 )
             }
         }
-        compose.onNodeWithText("Play next").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Queue first").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Mark all previous as played").performScrollTo().assertIsNotEnabled()
         compose.onNodeWithText("Delete this chapter").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(1, deletes)

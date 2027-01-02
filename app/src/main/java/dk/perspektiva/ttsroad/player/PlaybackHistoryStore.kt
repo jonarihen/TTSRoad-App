@@ -248,9 +248,9 @@ class PlaybackHistoryStore internal constructor(
      * [historyAccountKeys]) and are restamped with [key].
      */
     fun bindAccount(key: String?, formerKeys: Collection<String> = emptyList()) {
-        account = key
-        if (key == null) return
         synchronized(lock) {
+            account = key
+            if (key == null) return
             val current = _snapshots.value
             val scoped = current.mapNotNull { snapshot ->
                 when (snapshot.account) {
@@ -270,6 +270,13 @@ class PlaybackHistoryStore internal constructor(
             persistJob = null
         }
         scope.launch { persistPending() }
+    }
+
+    /** A late service callback must never stamp the next listener's history. */
+    internal fun withBoundAccount(keys: Collection<String>, block: () -> Unit) {
+        synchronized(lock) {
+            if (account in keys) block()
+        }
     }
 
     fun clear() {

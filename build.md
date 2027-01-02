@@ -356,6 +356,8 @@ Response:
         "position_seconds": 120.0,
         "is_played": false,
         "last_listened_at": "2026-06-23T12:00:00Z",
+        "updated_at": "2026-06-23T12:00:01Z",
+        "client_updated_at": "2026-06-23T12:00:00Z",
         "remaining_seconds": 1300.5,
         "remaining_label": "21:40"
       }
@@ -363,6 +365,11 @@ Response:
   ]
 }
 ```
+
+For an unheard chapter the server can send an all-zero playback row with all three dates null.
+A reset clears `last_listened_at` but can retain its edit time in `client_updated_at` or
+`updated_at`. These clocks are optional. Compare a confirmed reset with the time of a local
+pause before deciding whether to reuse the queue.
 
 ### Fiction Metadata Editing
 
@@ -413,6 +420,11 @@ Two consequences for a client:
 
 - **Send only what changed.** A `PATCH` marks each field it *sets* as hand-edited. Sending an
   untouched field freezes it against its own updates, for every account, until someone clears it.
+  The editor saves each touched field with the value it replaced. When it reopens, untouched
+  fields come from the restored book. Before saving, the app reads the current fiction from
+  `GET /api/mobile/fictions/{fiction_id}/chapters?limit=1`, skips values already on the server
+  and asks before replacing any field that changed there too. It checks again on confirmation.
+  The server has no conditional PATCH, so this cannot detect a change between the read and write.
 - **`clear_overrides` is the undo, and it is not a revert.** It removes names from the list so the
   next poll may refill them. It does not restore the previous value: what is stored now stays until
   the source replaces it. Say so before doing it.
@@ -439,6 +451,33 @@ This is all additive — `api_version` stays `1`. Against an older server:
   The echoed fiction is the only place the difference shows: **no `metadata_overrides` key means the
   server cannot hold a hand-edited field**, and a client should not offer one. Note that absent and
   `[]` are different answers — the second means "nothing has been edited yet".
+
+### Deleting a book for everyone
+
+Both **Delete book** and **Never again → Remove from server** ask the admin to confirm the same
+shared loss. Before confirmation, the app requests an optional estimate with the session bearer.
+
+```http
+GET /api/fictions/{fiction_id}/deletion-preview
+Authorization: Bearer <token>
+```
+
+The app reads `fiction_id`, `source_deleted`, `cover_deleted` and `total_label`. The two flags
+identify the original EPUB and cover files that will be removed. Shared files are spared. The
+storage estimate covers audio, EPUB and cover files only. A timeout, missing route or malformed
+preview falls back to a warning about any unshared files. Both routes also remove all chapters
+(including excluded ones), a Publisher manuscript, completed exports and every listener's saved
+positions and bookmarks. Fiction Hunt retains its listening history, reviews and ratings.
+
+```http
+DELETE /api/mobile/fictions/{fiction_id}
+Authorization: Bearer <token>
+```
+
+The mobile route requires `fiction_management` and answers with
+`{"api_version":1,"status":"ok","fiction_id":7,"deleted":true}`. An already missing book
+(`404`) is also gone. Never again reports `removed` on its own route. Only a confirmed removal
+clears the matching session, widget and cached shelves. Local downloads are independent.
 
 ### Importing an EPUB
 
@@ -591,6 +630,19 @@ deferred_count}`. `reset_count` is every chapter the request touched. `deferred_
 re-narrates each one in the background; the difference is chapters that had no audio to keep and
 were simply queued. Before 1.6.0 the field is absent and every chapter left the player at once. The
 app words its warning and its confirmation from the server's version and from this count.
+
+### Up Next
+
+When `queue` is advertised, `GET /api/mobile/queue` returns the ordered `items`.
+Use the positive queue row `id` for remove and reorder and `chapter_id` for playback.
+
+At the end of a book, `POST /api/mobile/queue` with `{"action":"advance"}` consumes the
+head or uses the account's `when_empty` preference. For `status: "playing"`, the
+returned `item` can have a null or absent `id` for either `source: "queue"` or
+`source: "continue"`. It still has `fiction_id`, `chapter_id`, `audio` and the saved
+position. The remaining `items` retain their own row IDs. An empty queue set to stop
+returns `status: "empty"` with a null item. The server commits before the response
+arrives, so a client must avoid automatically replaying a failed advance.
 
 ### Save Playback Progress
 
@@ -862,6 +914,11 @@ response's `document` as a standalone JSON file. The document has
 array. Preserve the numeric types, explicit nulls, the optional `hunt` object and
 unknown keys. The version is independent of the mobile API version.
 
+Before export the app flushes the signed-in listener's queued positions. A retryable sync
+failure or refused update requires an explicit choice to save the server's copy without it.
+The optional nested `report.hunt` object reports `fictions_added`, `changes_added` and
+the boolean `profile_restored`. The app shows these counts without copying profile text.
+
 Import accepts both a standalone file and the mobile envelope. The app posts
 `{"document": …}` and displays counts from the returned `report`. The server merges
 positions by recency and deduplicates bookmarks. The server's request limit is 256 MiB.
@@ -930,8 +987,8 @@ All three take the same body and return the same answer:
   where `fetchesNewChapters` is true, and the delete switch only to an admin. Both switches start
   off. The web ticks them by default when nobody else follows the book, but the app cannot see how
   many others do.
-- Deleting for everyone is asked about a second time (`deleteForEveryoneWarning`, the web's own
-  wording).
+- Removing the book requires the same final confirmation as **Delete book**. See “Deleting a book
+  for everyone” for its file preview and effects.
 
 **Which book counts as stopped** is the server's rule (`services/dnf.ending_of`), applied to
 `GET /api/me/hunt/fiction/{fiction_id}`. That route returns this account's Hunt memory of the book,

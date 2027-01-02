@@ -10,15 +10,19 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.AudioInfo
+import dk.perspektiva.ttsroad.data.ChapterMark
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.PlaybackInfo
+import dk.perspektiva.ttsroad.data.UnsentPosition
+import dk.perspektiva.ttsroad.data.withUnsent
 import dk.perspektiva.ttsroad.player.PlayerUiState
 import dk.perspektiva.ttsroad.player.QueueItem
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import java.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -81,6 +85,22 @@ class LibraryChapterNavigationTest {
     }
 
     @Test
+    fun `a local unmark and a rejected progress save invalidate an older pause without a listening date`() {
+        val stamp = "2026-10-12T10:00:00Z"
+        val resetAt = Instant.parse(stamp).toEpochMilli()
+        val pause = playing.copy(isPlaying = false, pausedForResume = true, pausedPositionAtMs = resetAt - 1)
+        val unmarked = ChapterMark(7, setOf(42), played = false, at = stamp).applyTo(listOf(saved)).single()
+        val rejected = listOf(saved).withUnsent(
+            listOf(UnsentPosition(42, 0.0, false, null, 7, superseded = true, resetAt = stamp)),
+        ).single()
+        for (row in listOf(unmarked, rejected)) {
+            assertNull(row.resolvedLastListenedAt)
+            assertNull(row.liveProgress(pause))
+            assertNotNull(row.liveProgress(pause.copy(pausedPositionAtMs = resetAt + 1)))
+        }
+    }
+
+    @Test
     fun `a newer Home observation beats a local pause even for a rewind on another device`() {
         val paused = playing.copy(
             isPlaying = false, pausedForResume = true,
@@ -111,6 +131,15 @@ class LibraryChapterNavigationTest {
 
         // A newly attached controller has no evidence its paused position is fresher.
         assertNull(older.liveProgress(paused.copy(pausedPositionAtMs = null)))
+        val unheard = saved.copy(playback = PlaybackInfo())
+        assertNull(unheard.liveProgress(paused.copy(pausedPositionAtMs = null)))
+        assertEquals(LiveChapterProgress(false, 0.36f, "0:32 left"), unheard.liveProgress(paused))
+        val reset = saved.copy(playback = PlaybackInfo(updatedAt = "2026-10-12T10:00:00.001Z"))
+        assertNull(reset.liveProgress(paused))
+        assertNull(saved.copy(playback = PlaybackInfo(clientUpdatedAt = "2026-10-12T10:00:00Z")).liveProgress(paused))
+        // A server can apply an older edit after a local pause. Its client clock wins.
+        val beforePause = reset.copy(playback = reset.playback!!.copy(clientUpdatedAt = "2026-10-12T09:59:59Z"))
+        assertEquals(unheard.liveProgress(paused), beforePause.liveProgress(paused))
         assertEquals(LiveChapterProgress(true, 0.36f, "0:32 left"), newer.liveProgress(playing))
         val rewound = paused.copy(positionMs = 0L)
         assertEquals(LiveChapterProgress(false, 0f, "0:50 left"), older.liveProgress(rewound))
@@ -119,6 +148,7 @@ class LibraryChapterNavigationTest {
         val tail = paused.copy(positionMs = 88_000L)
         val echo = newer.copy(playback = requireNotNull(newer.playback).copy(positionSeconds = 88.0))
         assertEquals(LiveChapterProgress(false, 0.88f, "0:06 left"), echo.liveProgress(tail))
+        assertNotNull(echo.liveProgress(tail.copy(positionMs = 88_004L)))
     }
 
     @Test
