@@ -48,7 +48,7 @@ class SavedMomentActionsTest {
                         fictionId = 7,
                         onOpen = null,
                         onPlay = { target ->
-                            jumpBackTo(target, seekInQueue = { _, _ -> false }, reload = { played.add(it) })
+                            jumpBackTo(target, seekInQueue = { _, _ -> false }, connected = false, reload = { played.add(it) })
                         },
                     )
                 }
