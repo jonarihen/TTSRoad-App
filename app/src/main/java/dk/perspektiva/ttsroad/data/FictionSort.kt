@@ -63,7 +63,7 @@ enum class FictionSort(val label: String) {
     LeastFinished("Least finished"),
 
     /** Highest rated first. Unrated books sort last, for the same reason nulls do everywhere here. */
-    Rating("Rating"),
+    Rating("Source rating"),
 
     /**
      * Longest book first, by the number of chapters the server has tracked.
@@ -102,7 +102,11 @@ enum class FictionSort(val label: String) {
 fun List<FictionSummary>.sortedForBrowsing(sort: FictionSort): List<FictionSummary> =
     when (sort) {
         FictionSort.NewChapters -> sortedWith(descendingNullsLast { it.lastChapterAt })
-        FictionSort.RecentlyListened -> sortedWith(descendingNullsLast { it.progress?.lastListenedAt })
+        // In-flight listening also supplies ISO instants with offsets and fractional seconds.
+        // Parse each value once per sort. A string comparison misorders 01.5Z before 01Z.
+        FictionSort.RecentlyListened -> map { it to parseServerInstant(it.progress?.lastListenedAt) }
+            .sortedByDescending { it.second }
+            .map { it.first }
         FictionSort.RecentlyAdded -> sortedWith(descendingNullsLast { it.createdAt })
         FictionSort.Title -> sortedWith(
             compareBy(String.CASE_INSENSITIVE_ORDER) { it.title },

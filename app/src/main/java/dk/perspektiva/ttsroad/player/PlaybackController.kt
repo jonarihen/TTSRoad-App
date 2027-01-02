@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.os.Looper
 import androidx.annotation.MainThread
 import androidx.annotation.VisibleForTesting
+import androidx.glance.appwidget.updateAll
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -22,6 +24,7 @@ import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TokenStore
 import dk.perspektiva.ttsroad.data.parseServerInstant as parseListeningInstant
 import dk.perspektiva.ttsroad.data.sanitizeSpeed
+import dk.perspektiva.ttsroad.media.OfflineGapChapterId
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackCommand
 import dk.perspektiva.ttsroad.media.PlaybackFeedbackMessage
 import dk.perspektiva.ttsroad.media.playbackItemBelongsToSession
@@ -32,6 +35,9 @@ import dk.perspektiva.ttsroad.media.TtsRoadMediaItems
 import dk.perspektiva.ttsroad.media.TtsRoadMediaService
 import dk.perspektiva.ttsroad.media.TtsRoadSessionCommands
 import dk.perspektiva.ttsroad.media.withOfflineGap
+import dk.perspektiva.ttsroad.notificationSessionKey
+import dk.perspektiva.ttsroad.core.ServiceLocator
+import dk.perspektiva.ttsroad.widget.NowPlayingWidget
 import java.time.Instant
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -91,6 +97,8 @@ data class PlayerUiState(
     val pausedForResume: Boolean = false,
     /** Wall clock of an explicit local pause or seek. Merely connecting to a queue cannot date it. */
     val pausedPositionAtMs: Long? = null,
+    /** Shown and spoken alongside Pause only while [waitingForAudio]. */
+    val waitingDescription: String = "Buffering",
 ) {
     val canPause: Boolean get() = isPlaying || waitingForAudio
     internal val currentMediaId: String? get() = queue.getOrNull(currentIndex)?.mediaId
@@ -100,11 +108,22 @@ data class PlayerUiState(
         if (!pausedForResume || fictionId != chapter.resolvedFictionId ||
             currentMediaId != TtsRoadMediaIds.chapter(chapter.resolvedChapterId)
         ) return false
+        // A first pause can beat the service's disk write. The untouched row is all zeroes,
+        // just like an explicit reset, but only a real correction has an update clock.
+        val playback = chapter.playback
+        if (playback != null && !chapter.resolvedIsPlayed && chapter.resolvedPositionSeconds == 0.0 &&
+            chapter.resolvedLastListenedAt == null && positionMs > 0L
+        ) {
+            val pause = pausedPositionAtMs ?: return false
+            val reset = parseListeningInstant(playback.clientUpdatedAt) ?: parseListeningInstant(playback.updatedAt)
+            return reset == null || Instant.ofEpochMilli(pause) > reset
+        }
         val savedAt = parseListeningInstant(chapter.resolvedLastListenedAt) ?: return true
         if (pausedPositionAtMs != null && savedAt <= Instant.ofEpochMilli(pausedPositionAtMs)) return true
         // The service can stamp the very same pause just after the controller. Keep its exact
         // position (including the end of a chapter) instead of applying the replay threshold.
-        return abs(chapter.resolvedPositionSeconds * 1000 - positionMs) < 0.5
+        // The server rounds playback seconds to two decimal places.
+        return abs(chapter.resolvedPositionSeconds * 1000 - positionMs) <= 5.0
     }
 }
 
@@ -255,6 +274,13 @@ class PlaybackController internal constructor(
         return result
     }
 
+    internal suspend fun requestBackupFlush(ticket: String): Boolean {
+        val connected = withTimeoutOrNull(10_000) { controllerOrNull() } ?: return false
+        val args = Bundle().apply { putString("ticket", ticket) }
+        return connected.sendCustomCommand(TtsRoadSessionCommands.backupProgressCommand, args).await().resultCode ==
+            SessionResult.RESULT_SUCCESS
+    }
+
     suspend fun play(chapter: ChapterSummary, fiction: FictionSummary? = chapter.fiction) {
         val owner = tokenStore.current()
         if (!owner.isLoggedIn) return
@@ -262,19 +288,7 @@ class PlaybackController internal constructor(
         val controller = controllerOrNull() ?: return
         currentCoroutineContext().ensureActive()
         if (!tokenStore.current().isSameSession(owner)) return
-        // A tap can race a new playback event. Check again here before replacing a live queue.
-        val current = controller.currentMediaItem
-        if (current != null && current.mediaId == item.mediaId) {
-            if (controller.isPlaying || controller.waitingForAudio) return
-            if (controller.pausedForResume && chapter.resolvedFictionId > 0 &&
-                current.mediaMetadata.extras?.getInt("fiction_id") == chapter.resolvedFictionId &&
-                _state.value.canResumePaused(chapter)
-            ) {
-                controller.play()
-                publishState(controller)
-                return
-            }
-        }
+        if (resumeInPlace(controller, chapter)) return
         // Continue is a request to resume. The service may already have a newer position
         // than this Home card. A bookmark or a historical jump still passes an explicit seek.
         queueSnapshot.invalidate()
@@ -282,6 +296,42 @@ class PlaybackController internal constructor(
         controller.prepare()
         controller.play()
         publishState(controller)
+    }
+
+    /** A replacement queue must use the same local-pause eligibility as a resume in place. */
+    private fun MediaController.pausedPositionFor(chapter: ChapterSummary): Long? {
+        val current = currentMediaItem ?: return null
+        if (!pausedForResume || current.mediaId != TtsRoadMediaIds.chapter(chapter.resolvedChapterId) ||
+            chapter.resolvedFictionId <= 0 ||
+            current.mediaMetadata.extras?.getInt("fiction_id") != chapter.resolvedFictionId ||
+            !_state.value.canResumePaused(chapter)
+        ) return null
+        return currentPosition.coerceAtLeast(0L)
+    }
+
+    /** Keep a longer live queue, but never let a stale offline stop cut off an online Resume. */
+    private fun MediaController.coversQueue(items: List<MediaItem>, startIndex: Int): Boolean {
+        val first = currentMediaItemIndex - startIndex
+        if (first < 0 || first + items.size > mediaItemCount) return false
+        if (getMediaItemAt(mediaItemCount - 1).mediaMetadata.extras?.containsKey(OfflineGapChapterId) == true) {
+            return false
+        }
+        return items.indices.all { getMediaItemAt(first + it).mediaId == items[it].mediaId }
+    }
+
+    /** Home and Book details have the same Resume contract, even inside the replay threshold. */
+    private fun resumeInPlace(
+        controller: MediaController,
+        chapter: ChapterSummary,
+        keepPause: Boolean = controller.pausedPositionFor(chapter) != null,
+    ): Boolean {
+        val current = controller.currentMediaItem ?: return false
+        if (current.mediaId != TtsRoadMediaIds.chapter(chapter.resolvedChapterId)) return false
+        if (controller.isPlaying || controller.waitingForAudio) return true
+        if (!keepPause) return false
+        controller.play()
+        publishState(controller)
+        return true
     }
 
     /**
@@ -311,12 +361,7 @@ class PlaybackController internal constructor(
 
         val startIndex = built.indexOfFirst { it.first.resolvedChapterId == startChapterId }
         if (startIndex < 0) return false
-        // A "jump back" passes the exact historical position; otherwise resume where the server says.
-        val startPositionMs = startPositionMsOverride
-            ?: built[startIndex].first.startPositionSeconds
-                .takeIf { it > 0.0 }
-                ?.let { (it * 1000).roundToLong() }
-            ?: 0L
+        val target = built[startIndex].first
 
         val controller = withTimeoutOrNull(10_000) { controllerOrNull() } ?: return false
         if (!controller.isConnected || !controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) ||
@@ -325,12 +370,15 @@ class PlaybackController internal constructor(
         currentCoroutineContext().ensureActive()
         val live = tokenStore.current()
         if (!live.isLoggedIn || !live.isSameSession(owner)) return false
-        if (startPositionMsOverride == null && controller.isPlaying &&
-            controller.currentMediaItem?.mediaId == built[startIndex].second.mediaId
-        ) return true
         val items = built.mapIndexed { index, (_, item) ->
             if (index == built.lastIndex) item.withOfflineGap(offlineGap) else item
         }
+        // Reconnecting near the end of a download can leave less time than the service poll
+        // interval. Install the newly available successors now, preserving a valid exact pause.
+        val pause = if (startPositionMsOverride == null) controller.pausedPositionFor(target) else null
+        val keepPause = pause != null && offlineGap == null && controller.coversQueue(items, startIndex)
+        if (startPositionMsOverride == null && resumeInPlace(controller, target, keepPause)) return true
+        val startPositionMs = startPositionMsOverride ?: pause ?: (target.startPositionSeconds * 1000).roundToLong()
         val ticket = SessionBoundQueue.issue(owner, items, startIndex, startPositionMs)
         try {
             queueSnapshot.invalidate()
@@ -516,6 +564,33 @@ class PlaybackController internal constructor(
         val controller = controller ?: return
         controller.setPlaybackSpeed(speed)
         publishState(controller)
+    }
+
+    /** Act on the actual current book, which may have changed since the confirmation opened. */
+    internal fun fictionDeleted(fictionId: Int, owner: SessionState) {
+        val active = controller?.takeIf { it.isConnected }
+        val command = TtsRoadSessionCommands.fictionDeletedCommand
+        val key = notificationSessionKey(owner)
+        if (active != null && active.availableSessionCommands.contains(command)) {
+            active.sendCustomCommand(command, Bundle().apply {
+                putInt("fiction_id", fictionId)
+                putString("owner", key)
+            })
+            return
+        }
+        // The service may no longer be running. Do not start it to clear a launcher note.
+        val extras = active?.currentMediaItem?.mediaMetadata?.extras
+        if (extras?.getInt("fiction_id") == fictionId && extras.getString("queue_session_key", key) == key) {
+            stop()
+        }
+        // Reserve the deletion before dispatching it. A later selection may already have
+        // published a different book by the time the launcher update reaches disk.
+        val store = ServiceLocator.nowPlayingStore(context)
+        val generation = store.nextGeneration()
+        scope.launch(Dispatchers.IO) {
+            store.removeFictionAt(generation, fictionId, historyAccountKeys(owner))
+            runCatching { NowPlayingWidget().updateAll(context) }
+        }
     }
 
     /** Stop and clear playback, e.g. on logout. */

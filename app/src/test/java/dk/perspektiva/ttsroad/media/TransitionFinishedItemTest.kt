@@ -125,6 +125,37 @@ class TransitionFinishedItemTest {
     }
 
     @Test
+    fun `a paused rewind is saved immediately at zero and elsewhere, never re-stamped on departure`() {
+        for (next in listOf(true, false)) {
+            val player = TransitionPlayer()
+            val saves = mutableListOf<SavedProgress>()
+            player.addListener(DepartingChapterProgressListener(player) { item, position, duration, completed ->
+                saves += SavedProgress(item, position, duration, completed)
+            })
+            player.pause()
+            player.seekTo(13_000L)
+            player.seekTo(0L)
+            if (next) player.seekToNextMediaItem() else player.clearMediaItems()
+
+            assertEquals(listOf(13_000L, 0L), saves.map { it.position })
+            assertTrue(saves.all { it.item.mediaId == "chapter:1" && !it.completed && it.duration == 120_000L })
+        }
+    }
+
+    @Test
+    fun `a settled pause is untouched by Next, Previous, replacement or clear`() {
+        val player = TransitionPlayer()
+        val saves = mutableListOf<Long>()
+        player.addListener(DepartingChapterProgressListener(player) { _, position, _, _ -> saves += position })
+        player.pause()
+        player.seekToNextMediaItem()
+        player.seekToPreviousMediaItem()
+        player.replaceQueue()
+        player.clearMediaItems()
+        assertTrue(saves.isEmpty())
+    }
+
+    @Test
     fun `rapid next before another tick saves chapter two even while first save is suspended`() = runTest {
         val player = TransitionPlayer()
         val saves = mutableListOf<SavedProgress>()
@@ -197,7 +228,7 @@ class TransitionFinishedItemTest {
         player.clearMediaItems()
         testScheduler.runCurrent()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(history.snapshots.value, restarted.snapshots.value)
         assertEquals(listOf("chapter:1", "chapter:2"), restarted.snapshots.value.map { it.mediaId })
         assertEquals(listOf(27_456L, 6_000L), restarted.snapshots.value.map { it.positionMs })
@@ -221,7 +252,7 @@ class TransitionFinishedItemTest {
         player.advanceAutomatically()
         testScheduler.runCurrent()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals("chapter:1", restarted.snapshots.value.single().mediaId)
         assertEquals(120_000L, restarted.snapshots.value.single().positionMs)
         val saved = saves.single()
@@ -257,7 +288,7 @@ class TransitionFinishedItemTest {
         finishSave.complete(Unit)
         testScheduler.runCurrent()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(history.snapshots.value, restarted.snapshots.value)
         assertEquals(listOf("chapter:1", "chapter:2", "chapter:3"), restarted.snapshots.value.map { it.mediaId })
         assertEquals(listOf(23_456L, 4_000L, 6_000L), restarted.snapshots.value.map { it.positionMs })
@@ -283,11 +314,12 @@ class TransitionFinishedItemTest {
         assertFalse(player.isPlaying)
         assertTrue(player.currentMediaItem != null)
 
-        flushHistoryForTeardown(player, history) { item, position ->
-            recordHistory(history, item, position, testScheduler.currentTime)
+        recordProgressForTeardown(player, emptyList()) { saved ->
+            recordHistory(history, saved.item, saved.position, testScheduler.currentTime)
         }
+        history.flush()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(pausedHistory, history.snapshots.value)
         assertEquals(pausedHistory, restarted.snapshots.value)
         assertEquals(pauseTimestamp, recentListeningSummary(restarted.snapshots.value, testScheduler.currentTime).newestAt)
@@ -306,11 +338,12 @@ class TransitionFinishedItemTest {
         assertTrue(player.isPlaying)
         assertFalse(file.exists())
 
-        flushHistoryForTeardown(player, history) { item, position ->
-            recordHistory(history, item, position, testScheduler.currentTime)
+        recordProgressForTeardown(player, emptyList()) { saved ->
+            recordHistory(history, saved.item, saved.position, testScheduler.currentTime)
         }
+        history.flush()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(history.snapshots.value, restarted.snapshots.value)
         assertEquals(111_000L, restarted.snapshots.value.last().positionMs)
         assertEquals(10_000L, restarted.snapshots.value.last().timestamp)
@@ -344,7 +377,7 @@ class TransitionFinishedItemTest {
 
         assertEquals(Player.STATE_IDLE, player.playbackState)
         assertTrue(player.currentMediaItem != null)
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(pausedHistory, history.snapshots.value)
         assertEquals(pausedHistory, restarted.snapshots.value)
         assertEquals(10_000L, recentListeningSummary(restarted.snapshots.value, testScheduler.currentTime).newestAt)
@@ -372,7 +405,7 @@ class TransitionFinishedItemTest {
         player.stop()
         testScheduler.runCurrent()
 
-        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
+        val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this) { testScheduler.currentTime }
         assertEquals(history.snapshots.value, restarted.snapshots.value)
         assertEquals(111_000L, restarted.snapshots.value.last().positionMs)
         assertEquals(10_000L, restarted.snapshots.value.last().timestamp)
@@ -385,8 +418,8 @@ class TransitionFinishedItemTest {
         player.elapse(10_000L)
         val recorded = mutableListOf<Triple<String, Long, Long?>>()
 
-        recordProgressForTeardown(player, pauseSaveInFlight = false) { item, position, duration ->
-            recorded += Triple(item.mediaId, position, duration)
+        recordProgressForTeardown(player, emptyList()) { saved ->
+            recorded += Triple(saved.item.mediaId, saved.position, saved.duration)
         }
 
         assertEquals(listOf(Triple("chapter:1", 111_000L, 120_000L)), recorded)
@@ -396,11 +429,13 @@ class TransitionFinishedItemTest {
     fun `teardown right after a pause records the position its cancelled save would have`() = runTest {
         val player = TransitionPlayer()
         player.pause()
-        val recorded = mutableListOf<Long>()
+        val pause = ProgressObservation(player.currentMediaItem!!, 91_000L, 120_000L, false, true, 12345L)
+        player.seekToNextMediaItem()
+        val recorded = mutableListOf<ProgressObservation>()
 
-        recordProgressForTeardown(player, pauseSaveInFlight = true) { _, position, _ -> recorded += position }
+        recordProgressForTeardown(player, listOf(pause)) { recorded += it }
 
-        assertEquals(listOf(91_000L), recorded)
+        assertEquals(listOf(pause), recorded)
     }
 
     @Test
@@ -410,7 +445,7 @@ class TransitionFinishedItemTest {
         player.pause()
         var called = false
 
-        recordProgressForTeardown(player, pauseSaveInFlight = false) { _, _, _ -> called = true }
+        recordProgressForTeardown(player, emptyList()) { called = true }
 
         assertFalse(called)
     }
@@ -452,6 +487,17 @@ class TransitionFinishedItemTest {
 
         fun elapse(wallClockMs: Long) {
             position += (wallClockMs * playbackParameters.speed).toLong()
+            invalidateState()
+        }
+
+        fun replaceQueue() {
+            entries = listOf(
+                MediaItemData.Builder("chapter:22")
+                    .setMediaItem(MediaItem.Builder().setMediaId("chapter:22").build())
+                    .setDurationUs(60_000_000L).build(),
+            )
+            index = 0
+            position = 0L
             invalidateState()
         }
 

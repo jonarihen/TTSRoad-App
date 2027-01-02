@@ -9,7 +9,10 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import dk.perspektiva.ttsroad.core.deleteUnderLock
 import dk.perspektiva.ttsroad.core.readUtf8OrNull
 import dk.perspektiva.ttsroad.core.writeUtf8
+import dk.perspektiva.ttsroad.player.PendingProgress
+import dk.perspektiva.ttsroad.player.waitingForAudio
 import java.io.File
+import kotlin.math.roundToLong
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,9 +25,8 @@ import kotlinx.coroutines.sync.withLock
  * note behind instead. Everything the widget draws comes from here, and nothing it draws requires
  * the player to be alive.
  *
- * Deliberately not [dk.perspektiva.ttsroad.player.PlaybackHistoryStore], which is a rolling 2000
- * entry trail sampled every fifteen seconds and knows nothing about whether audio is *currently*
- * playing. This is one record, overwritten, that answers a different question.
+ * [dk.perspektiva.ttsroad.player.PlaybackHistoryStore] keeps listening history for Jump back.
+ * The widget needs one record of the current selection and whether playback is active.
  *
  * [speed] is here so the widget can extrapolate honestly. Someone listening at 1.75x covers
  * twenty-six seconds of a chapter in fifteen seconds of wall clock, and a progress bar that assumed
@@ -46,9 +48,23 @@ data class NowPlayingSnapshot(
     val updatedAt: Long = 0L,
     /** Only an account-stamped note is eligible for offline playback. */
     val ownerKey: String? = null,
-    /** When a stopped note reuses an older position. Fresh captures use [updatedAt]. */
+    /** When the position was observed. Zero means display only. Fresh playback uses [updatedAt]. */
     val positionRecordedAt: Long? = null,
+    /** Buffering or recovering. The Pause button is live but the position is stationary. */
+    val waitingForAudio: Boolean = false,
 )
+
+/**
+ * A redraw of a paused chapter (metadata, speed, yielding to a different device) is not
+ * listening. Only a matching pause or intentional seek can supply an offline position. A
+ * delayed write for the chapter just left must never lend its timestamp to the current one.
+ */
+internal fun NowPlayingSnapshot.observedPositionTime(saved: PendingProgress?): Long? = when {
+    isPlaying -> null
+    saved != null && saved.chapterId == chapterId && saved.fictionId == fictionId &&
+        (saved.positionSeconds * 1_000.0).roundToLong() == positionMs -> saved.recordedAtMillis
+    else -> 0L
+}
 
 /**
  * Take the small, durable slice of the real player that a launcher is able to render later.
@@ -77,6 +93,7 @@ internal fun nowPlayingSnapshotOf(
         positionMs = player.currentPosition.coerceAtLeast(0L),
         durationMs = duration,
         isPlaying = isPlaying,
+        waitingForAudio = player.waitingForAudio,
         speed = player.playbackParameters.speed.takeIf { it > 0f } ?: 1f,
         updatedAt = updatedAt,
     )
@@ -116,6 +133,31 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
     /** Guarded by [mutex]: the newest generation that has actually reached the disk. */
     private var appliedGeneration = 0L
 
+    /**
+     * A correction is narrower than a sign-out. It can arrive before a captured pause reaches
+     * disk, while another book is visible or before the first note has been written at all.
+     * Keep its per-chapter cutoffs only until a newer capture makes those writes obsolete.
+     */
+    private class Correction(
+        val throughGeneration: Long,
+        private val owners: Set<String>,
+        private val fictionId: Int,
+        private val throughMillis: Map<Int, Long>,
+    ) {
+        fun retires(note: NowPlayingSnapshot): Boolean {
+            val cutoff = throughMillis[note.chapterId] ?: return false
+            return note.ownerKey in owners && note.fictionId == fictionId &&
+                (note.positionRecordedAt ?: note.updatedAt) <= cutoff
+        }
+    }
+
+    private val corrections = mutableListOf<Correction>()
+
+    private fun advance(generation: Long) {
+        appliedGeneration = generation
+        corrections.removeAll { it.throughGeneration <= generation }
+    }
+
     fun read(): NowPlayingSnapshot? =
         runCatching { persistence.read()?.let { adapter.fromJson(it) } }
             .getOrNull()
@@ -148,9 +190,25 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
     suspend fun publish(generation: Long, snapshot: NowPlayingSnapshot?, stoppedAt: Long) {
         mutex.withLock {
             if (generation <= appliedGeneration) return@withLock
-            appliedGeneration = generation
+            if (snapshot != null && corrections.any { generation <= it.throughGeneration && it.retires(snapshot) }) {
+                return@withLock
+            }
+            advance(generation)
             if (snapshot != null) {
-                write(snapshot)
+                // A fresh Pause button during a long wait does not mean this position was heard
+                // again. Keep its original time through retries and cancellation so it cannot
+                // supersede a later server rewind. A cold pending start has no observation yet.
+                val previous = if (snapshot.isPlaying) null else read()?.takeIf {
+                    it.ownerKey == snapshot.ownerKey && it.mediaId == snapshot.mediaId &&
+                        it.positionMs == snapshot.positionMs && !it.isPlaying
+                }
+                val captured = when {
+                    (snapshot.positionRecordedAt ?: 0L) > 0L -> snapshot.positionRecordedAt
+                    previous != null -> previous.positionRecordedAt ?: previous.updatedAt
+                    snapshot.waitingForAudio -> 0L
+                    else -> snapshot.positionRecordedAt
+                }
+                write(snapshot.copy(positionRecordedAt = captured))
             } else {
                 read()?.let { previous ->
                     // A cold start can restore the preferred speed before a queue exists.
@@ -158,6 +216,7 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
                     write(
                         previous.copy(
                             isPlaying = false,
+                            waitingForAudio = false,
                             updatedAt = stoppedAt,
                             positionRecordedAt = previous.positionRecordedAt ?: previous.updatedAt,
                         ),
@@ -167,11 +226,42 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
         }
     }
 
+    /** A manual correction or server reset invalidates only this account's old observation. */
+    internal suspend fun clearSuperseded(
+        ownerKeys: Collection<String>,
+        fictionId: Int,
+        throughMillis: Map<Int, Long>,
+    ): Boolean {
+        val correction = Correction(generation.get(), ownerKeys.toSet(), fictionId, throughMillis.toMap())
+        return mutex.withLock {
+            if (correction.throughGeneration > appliedGeneration) corrections += correction
+            val note = read() ?: return@withLock false
+            if (!correction.retires(note)) return@withLock false
+            // Do not advance the global cursor: an unrelated capture may still be in flight.
+            clear()
+            true
+        }
+    }
+
+    /**
+     * A normal empty queue keeps "last heard". A deleted book must disappear, including when
+     * only its paused note is left after a process restart. Fence publishes captured before
+     * deletion just as on sign-out, preserving a newer book or another account's note.
+     */
+    internal suspend fun removeFictionAt(generation: Long, fictionId: Int, owners: Collection<String>) {
+        mutex.withLock {
+            if (generation <= appliedGeneration) return@withLock
+            advance(generation)
+            val note = read() ?: return@withLock
+            if (note.fictionId == fictionId && (note.ownerKey == null || note.ownerKey in owners)) clear()
+        }
+    }
+
     /** Remove the note as [generation]. Ordered against [publish], so neither can undo the other. */
     suspend fun clearAt(generation: Long) {
         mutex.withLock {
             if (generation <= appliedGeneration) return@withLock
-            appliedGeneration = generation
+            advance(generation)
             clear()
         }
     }

@@ -97,6 +97,33 @@ class MaintenanceRepositoryTest {
     }
 
     @Test
+    fun `refused repair and exclusion surface the actual server reason`() = runTest {
+        val repository = repository()
+        val reason = "Chapter is already being processed"
+        repeat(2) { server.enqueue(json("""{"detail":"$reason"}""").setResponseCode(409)) }
+        val retry = runCatching { repository.retryChapter(42) }.exceptionOrNull()
+        assertTrue(retry is ChapterActionRefused)
+        assertEquals(reason, retry?.message)
+        val exclude = runCatching { repository.setChapterExcluded(42, true) }.exceptionOrNull()
+        assertEquals(reason, exclude?.message)
+    }
+
+    @Test
+    fun `an admin retry of a failure that recovered does not replace the new recording`() = runTest {
+        val repository = repository()
+        val owner = repository.currentSession()
+        server.enqueue(json("""{"fiction":{"id":3,"title":"Book"},"chapters":[{"id":42,"status":"done"}]}"""))
+        val failure = runCatching { repository.retryFailedChapter(3, 42, owner) }.exceptionOrNull()
+        assertTrue(failure is ChapterActionRefused)
+        assertTrue(failure?.message.orEmpty().contains("is ready"))
+        assertEquals(2, server.requestCount)
+        server.enqueue(json("""{"fiction":{"id":3,"title":"Book"},"chapters":[{"id":42,"status":"error"}]}"""))
+        server.enqueue(json("""{"chapter_id":42,"status":"queued"}"""))
+        assertEquals("queued", repository.retryFailedChapter(3, 42, owner)?.status)
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
     fun `excluding a chapter sends the flag both ways`() = runTest {
         val repository = repository()
         server.enqueue(json("""{"status": "ok", "chapter_id": 42, "excluded": true}"""))

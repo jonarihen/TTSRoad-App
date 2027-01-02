@@ -14,7 +14,7 @@ import dk.perspektiva.ttsroad.data.ServerCapabilities
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -112,7 +112,7 @@ class NewChaptersGatingTest {
 
     @Test
     fun `poller and Listening entry require both capabilities and valid session and reset on changes`() {
-        val polls = AtomicInteger()
+        val polls = CopyOnWriteArrayList<Pair<String?, String?>>()
         var ready = false
         val manager = shadowOf(RuntimeEnvironment.getApplication().getSystemService(NotificationManager::class.java))
         val server = MockWebServer()
@@ -120,8 +120,8 @@ class NewChaptersGatingTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = when (request.requestUrl?.encodedPath) {
                     "/api/mobile/capabilities" -> """{"capabilities":{"notifications":true,"follows":true}}"""
-                    "/api/mobile/notifications" -> {
-                        polls.incrementAndGet()
+                    "/api/mobile/notifications", "/other/api/mobile/notifications" -> {
+                        polls.add(request.requestUrl?.encodedPath to request.getHeader("Authorization"))
                         """{"notifications":[{"id":1,"state":"${if (ready) "ready" else "pulled"}","playable":$ready,"fiction":{"id":7},"chapter":{"id":102}}],"unread":1,"ready":${if (ready) 1 else 0}}"""
                     }
                     else -> """{"fictions":[]}"""
@@ -132,7 +132,8 @@ class NewChaptersGatingTest {
         server.start()
         try {
             val original = SessionState(serverUrl = server.url("/").toString(), token = "test-token")
-            val repository = TtsRoadRepository(FakeSessionStore(original))
+            val store = FakeSessionStore(original)
+            val repository = TtsRoadRepository(store)
             runBlocking { repository.refreshCurrentCapabilities() }
             var session by mutableStateOf<SessionState?>(null)
             var capabilities by mutableStateOf(supported)
@@ -152,20 +153,20 @@ class NewChaptersGatingTest {
                 }
             }
             compose.waitForIdle()
-            assertEquals(0, polls.get())
+            assertEquals(0, polls.size)
             compose.onNodeWithText("New chapters").assertDoesNotExist()
             val initial = state
             compose.runOnIdle { session = original }
             compose.waitForIdle()
             compose.mainClock.advanceTimeBy(120_000)
             compose.waitForIdle()
-            assertEquals(0, polls.get())
+            assertEquals(0, polls.size)
             compose.onNodeWithText("New chapters").assertDoesNotExist()
             compose.runOnIdle { resolved = true }
             compose.waitForIdle()
             compose.waitUntil(5_000) { state.loadedOnce && !state.isLoading }
             assertNotSame(initial, state)
-            assertEquals(1, polls.get())
+            assertEquals(1, polls.size)
             compose.onNodeWithText("New chapters").assert(hasText("1 waiting"))
             assertEquals(0, manager.allNotifications.size)
             ready = true
@@ -175,7 +176,7 @@ class NewChaptersGatingTest {
             assertEquals(1, manager.allNotifications.size)
             compose.runOnIdle { state.refreshRequest++ }
             compose.waitForIdle()
-            compose.waitUntil(5_000) { polls.get() == 3 && !state.isLoading }
+            compose.waitUntil(5_000) { polls.size == 3 && !state.isLoading }
             assertEquals(1, manager.allNotifications.size)
 
             var previous = state
@@ -193,27 +194,34 @@ class NewChaptersGatingTest {
                 compose.onNodeWithText("New chapters").assertDoesNotExist()
                 compose.mainClock.advanceTimeBy(120_000)
                 compose.waitForIdle()
-                assertEquals(3, polls.get())
+                assertEquals(3, polls.size)
                 assertEquals(0, manager.allNotifications.size)
                 previous = state
             }
-            compose.runOnIdle { session = original.copy(token = "other-account"); resolved = false }
+            compose.runOnIdle {
+                session = original.copy(token = "other-account").also(store::replace)
+                resolved = false
+            }
             compose.waitForIdle()
             compose.mainClock.advanceTimeBy(120_000)
             compose.waitForIdle()
-            assertEquals(3, polls.get())
+            assertEquals(3, polls.size)
             compose.onNodeWithText("New chapters").assertDoesNotExist()
             compose.runOnIdle { resolved = true }
             compose.waitForIdle()
             compose.waitUntil(5_000) { state.loadedOnce && !state.isLoading }
-            assertEquals(4, polls.get())
+            assertEquals(4, polls.size)
+            assertEquals("/api/mobile/notifications" to "Bearer other-account", polls.last())
             assertEquals(0, manager.allNotifications.size)
             val account = state
-            compose.runOnIdle { session = original.copy(serverUrl = server.url("/other/").toString()) }
+            compose.runOnIdle {
+                session = original.copy(serverUrl = server.url("/other/").toString()).also(store::replace)
+            }
             compose.waitForIdle()
             compose.waitUntil(5_000) { state.loadedOnce && !state.isLoading }
             assertNotSame(account, state)
-            assertEquals(5, polls.get())
+            assertEquals(5, polls.size)
+            assertEquals("/other/api/mobile/notifications" to "Bearer test-token", polls.last())
             assertEquals(0, manager.allNotifications.size)
         } finally {
             server.shutdown()

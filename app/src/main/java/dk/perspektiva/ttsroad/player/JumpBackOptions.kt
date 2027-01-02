@@ -3,20 +3,15 @@ package dk.perspektiva.ttsroad.player
 /**
  * Which recorded moments the player's jump-back sheet offers.
  *
- * [PlaybackHistoryStore] keeps 2000 snapshots, which at the service's 15s tick is about eight and a
- * half hours — deliberately, because the case the feature exists for is falling asleep and waking up
- * to a book that kept playing all night. The sheet has room for two dozen rows, and until 0.13.0 it
- * spent all of them at a flat five-minute spacing: two hours of reach out of eight, with the wrong
- * two hours. Someone who fell asleep at midnight and reached for this at six was offered nothing
- * older than four in the morning.
+ * [PlaybackHistoryStore] keeps up to three days of snapshots. A flat five-minute spacing
+ * would show two hours of a full night, leaving the listener's bedtime out of reach.
  *
  * So the spacing widens with age instead. Near the present, where a rewind is a correction — a
  * missed sentence, a phone call — five minutes is the right grain. Six hours back, nobody is
  * choosing between 02:15 and 02:20; they are looking for roughly where they stopped taking it in,
  * and half-hour steps get there in the same two dozen rows.
  *
- * Pulled out of `MainActivity` because it is arithmetic over a list, and the reach it produces is
- * the whole value of a 2000-entry history that the sheet was previously throwing away.
+ * Only the display list is thinned. A typed time still searches all retained snapshots.
  */
 
 /**

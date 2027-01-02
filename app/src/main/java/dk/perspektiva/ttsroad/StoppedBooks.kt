@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dk.perspektiva.ttsroad.core.ServiceLocator
 import dk.perspektiva.ttsroad.core.userMessage
 import dk.perspektiva.ttsroad.data.BookEnding
 import dk.perspektiva.ttsroad.data.FictionSummary
@@ -54,6 +55,7 @@ internal fun StoppedBooksSheet(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     var owner by remember { mutableStateOf<SessionState?>(null) }
     var data by remember { mutableStateOf<LibraryEndings?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -65,8 +67,14 @@ internal fun StoppedBooksSheet(
         error = null
         try {
             val current = repository.currentSession()
+            val cache = ServiceLocator.libraryCache(context)
+            val request = cache.beginStoppedBooksRequest()
             val shelves = repository.libraryEndings() ?: error("Stopped books are unavailable")
-            if (!current.isSameSession(repository.currentSession())) return@LaunchedEffect onDismiss()
+            if (!cache.rememberStoppedBooks(current, shelves, request)) {
+                if (!current.isSameSession(repository.currentSession())) return@LaunchedEffect onDismiss()
+                data = null
+                error("Your shelf changed. Reload stopped books.")
+            }
             owner = current
             data = shelves
         } catch (e: CancellationException) {

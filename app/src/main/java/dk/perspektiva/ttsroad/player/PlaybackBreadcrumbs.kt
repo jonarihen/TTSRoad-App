@@ -12,10 +12,9 @@ import java.time.format.DateTimeParseException
  * A breadcrumb is a `kind: "auto"` bookmark. The rows are shared with the web client, which is the
  * entire point: the same table, so a moment recorded on the laptop is findable from the phone.
  *
- * This is an *overlay* on [PlaybackHistoryStore], not a replacement for it. The local store records
- * every ~15s and holds 2000 entries — roughly eight hours at a resolution the server store cannot
- * match, and the deepest jump-back reach of the three clients. That stays exactly as it is; what
- * goes to the server is a much coarser trail, for the cross-device case only.
+ * [PlaybackHistoryStore] records a local position about every 15 seconds and keeps up to
+ * [HistorySnapshotCapacity] entries from the last 72 hours. The server receives a less frequent
+ * trail for use across devices.
  */
 
 /**

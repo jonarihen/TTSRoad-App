@@ -13,6 +13,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -29,6 +30,8 @@ import dk.perspektiva.ttsroad.nav.SettingsCategory
 import dk.perspektiva.ttsroad.nav.navigateTo
 import dk.perspektiva.ttsroad.nav.rememberNavigationStack
 import dk.perspektiva.ttsroad.nav.saveKey
+import dk.perspektiva.ttsroad.player.PendingProgressStore
+import dk.perspektiva.ttsroad.player.ProgressSync
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -43,6 +46,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -119,6 +123,81 @@ class ListeningStatePickerTest {
         compose.waitUntil(5000) {
             compose.onAllNodesWithText(success, ignoreCase = true, substring = true).fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    private fun startWithUnsentPosition(): PendingProgressStore {
+        val owner = object : ActivityResultRegistryOwner { override val activityResultRegistry = registry }
+        val session = SessionState(server.url("/").toString(), "synthetic", "test")
+        val repo = TtsRoadRepository(FakeSessionStore(session))
+        val queue = PendingProgressStore(RuntimeEnvironment.getApplication())
+        val progress = ProgressSync(repo, queue)
+        enqueue("""{"api_version":1,"capabilities":{"listening_state_backup":true,"batch_progress":true},"limits":{}}""")
+        runBlocking { assertTrue(repo.refreshCurrentCapabilities().listeningStateBackup) }
+        queue.record(3, 7, 150.0, false, owner = session)
+        server.enqueue(MockResponse().setResponseCode(503))
+        compose.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                TtsRoadTheme {
+                    ListeningStateSettings(repo, session) {
+                        progress.checkBackup(session, hasMedia = false) { ticket ->
+                            progress.flushForBackup(checkNotNull(progress.backupOwner(ticket)))
+                            true
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Save a copy").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Retry sync").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(-1, registry.code)
+        assertEquals(2, server.requestCount)
+        return queue
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w640dp-h320dp", fontScale = 2f, application = Application::class)
+    fun `backup gap actions are reachable on a short screen using large text`() {
+        compose.setContent {
+            TtsRoadTheme {
+                BackupGapDialog(dk.perspektiva.ttsroad.player.BackupGap(42, 3), {}, {}, {})
+            }
+        }
+        compose.onNodeWithText("42 phone updates", substring = true).performScrollTo().assertIsDisplayed()
+        for (label in listOf("Retry sync", "Save server copy", "Cancel")) {
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun `a retry sends the latest position before opening the picker`() {
+        val queue = startWithUnsentPosition()
+        enqueue("""{"accepted":[{"chapter_id":7}],"rejected":[],"server_state":[]}""")
+        val updated = original.replace("[]", """[{"position":150}]""")
+        enqueue("""{"document":$updated}""")
+        compose.onNodeWithText("Retry sync").performClick()
+        compose.waitUntil(5000) { registry.code != -1 }
+        val file = temp.newFile()
+        deliver(file, "Saved.")
+        assertEquals(updated, file.readText())
+        assertTrue(queue.isEmpty())
+        server.takeRequest()
+        assertEquals("/api/mobile/playback/sync", server.takeRequest().path)
+        assertTrue(server.takeRequest().body.readUtf8().contains("150"))
+        assertEquals("/api/mobile/listening-state", server.takeRequest().path)
+    }
+
+    @Test
+    fun `an explicitly partial copy retains its warning and leaves the update queued`() {
+        val queue = startWithUnsentPosition()
+        val older = original.replace("[]", """[{"position":30}]""")
+        enqueue("""{"document":$older}""")
+        compose.onNodeWithText("Save server copy").performClick()
+        compose.waitUntil(5000) { registry.code != -1 }
+        val file = temp.newFile()
+        deliver(file, "without 1 phone update")
+        assertEquals(older, file.readText())
+        assertEquals(150.0, queue.pending().single().positionSeconds, 0.001)
+        assertEquals(3, server.requestCount)
     }
 
     @Test

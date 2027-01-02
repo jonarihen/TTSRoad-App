@@ -82,7 +82,7 @@ class PlaybackHistoryAccountScopeTest {
         val legacy = """[{"timestamp":1,"mediaId":"chapter:3","fictionId":7,"chapterId":3,""" +
             """"title":"Three","fictionTitle":"Book","positionMs":5}]"""
         val persistence = MemoryPersistence(legacy)
-        val store = PlaybackHistoryStore(persistence, this)
+        val store = PlaybackHistoryStore(persistence, this) { 1L }
         assertNull(store.snapshots.value.single().account)
 
         store.bindAccount(historyAccountKey(home))

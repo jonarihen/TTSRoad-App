@@ -5,6 +5,7 @@ import dk.perspektiva.ttsroad.data.FictionSummary
 enum class SettingsCategory(val title: String, val description: String) {
     Profile("Profile", "Security, devices and sign out"),
     Playback("Playback & sleep", "Speed, skip controls and sleep timer"),
+    Appearance("Appearance", "Night mode and readable text"),
     Storage("Downloads & storage", "Offline books and audio cache"),
     Library("Library & sharing", "Feeds, backups, shelf and exports"),
     Notifications("Notifications", "Player controls and chapter alerts"),
@@ -42,6 +43,7 @@ sealed interface AppScreen {
     data class Reader(
         val chapterId: Int,
         val title: String,
+        val searchOffset: Int? = null,
         val savedPositionMs: Long? = null,
     ) : AppScreen
 
@@ -123,7 +125,9 @@ val AppScreen.saveKey: String
         AppScreen.Player -> "Player"
         // Keyed by chapter, so reading on to the next one starts at the top of the new chapter
         // rather than restoring the scroll position of the one just finished.
-        is AppScreen.Reader -> savedPositionMs?.let { "SavedReader:$chapterId:$it" } ?: "Reader:$chapterId"
+        is AppScreen.Reader -> searchOffset?.let { "SearchReader:$chapterId:$it" }
+            ?: savedPositionMs?.let { "SavedReader:$chapterId:$it" }
+            ?: "Reader:$chapterId"
         AppScreen.Settings -> "Settings"
         is AppScreen.SettingsDetail -> "Settings:${category.name}"
         AppScreen.Devices -> "Devices"
@@ -196,6 +200,14 @@ fun List<AppScreen>.navigateTo(screen: AppScreen): List<AppScreen> {
         existing >= 0 -> subList(0, existing + 1).toList()
         else -> this + screen
     }
+}
+
+/** Open the book above the player even when it started playback. Move, rather than duplicate,
+ * its existing entry so its scroll position survives and Back still returns to Now playing. */
+internal fun List<AppScreen>.openPlayingBook(book: AppScreen.Fiction): List<AppScreen> {
+    if (lastOrNull() != AppScreen.Player) return navigateTo(book)
+    val existing = firstOrNull { it.saveKey == book.saveKey }
+    return filterNot { it.saveKey == book.saveKey } + (existing ?: book)
 }
 
 /** Pop the top entry. The root entry is never popped, so the stack is never empty. */

@@ -188,6 +188,8 @@ data class LibraryProgress(
      * grouped query as the totals, so ordering a shelf by it does not fetch every chapter list.
      */
     @param:Json(name = "last_listened_at") val lastListenedAt: String? = null,
+    /** Chapter contributions already reflected in this local copy. A fresh aggregate replaces them. */
+    @Transient internal val appliedPlayback: Map<Int, PlaybackInfo> = emptyMap(),
 ) {
     /**
      * The share of known listening time still unheard, or null when there is no duration to divide.
@@ -694,6 +696,9 @@ data class PlaybackInfo(
     @param:Json(name = "last_listened_at") val lastListenedAt: String? = null,
     @param:Json(name = "remaining_seconds") val remainingSeconds: Double? = null,
     @param:Json(name = "remaining_label") val remainingLabel: String? = null,
+    // A confirmed reset clears last_listened_at. Unheard rows have neither update clock.
+    @param:Json(name = "updated_at") val updatedAt: String? = null,
+    @param:Json(name = "client_updated_at") val clientUpdatedAt: String? = null,
 )
 
 data class PlaybackProgressRequest(
@@ -751,8 +756,8 @@ data class PlaybackMarkResponse(
  * than assuming the caller can look them up.
  */
 data class QueueItem(
-    /** The *queue row* id, which is what `reorder` and `remove` take — not the chapter id. */
-    val id: Int = 0,
+    /** A live queue row has an ID. The chapter returned after advance has no row left. */
+    val id: Int? = null,
     val position: Int = 0,
     @param:Json(name = "chapter_id") val chapterId: Int = 0,
     @param:Json(name = "chapter_title") val chapterTitle: String? = null,
@@ -766,6 +771,10 @@ data class QueueItem(
     val audio: AudioInfo? = null,
     @param:Json(name = "audio_sha256") val audioSha256: String? = null,
 ) {
+    /** Never substitute a chapter ID or 0 when a malformed list lacks a row ID. */
+    val rowId: Int
+        get() = requireNotNull(id?.takeIf { it > 0 }) { "Refresh Up Next before changing this queue." }
+
     val startPositionSeconds: Double
         get() = replayStartSeconds(positionSeconds, audioDuration, isPlayed)
 
@@ -1175,6 +1184,8 @@ data class SearchHit(
     /** The matching passage, for chapter-title and narration-text hits. */
     val snippet: String? = null,
     val playable: Boolean = false,
+    /** Zero-based Unicode code-point position in the same cleaned text used by read-along. */
+    @param:Json(name = "char_offset") val charOffset: Int? = null,
 ) {
     /** Never blank, so every row has something to show. */
     val resolvedTitle: String
@@ -1414,8 +1425,8 @@ data class PlaybackSyncAccepted(
  * A rejected item, with the reason and the watermark that beat it.
  *
  * `reason` is one of `not_found`, `missing_client_updated_at`, `invalid_client_updated_at`, `empty`
- * or `stale`. Only `stale` means "someone else was newer"; the rest mean this client sent something
- * the server could not use, and retrying it unchanged would fail identically.
+ * or `stale`. A `forgotten` entry predates a deliberate reset of this book on the web. Both it and
+ * a stale position should yield to the server's copy.
  */
 data class PlaybackSyncRejected(
     @param:Json(name = "chapter_id") val chapterId: Int = 0,
@@ -1797,6 +1808,7 @@ data class ChapterNotificationEntry(
     val kind: String = "chapter",
     @param:Json(name = "backlog_seconds") val backlogSeconds: Double? = null,
     val message: String? = null,
+    @param:Json(name = "ready_at") val readyAt: String? = null,
 )
 
 data class ChapterNotificationFiction(

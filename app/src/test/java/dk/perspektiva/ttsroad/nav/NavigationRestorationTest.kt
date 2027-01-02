@@ -2,6 +2,7 @@ package dk.perspektiva.ttsroad.nav
 
 import android.app.Application
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -28,6 +29,7 @@ class NavigationRestorationTest {
         val stack = listOf(
             AppScreen.Library, AppScreen.Fictions, AppScreen.Listening, AppScreen.Fiction(book),
             AppScreen.FictionEdit(book), AppScreen.Player, AppScreen.Reader(11, "Two: Return"),
+            AppScreen.Reader(12, "Three: The beginning", searchOffset = 2321),
             AppScreen.Reader(11, "Two: Return", savedPositionMs = 120_500L),
             AppScreen.Settings, AppScreen.Devices, AppScreen.Bookmarks, AppScreen.PronunciationReports,
             AppScreen.Queue, AppScreen.Stats, AppScreen.Wrapped, AppScreen.Logs, AppScreen.NewChapters,
@@ -51,6 +53,29 @@ class NavigationRestorationTest {
             assertTrue(latest.filterIsInstance<AppScreen.FictionEdit>().single().reload)
             assertEquals(stack, latest.withFiction(book))
         }
+    }
+
+    @Test
+    fun `a direct account change resets the current screens even when usernames match`() {
+        var current by mutableStateOf(session.copy(username = "Listener", userId = 1))
+        lateinit var navigate: () -> Unit
+        lateinit var latest: List<AppScreen>
+        val edit = listOf(AppScreen.FictionEdit(book))
+        compose.setContent {
+            var screens by rememberNavigationStack(current)
+            navigate = { screens = edit }
+            latest = screens
+        }
+        compose.runOnIdle(navigate)
+        compose.runOnIdle { current = current.copy(token = "rotated") }
+        compose.runOnIdle {
+            assertEquals(edit, latest)
+            current = current.copy(serverUrl = "https://second.test", token = "second")
+        }
+        compose.runOnIdle { assertEquals(rootBackStack, latest) }
+        compose.runOnIdle(navigate)
+        compose.runOnIdle { current = current.copy(userId = 2, token = "third") }
+        compose.runOnIdle { assertEquals(rootBackStack, latest) }
     }
 
     @Test

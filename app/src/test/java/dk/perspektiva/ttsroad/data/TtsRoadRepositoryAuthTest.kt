@@ -586,9 +586,22 @@ class TtsRoadRepositoryAuthTest {
             deviceName = "Pixel",
         )
 
-        assertEquals(LoginResult.Failure("Incorrect username or password"), result)
+        assertEquals(LoginResult.Failure("Incorrect username or password", field = LoginField.Password), result)
         assertEquals(0, store.clearTokenCalls)
         assertNull(repository.sessionEnd.value)
+    }
+
+    @Test
+    fun `a login throttle includes the retry interval and preserves the server reason`() = runTest {
+        val repository = TtsRoadRepository(FakeSessionStore(SessionState()))
+        for (detail in listOf("", """{"detail":{"message":"Too many attempts"}}""")) {
+            server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "600").setBody(detail))
+            val failure = repository.login(server.url("/").toString(), "reader", "pass", "Phone")
+                as LoginResult.Failure
+            assertTrue(failure.message.contains("Try again in 10 minutes"))
+            if (detail.isNotEmpty()) assertTrue(failure.message.contains("Too many attempts"))
+            assertNull(failure.field)
+        }
     }
 
     @Test

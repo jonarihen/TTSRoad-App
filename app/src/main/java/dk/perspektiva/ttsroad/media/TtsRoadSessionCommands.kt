@@ -30,6 +30,7 @@ object TtsRoadSessionCommands {
     const val SleepTimer = "dk.perspektiva.ttsroad.SLEEP_TIMER"
 
     internal val installQueueCommand = SessionCommand("dk.perspektiva.ttsroad.INSTALL_QUEUE", Bundle.EMPTY)
+    internal val backupProgressCommand = SessionCommand("dk.perspektiva.ttsroad.BACKUP_PROGRESS", Bundle.EMPTY)
     internal val verifyQueueCommand = SessionCommand("dk.perspektiva.ttsroad.VERIFY_QUEUE", Bundle.EMPTY)
 
     /**
@@ -39,6 +40,10 @@ object TtsRoadSessionCommands {
      */
     internal val adoptFictionEditCommand =
         SessionCommand("dk.perspektiva.ttsroad.ADOPT_FICTION_EDIT", Bundle.EMPTY)
+
+    /** App-only notice of a completed server deletion. Never initiates a delete request. */
+    internal val fictionDeletedCommand =
+        SessionCommand("dk.perspektiva.ttsroad.FICTION_DELETED", Bundle.EMPTY)
 
     @OptIn(UnstableApi::class)
     internal fun verifyQueue(player: Player, args: Bundle): SessionResult {

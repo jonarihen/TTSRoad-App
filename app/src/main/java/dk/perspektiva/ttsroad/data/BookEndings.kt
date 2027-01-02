@@ -1,6 +1,7 @@
 package dk.perspektiva.ttsroad.data
 
 import com.squareup.moshi.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /*
  * Stopping a book: DNF and Never again (server 1.8.0, #573).
@@ -116,6 +117,26 @@ data class HuntMemory(
     @param:Json(name = "updated_at") val updatedAt: String? = null,
 )
 
+/** Hunt feedback stays in the server's web editor. The browser uses its own login. */
+internal fun huntReviewUrl(server: String, fictionId: Int): String? {
+    if (fictionId <= 0) return null
+    return server.toHttpUrlOrNull()?.newBuilder()?.username("")?.password("")?.query(null)
+        ?.addPathSegment("fiction")?.addPathSegment(fictionId.toString())
+        ?.fragment("hunt-feedback-title")?.build()?.toString()
+}
+
+/** A recent Hunt answer, even a successful empty one, supersedes an older Browse verdict. */
+internal fun displayedEnding(
+    following: Boolean,
+    cached: BookEnding?,
+    memory: HuntMemory?,
+    answered: Boolean,
+): BookEnding? = when {
+    following -> null
+    answered -> memory?.feedback?.ending
+    else -> cached ?: memory?.feedback?.ending
+}
+
 /** How a listener ended a book. */
 enum class BookEnding(val wire: String, val title: String) {
     Dnf("dnf", "DNF"),
@@ -220,12 +241,46 @@ fun endingChoice(
     return EndingChoice(ending, request, label)
 }
 
-/** The second question before a Never again deletes the book for everyone. */
-fun deleteForEveryoneWarning(title: String): String =
-    "Delete \"$title\" from the server for everyone? Its audio, chapters and cover are deleted, and " +
-        "it leaves every listener’s library. Your rating, review and listening history are kept, so " +
-        "it stays on your Never again list and in your Hunt export. Other listeners keep their own " +
-        "history too."
+/** Optional admin-only estimate for files owned exclusively by this book. */
+data class FictionDeletionPreview(
+    @param:Json(name = "fiction_id") val fictionId: Int,
+    @param:Json(name = "source_deleted") val sourceDeleted: Boolean,
+    @param:Json(name = "cover_deleted") val coverDeleted: Boolean,
+    @param:Json(name = "total_label") val totalLabel: String? = null,
+)
+
+/** Both server removal routes have the same scope. The chapter count omits excluded rows. */
+internal fun deleteForEveryoneWarning(
+    fiction: FictionSummary,
+    preview: FictionDeletionPreview?,
+    neverAgain: Boolean,
+    hasHunt: Boolean,
+): String = buildString {
+    append("This cannot be undone. Every listener loses their saved positions and bookmarks.\n\n")
+    append("“${fiction.title}” leaves everyone’s library. The server deletes all chapters, ")
+    append("including excluded ones, their audio and any completed audiobook exports.")
+    if (fiction.sourceType == SourceType.Publisher) {
+        append("\n\nThe writer’s manuscript on this server is deleted too.")
+    }
+    when {
+        preview?.sourceDeleted == true -> append("\n\nThe original EPUB on this server is deleted too.")
+        fiction.sourceType == SourceType.Epub && preview == null ->
+            append("\n\nThe original EPUB on this server is deleted unless another book uses it.")
+        fiction.sourceType == SourceType.Epub -> append("\n\nNo original EPUB file is marked for deletion.")
+    }
+    when (preview?.coverDeleted) {
+        true -> append(" The uploaded cover is deleted.")
+        false -> append(" No cover file is marked for deletion.")
+        null -> append(" The server removes any unshared cover file.")
+    }
+    preview?.totalLabel?.takeIf { it.isNotBlank() }?.let {
+        append("\n\nEstimated storage freed for audio, EPUB and cover files only — $it.")
+    }
+    if (hasHunt || neverAgain) {
+        append("\n\nFiction Hunt keeps each listener’s ratings, reviews and listening history.")
+        if (neverAgain) append(" This book stays on your Never again list.")
+    }
+}
 
 /** What to say once the server has answered a stop. */
 fun endingDoneMessage(ending: BookEnding, response: FictionEndingResponse): String = when {

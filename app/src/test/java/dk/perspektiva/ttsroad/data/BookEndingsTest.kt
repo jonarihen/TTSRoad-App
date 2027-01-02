@@ -180,7 +180,46 @@ class BookEndingsTest {
             "Back on your shelf. New chapters are still paused for everyone.",
             pickUpDoneMessage(FictionEndingResponse(status = "listening", enabled = false)),
         )
-        assertTrue(deleteForEveryoneWarning("Delve").startsWith("Delete \"Delve\" from the server for everyone? "))
+    }
+
+    @Test
+    fun `both delete paths name the shared losses and keep Hunt distinct from resume positions`() {
+        val fiction = FictionSummary(id = 12, title = "Delve", totalChapters = 2, sourceType = SourceType.Epub)
+        for (neverAgain in listOf(false, true)) {
+            val text = deleteForEveryoneWarning(fiction, preview = null, neverAgain, hasHunt = true)
+            assertTrue(text.startsWith("This cannot be undone. Every listener loses their saved positions and bookmarks."))
+            assertTrue(text.contains("Delve"))
+            assertTrue(text.contains("including excluded"))
+            assertTrue(!text.contains("all 2 chapters"))
+            assertTrue(text.contains("completed audiobook exports"))
+            assertTrue(text.contains("EPUB on this server is deleted unless another book uses it"))
+            assertTrue(text.contains("unshared cover"))
+            assertTrue(text.contains("Fiction Hunt keeps"))
+            assertEquals(neverAgain, text.contains("Never again list"))
+        }
+        val publisher = fiction.copy(sourceType = SourceType.Publisher)
+        val text = deleteForEveryoneWarning(publisher, null, neverAgain = false, hasHunt = false)
+        assertTrue(text.contains("manuscript"))
+        assertTrue(!text.contains("EPUB"))
+        assertTrue(!text.contains("Fiction Hunt"))
+    }
+
+    @Test
+    fun `the file preview distinguishes a shared copy and does not price the exports`() {
+        val fiction = FictionSummary(id = 12, title = "Delve", sourceType = SourceType.Epub)
+        val preview = FictionDeletionPreview(12, sourceDeleted = true, coverDeleted = false, totalLabel = "6 MB")
+        val own = deleteForEveryoneWarning(fiction, preview, neverAgain = false, hasHunt = false)
+        assertTrue(own.contains("original EPUB on this server is deleted too"))
+        assertTrue(own.contains("No cover file"))
+        assertTrue(own.contains("audio, EPUB and cover files only — 6 MB"))
+        val shared = deleteForEveryoneWarning(
+            fiction,
+            preview.copy(sourceDeleted = false, coverDeleted = true),
+            neverAgain = true,
+            hasHunt = true,
+        )
+        assertTrue(shared.contains("No original EPUB file"))
+        assertTrue(shared.contains("uploaded cover is deleted"))
     }
 
     @Test

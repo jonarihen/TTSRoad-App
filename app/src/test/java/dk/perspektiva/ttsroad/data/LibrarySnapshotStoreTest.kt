@@ -60,6 +60,40 @@ class LibrarySnapshotStoreTest {
     }
 
     @Test
+    fun `a cursor-only car poll cannot revive a Continue row cleared on the phone`() {
+        val poll = library.copy(serverTime = "2026-10-16T07:01:00Z")
+        val inCar = library.withRefreshedContents(poll)
+        assertEquals(library.serverTime, inCar.serverTime)
+
+        // Local playback edits retain the shared snapshot's original age and cursor.
+        val cleared = library.copy(continueListening = emptyList())
+        store.write("account-a", cleared, savedAt = 1_000L)
+        val saved = store.read("account-a")?.library
+        assertEquals(cleared, inCar.withSavedLibrary(saved))
+
+        // A genuine change still advances the content timestamp and wins over an older file.
+        val changed = poll.copy(continueListening = listOf(library.continueListening.single().copy(id = 43)))
+        assertEquals(changed, inCar.withRefreshedContents(changed).withSavedLibrary(saved))
+        assertEquals(changed, null.withRefreshedContents(changed))
+    }
+
+    @Test
+    fun `a car refresh started before deletion cannot restore the removed book to disk`() {
+        val car = LibrarySnapshotStore(file)
+        val pending = LibrarySnapshotStore.removalGeneration
+        store.write("account-a", library, savedAt = 1_000L)
+        store.removeFiction("account-a", emptyList(), 3)
+        car.writeAfterRefresh("account-a", library, pending)
+        val saved = store.read("account-a")
+        assertEquals(1_000L, saved?.savedAt)
+        assertEquals(library.withoutFiction(3), saved?.library)
+
+        val fresh = library.copy(serverTime = "2026-10-16T08:00:00Z")
+        car.writeAfterRefresh("account-a", fresh, LibrarySnapshotStore.removalGeneration)
+        assertEquals(fresh, store.read("account-a")?.library)
+    }
+
+    @Test
     fun `another account never sees it`() {
         store.write("account-a", library)
 

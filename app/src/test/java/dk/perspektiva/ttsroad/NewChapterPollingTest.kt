@@ -26,6 +26,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -52,6 +53,7 @@ class NewChapterPollingTest {
     private val polls = AtomicInteger()
     private var readyIds = emptySet<Int>()
     private var capable = true
+    private var beforeReply: () -> Unit = {}
 
     @Before
     fun setUp() {
@@ -60,9 +62,10 @@ class NewChapterPollingTest {
             override fun dispatch(request: RecordedRequest): MockResponse =
                 when (request.requestUrl?.encodedPath) {
                     "/api/mobile/capabilities" ->
-                        json("""{"capabilities":{"notifications":$capable,"follows":true}}""")
+                        json("""{"capabilities":{"notifications":$capable,"follows":true,"chapter_maintenance":true}}""")
                     "/api/mobile/notifications" -> {
                         polls.incrementAndGet()
+                        beforeReply()
                         val rows = (1..3).joinToString(",") { id ->
                             val ready = id in readyIds
                             """{"id":$id,"state":"${if (ready) "ready" else "pulled"}","playable":$ready,""" +
@@ -91,6 +94,26 @@ class NewChapterPollingTest {
         fiction = ChapterNotificationFiction(id = 7, title = "Serial"),
         chapter = ChapterNotificationChapter(id = 100 + id, title = "Chapter $id"),
     )
+
+    @Test
+    fun `paging rejects a reply after an account switch and later actions never reach the other library`() = runBlocking {
+        val owner = session
+        val store = FakeSessionStore(owner)
+        val repository = TtsRoadRepository(store)
+        repository.refreshCurrentCapabilities()
+        assertTrue(repository.currentCapabilities.value.chapterMaintenance)
+        beforeReply = { store.replace(owner.copy(token = "another-account")) }
+
+        val late = runCatching { repository.chapterNotifications(beforeId = 4, owner = owner) }
+        assertTrue(late.exceptionOrNull() is IllegalStateException)
+        assertEquals(1, polls.get())
+        val count = server.requestCount
+        assertTrue(runCatching { repository.chapterNotifications(owner = owner) }.isFailure)
+        assertTrue(runCatching { repository.library(asSession = owner) }.isFailure)
+        assertTrue(runCatching { repository.retryChapter(101, owner = owner) }.isFailure)
+        assertEquals(false, repository.dismissChapterNotification(1, owner))
+        assertEquals(count, server.requestCount)
+    }
 
     @Test
     fun `seen store is per account and survives a new instance`() {
@@ -148,7 +171,10 @@ class NewChapterPollingTest {
         assertEquals(listOf("Serial (2)"), notification.extras.getCharSequenceArray("android.textLines")?.map { it.toString() })
         assertEquals("Play first", notification.actions.single().title.toString())
         val action = shadowOf(notification.actions.single().actionIntent).savedIntent
-        assertEquals(NotificationRoute.Play(7, 101), consumeNotificationRoute(action, allowPlay = true))
+        assertEquals(
+            NotificationRoute.Play(7, 101, listOf(ChapterAlertTarget(1, 7, 101), ChapterAlertTarget(2, 7, 102))),
+            consumeNotificationRoute(action, allowPlay = true),
+        )
     }
 
     @Test

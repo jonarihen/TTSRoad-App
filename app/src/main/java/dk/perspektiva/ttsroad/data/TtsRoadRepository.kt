@@ -26,8 +26,10 @@ import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody
 import okhttp3.ResponseBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import retrofit2.HttpException
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -131,13 +133,19 @@ sealed interface EbookExportResult {
     data object Unsupported : EbookExportResult
 }
 
+enum class LoginField { Address, Password, Code }
+
 /** Outcome of a mobile login attempt. */
 sealed interface LoginResult {
     data object Success : LoginResult
     /** Password was accepted but a valid 2FA code is required; resubmit with [totpCode]. */
     data object TotpRequired : LoginResult
     /** [details] is the raw failure behind a plain-language [message], when there is one (#360). */
-    data class Failure(val message: String, val details: String? = null) : LoginResult
+    data class Failure(
+        val message: String,
+        val details: String? = null,
+        val field: LoginField? = null,
+    ) : LoginResult
 }
 
 class TtsRoadRepository(
@@ -232,6 +240,15 @@ class TtsRoadRepository(
             if (request.header(NoAuthHeader) != null) {
                 builder.removeHeader(NoAuthHeader)
                     .tag(RequestAuth::class.java, null)
+            }
+            if (request.header(SingleAttemptHeader) != null) {
+                val body = requireNotNull(request.body)
+                builder.removeHeader(SingleAttemptHeader).method(request.method, object : RequestBody() {
+                    override fun contentType() = body.contentType()
+                    override fun contentLength() = body.contentLength()
+                    override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+                    override fun isOneShot() = true
+                })
             }
             // A file upload borrows a longer clock from the same client rather than getting a
             // client of its own: sharing the connection pool is the whole reason there is one
@@ -420,6 +437,7 @@ class TtsRoadRepository(
                 ),
             )
             sessionMutation.withLock {
+                coroutineContext.ensureActive()
                 tokenStore.saveLogin(normalized, response)
                 invalidateListeningStats()
                 _sessionEnd.value = null
@@ -440,14 +458,27 @@ class TtsRoadRepository(
                 // saying so sends people to reset a password that was fine.
                 val detail = detailMessage(body)
                 when {
+                    e.code() == 429 -> {
+                        val seconds = e.response()?.headers()?.get("Retry-After")?.trim()
+                            ?.toLongOrNull()?.takeIf { it > 0 }
+                        val reason = (detail ?: "Too many sign-in attempts").trimEnd('.', ' ')
+                        val retry = seconds?.let { "Try again in ${waitDescription(it)}." } ?: "Try again later."
+                        LoginResult.Failure("$reason. $retry")
+                    }
+                    e.code() == 401 -> LoginResult.Failure(
+                        detail ?: "Invalid username or password", field = LoginField.Password,
+                    )
                     detail != null -> LoginResult.Failure(detail)
-                    e.code() == 401 || e.code() == 403 -> LoginResult.Failure("Invalid username or password")
+                    e.code() == 403 -> LoginResult.Failure("Invalid username or password")
                     else -> LoginResult.Failure(plainLanguageForStatus(e.code()), "HTTP ${e.code()}")
                 }
             }
         } catch (e: Exception) {
             val described = e.toUserFacingError("Login failed")
-            LoginResult.Failure(described.message, described.details)
+            LoginResult.Failure(
+                described.message, described.details,
+                field = if (e is IllegalArgumentException) LoginField.Address else null,
+            )
         }
     }
 
@@ -482,6 +513,14 @@ class TtsRoadRepository(
 
     /** The session API calls are currently made as. */
     suspend fun currentSession(): SessionState = tokenStore.current()
+
+    /** Serialize the final offline metadata write with sign-in, expiry and sign-out. The poll
+     * fetches and prepares everything first. This block only touches local storage. */
+    internal suspend fun saveDownloadedBookMetadataIfCurrent(owner: SessionState, write: () -> Unit) {
+        sessionMutation.withLock {
+            if (owner.isLoggedIn && owner.isSameSession(currentSession())) write()
+        }
+    }
 
     private suspend fun clearEndedSession(end: SessionEnd) {
         tokenStore.clearToken()
@@ -601,6 +640,14 @@ class TtsRoadRepository(
     }
 
     private val discoveryRetry = Mutex()
+
+    /** The car can start without the phone UI. Join any ongoing discovery on this path. */
+    internal suspend fun ensureCurrentCapabilities(): Unit = discoveryRetry.withLock {
+        val session = tokenStore.current()
+        if (session.isLoggedIn &&
+            (!_currentCapabilitiesResolved.value || _currentCapabilities.value.discoveryBaseUrl != session.serverUrl)
+        ) refreshCurrentCapabilities()
+    }
 
     /** Recover optional controls and pending reader pins after starting offline. A resolved
      * 404 is authoritative. Registration, validation and a manual reload can all signal
@@ -887,8 +934,9 @@ class TtsRoadRepository(
     }
 
     private fun waitDescription(seconds: Long): String = when {
-        seconds <= 90 -> "${seconds.coerceAtLeast(1)} seconds"
-        else -> "${(seconds + 59) / 60} minutes"
+        seconds <= 1 -> "1 second"
+        seconds <= 90 -> "$seconds seconds"
+        else -> "${(seconds - 1) / 60 + 1} minutes"
     }
 
     /** Forget a saved address of this server. The address in use cannot be forgotten this way. */
@@ -905,7 +953,8 @@ class TtsRoadRepository(
     suspend fun library(
         scope: String = LibraryScopeFollowed,
         updatedSince: String? = null,
-    ): LibraryResponse = withAuthorizedApi { it.library(scope, updatedSince) }
+        asSession: SessionState? = null,
+    ): LibraryResponse = withOwnedApi(asSession) { it.library(scope, updatedSince) }
 
     /**
      * Publish one catalogue for one listener. A stop can change without a fiction row changing,
@@ -972,12 +1021,14 @@ class TtsRoadRepository(
      * A 404 means the fiction is gone from the server — not a failure to report as one, but it
      * cannot be followed either, so the caller is told what is true: it is not followed.
      */
-    suspend fun setFollowing(fictionId: Int, following: Boolean): Boolean? {
+    suspend fun setFollowing(fictionId: Int, following: Boolean, owner: SessionState? = null): Boolean? {
         if (!_currentCapabilities.value.follows) return null
         return try {
-            withAuthorizedApi {
+            val result = withOwnedApi(owner) {
                 if (following) it.followFiction(fictionId) else it.unfollowFiction(fictionId)
-            }.following
+            }
+            check(result.fictionId == fictionId) { "The server did not confirm the shelf change for this book." }
+            result.following
         } catch (e: HttpException) {
             if (e.code() == 404) false else throw e
         }
@@ -988,13 +1039,19 @@ class TtsRoadRepository(
     // A *failure* throws — these are buttons the listener pressed and is waiting to hear about.
 
     /** DNF or Never again for this account, as [choice] says, with its admin switch if it has one. */
-    suspend fun stopBook(fictionId: Int, choice: EndingChoice): FictionEndingResponse? {
+    suspend fun stopBook(
+        fictionId: Int,
+        choice: EndingChoice,
+        owner: SessionState? = null,
+    ): FictionEndingResponse? {
         if (!_currentCapabilities.value.canStopBooks) return null
-        return withAuthorizedApi { api ->
-            when (choice.ending) {
+        return withOwnedApi(owner) { api ->
+            val response = when (choice.ending) {
                 BookEnding.Dnf -> api.dnfFiction(fictionId, choice.request)
                 BookEnding.NeverAgain -> api.neverAgainFiction(fictionId, choice.request)
             }
+            check(response.fictionId == fictionId) { "Could not verify the book that was stopped." }
+            response
         }
     }
 
@@ -1008,11 +1065,13 @@ class TtsRoadRepository(
         owner: SessionState? = null,
     ): FictionEndingResponse? {
         if (!_currentCapabilities.value.canStopBooks && !_currentCapabilities.value.libraryEndings) return null
-        return withContext(Dispatchers.IO) {
-            authorizedWithSession(owner) { api, _ ->
-                api.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
-            }
+        val result = withOwnedApi(owner) { api ->
+            api.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
         }
+        check(result.fictionId == fictionId && result.following && !result.removed) {
+            "The server did not confirm that this book is on your shelf."
+        }
+        return result
     }
 
     /**
@@ -1038,13 +1097,13 @@ class TtsRoadRepository(
      * The add form asks this as a courtesy before it adds anything, and a lookup that fails must
      * never stop the add — so everything but a dead session (401) and cancellation answers null.
      */
-    suspend fun knownBook(url: String): KnownBook? {
+    suspend fun knownBook(url: String, owner: SessionState? = null): KnownBook? {
         if (!_currentCapabilities.value.canCheckKnownBooks) return null
         val address = url.trim()
         // The route refuses anything longer with a 422; nothing that long names a book.
         if (address.isEmpty() || address.length > MaxKnownBookUrlLength) return null
         return try {
-            withAuthorizedApi { api ->
+            withOwnedApi(owner) { api ->
                 val response = api.knownBook(address)
                 if (response.code() == 401) throw HttpException(response)
                 if (response.isSuccessful) response.body() else null
@@ -1131,6 +1190,7 @@ class TtsRoadRepository(
     suspend fun addFiction(
         url: String,
         options: AddFictionOptions = AddFictionOptions(),
+        owner: SessionState? = null,
     ): FictionAddResult {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return FictionAddResult.Refused("Paste a book URL or Royal Road link first.")
@@ -1144,7 +1204,7 @@ class TtsRoadRepository(
             val sendable = options.copy(
                 stripRepeatedSections = options.stripRepeatedSections && _currentCapabilities.value.importScan,
             )
-            val added = withAuthorizedApi { it.addFiction(sendable.toRequest(trimmed)) }
+            val added = withOwnedApi(owner) { it.addFiction(sendable.toRequest(trimmed)) }
             FictionAddResult.Added(added.fiction)
         } catch (e: HttpException) {
             if (e.code() == 401) throw e
@@ -1175,6 +1235,7 @@ class TtsRoadRepository(
         book: PickedEpub.Ready,
         /** Read the whole book for repeated sections before narrating it. Needs `import_scan`. */
         stripRepeatedSections: Boolean = false,
+        owner: SessionState? = null,
     ): FictionAddResult {
         val capabilities = _currentCapabilities.value
         if (!capabilities.epubUpload) return FictionAddResult.Unsupported
@@ -1192,7 +1253,7 @@ class TtsRoadRepository(
             null
         }
         return try {
-            FictionAddResult.Added(withAuthorizedApi { it.uploadEpub(part, stripPart) }.fiction)
+            FictionAddResult.Added(withOwnedApi(owner) { it.uploadEpub(part, stripPart) }.fiction)
         } catch (e: HttpException) {
             when (e.code()) {
                 401 -> throw e
@@ -1231,6 +1292,14 @@ class TtsRoadRepository(
         }
     }
 
+    /** Every chapter page carries the complete current book. Never cache this one-row slice. */
+    internal suspend fun fictionForEdit(fictionId: Int, owner: SessionState): FictionSummary =
+        withOwnedApi(owner) { api ->
+            val latest = api.chapters(fictionId, limit = 1).fiction
+            check(latest.id == fictionId) { "Could not verify the current book. Try again." }
+            latest
+        }
+
     /**
      * Correct a fiction's metadata by hand, or hand a field back to the source.
      *
@@ -1243,12 +1312,16 @@ class TtsRoadRepository(
      * Admin-only server-side. The editor is hidden for a non-admin account, so a [Refused] here
      * means the session lost admin since it signed in.
      */
-    suspend fun updateFiction(fictionId: Int, changes: FictionUpdateRequest): FictionEditResult {
+    suspend fun updateFiction(
+        fictionId: Int,
+        changes: FictionUpdateRequest,
+        owner: SessionState? = null,
+    ): FictionEditResult {
         if (!_currentCapabilities.value.fictionManagement) return FictionEditResult.Unsupported
         return try {
-            FictionEditResult.Saved(
-                withAuthorizedApi { it.updateFiction(fictionId, changes) }.fiction,
-            )
+            withOwnedApi(owner) { api ->
+                FictionEditResult.Saved(api.updateFiction(fictionId, changes).fiction)
+            }
         } catch (e: HttpException) {
             if (e.code() == 401) throw e
             FictionEditResult.Refused(
@@ -1300,6 +1373,22 @@ class TtsRoadRepository(
         }
     }
 
+    /** Older servers and an unavailable preview still need the full conditional warning. */
+    internal suspend fun deletionPreview(fictionId: Int): FictionDeletionPreview? {
+        val capabilities = _currentCapabilities.value
+        if (fictionId <= 0 || (!capabilities.fictionManagement && !capabilities.canStopBooks)) return null
+        return try {
+            withAuthorizedApi { it.deletionPreview(fictionId) }.takeIf { it.fictionId == fictionId }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            if (e.code() == 401) throw e
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
      * Delete a fiction, its chapters and its audio. True when it is gone.
      *
@@ -1307,10 +1396,11 @@ class TtsRoadRepository(
      * on a stale list — is the outcome the caller wanted. Null means this server has no fiction
      * management at all, which is a different answer from "the delete failed".
      */
-    suspend fun deleteFiction(fictionId: Int): Boolean? {
+    suspend fun deleteFiction(fictionId: Int, owner: SessionState? = null): Boolean? {
         if (!_currentCapabilities.value.fictionManagement) return null
         return try {
-            withAuthorizedApi { it.deleteFiction(fictionId) }.deleted
+            val response = withOwnedApi(owner) { it.deleteFiction(fictionId) }
+            response.deleted && response.fictionId == fictionId
         } catch (e: HttpException) {
             if (e.code() == 404) true else throw e
         }
@@ -1732,15 +1822,53 @@ class TtsRoadRepository(
         return restored
     }
 
-    suspend fun markPlayed(chapterIds: List<Int>, played: Boolean): PlaybackMarkResponse =
-        withAuthorizedApi {
-            it.markPlayback(
-                PlaybackMarkRequest(
-                    chapterIds = chapterIds,
-                    played = played,
-                ),
-            )
+    private val markMutex = Mutex()
+
+    /**
+     * The mark endpoint replaces listening dates even on a repeated "played" and clears partial
+     * positions on "unplayed". Re-read the affected books before a bulk edit, in the same session
+     * as the write. Never expand the set the listener reviewed. Serialize repeated submissions and
+     * respect any changes made while the action sheet was open.
+     *
+     * Jump back also requires evidence that a mark belongs to the interrupted session. Missing or
+     * newer server dates are left alone. Return just the IDs the server says it changed.
+     */
+    internal suspend fun markPlayedChanges(
+        byFiction: Map<Int, Collection<Int>>,
+        played: Boolean,
+        asSession: SessionState? = null,
+        eligible: (ChapterSummary) -> Boolean = { true },
+    ): List<Int> = withContext(Dispatchers.IO) {
+        authorizedWithSession(asSession) { api, session ->
+            markMutex.withLock {
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                val changes = byFiction.flatMap { (fictionId, ids) ->
+                    val rows = api.chapters(fictionId).chapters.filter(eligible)
+                    rows.idsNeedingMark(ids, played)
+                }.distinct()
+                if (changes.isEmpty()) return@withLock emptyList()
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                val result = api.markPlayback(PlaybackMarkRequest(changes, played))
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                changes.intersect(result.chapterIds.toSet()).toList()
+            }
         }
+    }
+
+    suspend fun markPlayed(
+        chapterIds: List<Int>,
+        played: Boolean,
+        asSession: SessionState? = null,
+    ): PlaybackMarkResponse = withContext(Dispatchers.IO) {
+        authorizedWithSession(asSession) { api, session ->
+            markMutex.withLock {
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                val result = api.markPlayback(PlaybackMarkRequest(chapterIds, played))
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                result
+            }
+        }
+    }
 
     /**
      * The shared Up Next queue, or null on a server without one.
@@ -1748,16 +1876,20 @@ class TtsRoadRepository(
      * Null is not an empty queue: it means this server has no cross-library queue at all, so the
      * browse node and the queue controls should not be offered.
      */
-    suspend fun queue(): QueueResponse? {
+    suspend fun queue(owner: SessionState? = null): QueueResponse? {
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi { it.queue() }
+        return withOwnedApi(owner) { it.queue() }
     }
 
     /** Append chapters to the queue, or slot them in right after what is playing. */
-    suspend fun addToQueue(chapterIds: List<Int>, playNext: Boolean = false): QueueAdvanceResponse? {
+    suspend fun addToQueue(
+        chapterIds: List<Int>,
+        playNext: Boolean = false,
+        owner: SessionState? = null,
+    ): QueueAdvanceResponse? {
         if (chapterIds.isEmpty()) return null
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi {
+        return withOwnedApi(owner) {
             it.updateQueue(
                 QueueRequest(
                     action = QueueActionAdd,
@@ -1769,10 +1901,10 @@ class TtsRoadRepository(
     }
 
     /** Remove by *queue row* id — the item's `id`, not its chapter id. */
-    suspend fun removeFromQueue(itemIds: List<Int>): QueueAdvanceResponse? {
+    suspend fun removeFromQueue(itemIds: List<Int>, owner: SessionState? = null): QueueAdvanceResponse? {
         if (itemIds.isEmpty()) return null
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi {
+        return withOwnedApi(owner) {
             it.updateQueue(QueueRequest(action = QueueActionRemove, itemIds = itemIds))
         }
     }
@@ -1784,17 +1916,17 @@ class TtsRoadRepository(
      * because it is the only shape that survives two clients touching the same queue: a move
      * instruction applied to an order that has since changed lands somewhere nobody asked for.
      */
-    suspend fun reorderQueue(itemIds: List<Int>): QueueAdvanceResponse? {
+    suspend fun reorderQueue(itemIds: List<Int>, owner: SessionState? = null): QueueAdvanceResponse? {
         if (itemIds.isEmpty()) return null
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi {
+        return withOwnedApi(owner) {
             it.updateQueue(QueueRequest(action = QueueActionReorder, itemIds = itemIds))
         }
     }
 
-    suspend fun clearQueue(): QueueAdvanceResponse? {
+    suspend fun clearQueue(owner: SessionState? = null): QueueAdvanceResponse? {
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi { it.updateQueue(QueueRequest(action = QueueActionClear)) }
+        return withOwnedApi(owner) { it.updateQueue(QueueRequest(action = QueueActionClear)) }
     }
 
     /**
@@ -1805,9 +1937,12 @@ class TtsRoadRepository(
      * `advance` reads it, so calling this rather than deciding locally is what makes the phone and
      * the browser agree about what comes after the last chapter of a book.
      */
-    suspend fun advanceQueue(): QueueAdvanceResponse? {
+    suspend fun advanceQueue(owner: SessionState? = null): QueueAdvanceResponse? {
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi { it.updateQueue(QueueRequest(action = QueueActionAdvance)) }
+        return withContext(Dispatchers.IO) {
+            if (owner != null && !owner.isSameSession(tokenStore.current())) return@withContext null
+            authorizedWithSession(owner) { api, _ -> api.updateQueue(QueueRequest(action = QueueActionAdvance)) }
+        }
     }
 
     /**
@@ -1823,10 +1958,17 @@ class TtsRoadRepository(
      * Gated on `queue` rather than on `player_preferences`: a server with a queue is a server whose
      * `advance` reads this key, and the app has no use for the setting on one without.
      */
-    suspend fun setQueueWhenEmpty(value: String): Boolean {
+    suspend fun setQueueWhenEmpty(value: String, owner: SessionState? = null): Boolean {
         if (!_currentCapabilities.value.queue) return false
         val patch = queueWhenEmptyPatch(value)
-        return runCatching { withAuthorizedApi { it.updateAccountPreferences(patch) } }.isSuccess
+        return try {
+            val result = withOwnedApi(owner) { it.updateAccountPreferences(patch) }
+            result.preferences[AccountPreferenceKeys.QueueWhenEmpty] == patch[AccountPreferenceKeys.QueueWhenEmpty]
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     // Account security (#118).
@@ -2122,9 +2264,9 @@ class TtsRoadRepository(
      * Gated on the capability the way [serverLogs] is: a client that asked anyway would get a 404
      * it has no better answer for than "hide the surface", which is what the null already says.
      */
-    suspend fun chapterNotifications(beforeId: Int? = null): ChapterNotificationsResponse? {
+    suspend fun chapterNotifications(beforeId: Int? = null, owner: SessionState? = null): ChapterNotificationsResponse? {
         if (!_currentCapabilities.value.notifications) return null
-        return withAuthorizedApi { it.chapterNotifications(beforeId) }
+        return withOwnedApi(owner) { it.chapterNotifications(beforeId) }
     }
 
     /**
@@ -2136,24 +2278,15 @@ class TtsRoadRepository(
      * gone. Both mean "the list you are looking at is out of date", which a refresh says better
      * than an error would. Everything else still propagates.
      */
-    suspend fun dismissChapterNotification(notificationId: Int): Boolean {
-        if (!_currentCapabilities.value.notifications) return false
-        return try {
-            withAuthorizedApi { it.dismissChapterNotification(notificationId) }
-            true
+    suspend fun dismissChapterNotification(notificationId: Int, owner: SessionState): Boolean = withContext(Dispatchers.IO) {
+        if (!_currentCapabilities.value.notifications || notificationId <= 0 ||
+            !owner.isLoggedIn || !owner.isSameSession(tokenStore.current())
+        ) return@withContext false
+        try {
+            authorizedWithSession(owner) { api, _ -> api.dismissChapterNotification(notificationId) }
+            owner.isSameSession(tokenStore.current())
         } catch (e: HttpException) {
             if (e.code() == 409 || e.code() == 404) false else throw e
-        }
-    }
-
-    /** Clears every notice whose chapter plays, leaving the converting ones. */
-    suspend fun dismissReadChapterNotifications(): Boolean {
-        if (!_currentCapabilities.value.notifications) return false
-        return try {
-            withAuthorizedApi { it.dismissReadChapterNotifications() }
-            true
-        } catch (e: HttpException) {
-            if (e.code() == 404) false else throw e
         }
     }
 
@@ -2318,25 +2451,60 @@ class TtsRoadRepository(
     // background freshness check these are actions the user pressed a button for and expects to be
     // told about — "Poll" quietly doing nothing is worse than "Poll" saying it could not.
 
-    /**
-     * Queue one chapter for conversion again.
-     *
-     * Gated on the capability only, not on admin: the server leaves this route open to any account
-     * on purpose — it repairs one chapter, harms nobody, and the account watching a failed row is
-     * usually the one that wants it fixed.
-     */
-    suspend fun retryChapter(chapterId: Int): MaintenanceResponse? {
+    private suspend fun chapterAction(
+        owner: SessionState?,
+        fallback: String = "The chapter has changed. Check its current status before trying again.",
+        action: suspend (TtsRoadApi) -> MaintenanceResponse,
+    ): MaintenanceResponse? {
         if (!_currentCapabilities.value.chapterMaintenance) return null
-        return withAuthorizedApi { it.retryChapter(chapterId) }
+        return try {
+            withOwnedApi(owner, action)
+        } catch (e: HttpException) {
+            if (e.code() != 409) throw e
+            throw ChapterActionRefused(
+                detailMessage(e.response()?.errorBody()?.string()) ?: fallback,
+            )
+        }
+    }
+
+    /** Repairing failures is open to listeners. Replacing finished audio requires admin confirmation. */
+    suspend fun retryChapter(chapterId: Int, owner: SessionState? = null): MaintenanceResponse? =
+        chapterAction(owner, "That chapter is already converting, or is excluded") { it.retryChapter(chapterId) }
+
+    /**
+     * An admin's unconfirmed retry must still be a repair. This endpoint can also replace a
+     * finished chapter, so check the live status if the cached failure could have recovered.
+     */
+    internal suspend fun retryFailedChapter(fictionId: Int, chapterId: Int, owner: SessionState): MaintenanceResponse? {
+        if (!_currentCapabilities.value.chapterMaintenance) return null
+        if (owner.isAdmin) {
+            val response = withOwnedApi(owner) { it.chapters(fictionId, includeExcluded = true) }
+            check(response.fiction.id == fictionId) { "Could not verify this book." }
+            val current = response.chapters.firstOrNull {
+                it.resolvedChapterId == chapterId && (it.resolvedFictionId == 0 || it.resolvedFictionId == fictionId)
+            }
+            if (current?.repairFor(isAdmin = true) != ChapterRepair.RetryFailure) {
+                val reason = when {
+                    current?.excluded == true -> "This chapter is now excluded."
+                    current?.status == ChapterStatus.Done -> "This chapter is ready. Open its actions again to replace the audio."
+                    else -> "This chapter is no longer marked as failed."
+                }
+                throw ChapterActionRefused(reason)
+            }
+        }
+        return retryChapter(chapterId, owner)
+    }
+
+    /** A separate full page. Its rows never enter the normal playback or bulk-action cache. */
+    internal suspend fun excludedChapters(fictionId: Int): List<ChapterSummary> {
+        val response = chapters(fictionId, includeExcluded = true)
+        check(response.fiction.id == fictionId) { "Could not verify this book." }
+        return response.chapters.filter { it.excluded && it.resolvedChapterId > 0 }
     }
 
     /** Take one chapter off every feed and player, or put it back. Admin only, server-side. */
-    suspend fun setChapterExcluded(chapterId: Int, excluded: Boolean): MaintenanceResponse? {
-        if (!_currentCapabilities.value.chapterMaintenance) return null
-        return withAuthorizedApi {
-            it.setChapterExcluded(chapterId, ChapterExcludeRequest(excluded = excluded))
-        }
-    }
+    suspend fun setChapterExcluded(chapterId: Int, excluded: Boolean, owner: SessionState? = null): MaintenanceResponse? =
+        chapterAction(owner) { it.setChapterExcluded(chapterId, ChapterExcludeRequest(excluded = excluded)) }
 
     /** Delete one chapter and its audio. Admin only, server-side. */
     suspend fun deleteChapter(chapterId: Int): MaintenanceResponse? {
@@ -2384,9 +2552,9 @@ class TtsRoadRepository(
     }
 
     /** Re-run the fiction's title filter over chapters that already exist. Excludes only. */
-    suspend fun applyChapterFilter(fictionId: Int): MaintenanceResponse? {
+    suspend fun applyChapterFilter(fictionId: Int, owner: SessionState? = null): MaintenanceResponse? {
         if (!_currentCapabilities.value.fictionMaintenance) return null
-        return withAuthorizedApi { it.applyChapterFilter(fictionId) }
+        return withOwnedApi(owner) { it.applyChapterFilter(fictionId) }
     }
 
     /**
@@ -2402,6 +2570,15 @@ class TtsRoadRepository(
         return withAuthorizedApi { it.search(query = trimmed, fictionId = fictionId) }
     }
 
+    /** Every page of this search belongs to the account that submitted the term. */
+    internal suspend fun browseSearchPage(term: String, offset: Int, owner: SessionState): SearchResponse =
+        withContext(Dispatchers.IO) {
+            check(owner.isSameSession(currentSession())) { "Sign-in changed. Search again." }
+            authorizedWithSession(owner) { api, _ ->
+                api.search(query = term, offset = offset.takeIf { it > 0 })
+            }
+        }
+
     /**
      * The account's stored preference blob, or null when this server cannot hold one.
      *
@@ -2409,9 +2586,9 @@ class TtsRoadRepository(
      * answers `/api/me/preferences` perfectly well and simply drops every key it does not know, so
      * probing the endpoint would report success while the settings quietly went nowhere.
      */
-    suspend fun accountPreferences(): Map<String, Any?>? {
+    suspend fun accountPreferences(owner: SessionState? = null): Map<String, Any?>? {
         if (!_currentCapabilities.value.playerPreferences) return null
-        return ifPreferencesSupported { it.accountPreferences() }?.preferences
+        return ifPreferencesSupported(owner) { it.accountPreferences() }?.preferences
     }
 
     /**
@@ -2419,26 +2596,34 @@ class TtsRoadRepository(
      *
      * [changes] must carry only the keys being changed — see `chapterFilterPatch` and friends.
      */
-    suspend fun updateAccountPreferences(changes: Map<String, Any?>): Map<String, Any?>? {
+    suspend fun updateAccountPreferences(
+        changes: Map<String, Any?>,
+        owner: SessionState? = null,
+    ): Map<String, Any?>? {
         if (changes.isEmpty()) return null
         if (!_currentCapabilities.value.playerPreferences) return null
-        return ifPreferencesSupported { it.updateAccountPreferences(changes) }?.preferences
+        return ifPreferencesSupported(owner) { it.updateAccountPreferences(changes) }?.preferences
     }
 
     /**
-     * Preference calls must never take a screen down with them.
-     *
-     * Every caller has a working local value already — the account copy is an improvement on it,
-     * not a prerequisite — so a server that has the capability but fails the call anyway (offline,
-     * mid-restart, a 404 from a version skew the flag did not predict) answers null and the phone
-     * keeps what it has. A 401 still propagates through [authorized] and signs the session out.
+     * Settings are optional on startup. Authorization still handles an expired session
+     * before the failure reaches this boundary. Never send a remembered edit as a later login.
      */
-    private suspend fun <T> ifPreferencesSupported(block: suspend (TtsRoadApi) -> T): T? = try {
-        withAuthorizedApi(block)
-    } catch (e: HttpException) {
-        if (e.code() == 401) throw e else null
-    } catch (e: IOException) {
-        null
+    private suspend fun <T> ifPreferencesSupported(
+        owner: SessionState?,
+        block: suspend (TtsRoadApi) -> T,
+    ): T? = withContext(Dispatchers.IO) {
+        try {
+            val session = owner ?: tokenStore.current()
+            if (!session.isLoggedIn || !session.isSameSession(tokenStore.current())) return@withContext null
+            val result = authorizedWithSession(session) { api, _ -> block(api) }
+            result.takeIf { session.isSameSession(tokenStore.current()) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A malformed preferences blob or a server outage leaves local settings intact.
+            null
+        }
     }
 
     /**
@@ -2647,7 +2832,7 @@ class TtsRoadRepository(
         if (e.code() == 404) null else throw e
     }
 
-    /** A capture, its saved position and any maintenance of the trail belong to one login. */
+    /** A screen's row IDs and delayed responses belong to the login that displayed them. */
     private suspend fun <T> withOwnedApi(owner: SessionState?, block: suspend (TtsRoadApi) -> T): T {
         if (owner == null) return withAuthorizedApi(block)
         return withContext(Dispatchers.IO) {

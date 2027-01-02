@@ -1,5 +1,6 @@
 package dk.perspektiva.ttsroad.data
 
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -97,13 +98,14 @@ class LibraryCacheDeltaTest {
         deltaSync: Boolean = true,
         pending: List<UnsentPosition> = emptyList(),
         endings: Boolean = false,
+        snapshots: LibrarySnapshotStore? = null,
         sessions: FakeSessionStore = FakeSessionStore(SessionState(serverUrl = server.url("/").toString(), token = "token")),
     ): LibraryCache = runBlocking {
         val repository = TtsRoadRepository(sessions)
         enqueueCapabilities(deltaSync, endings)
         repository.refreshCurrentCapabilities()
         server.takeRequest()
-        LibraryCache(repository, unsentPositions = { pending })
+        LibraryCache(repository, snapshots = snapshots, accountKey = { "account" }, unsentPositions = { pending })
     }
 
     /** Block until the launched refresh has written its result back. */
@@ -244,10 +246,12 @@ class LibraryCacheDeltaTest {
                     }
                     request.query("scope") == "all" -> json("""{"scope":"all","fictions":[
                         {"id":7,"title":"Mine","following":false},{"id":8,"title":"Other","following":false}]}""")
+                    following -> json("""{"scope":"followed","following_ids":[7],"fictions":[
+                        {"id":7,"title":"Changed","following":true}]}""")
                     else -> json("""{"scope":"followed","fictions":[]}""")
                 }
             }
-            cache.applyFollowing(7, following, ending, removed)
+            if (removed) cache.removeFiction(7) else cache.applyFollowing(7, following, ending)
             cache.library.settled()
             return requireNotNull(cache.browseAll.settled().value)
         }
@@ -271,6 +275,47 @@ class LibraryCacheDeltaTest {
         assertTrue(removed.browseEndings.orEmpty().isEmpty())
         cache.clear()
         assertNull(cache.browseAll.value.value)
+    }
+
+    @Test
+    fun `server deletion evicts both shelves and offline resume even if every subsequent read fails`() {
+        val dir = Files.createTempDirectory("shelf").toFile()
+        val store = LibrarySnapshotStore(dir.resolve("saved.json"))
+        val cache = cache(deltaSync = false, snapshots = store)
+        val rows = """[{"id":11,"fiction_id":7,"title":"Gone"},{"id":12,"fiction_id":8,"title":"Other"}]"""
+        val response = """{"following_ids":[7,8],"fictions":[{"id":7,"title":"Gone"},{"id":8,"title":"Other"}],
+            "continue_listening":$rows,"recent_chapters":$rows}"""
+        try {
+            server.enqueue(json(response))
+            assertNull(cache.refreshLibraryAndSettle().error)
+            server.enqueue(json(response))
+            cache.refreshBrowseAll()
+            assertNull(cache.browseAll.settled().error)
+            enqueueChapters("t1", chapters = """{"id":11,"fiction_id":7,"title":"Gone"}""")
+            cache.refreshChapters(7)
+            assertNull(cache.chapters(7).settled().error)
+            assertEquals(7, cache.chapterFiction(7).value?.id)
+            val age = requireNotNull(store.read("account")).savedAt
+            server.enqueue(MockResponse().setResponseCode(503))
+            cache.removeFiction(7)
+            assertEquals(listOf(8), cache.library.value.value?.followingIds)
+            assertEquals(listOf(8), cache.browseAll.value.value?.followingIds)
+            assertTrue(cache.library.settled().error != null)
+            assertNull(cache.chapterFiction(7).value)
+            assertTrue(cache.chapters(7).value.value.orEmpty().isEmpty())
+            val stored = requireNotNull(store.read("account"))
+            assertEquals(age, stored.savedAt)
+            listOf(cache.library.value.value, cache.browseAll.value.value, stored.library).forEach {
+                val shelf = requireNotNull(it)
+                assertEquals(listOf(8), shelf.fictions.map { book -> book.id })
+                assertEquals(listOf(8), shelf.followingIds)
+                assertEquals(12, shelf.continueListening.single().resolvedChapterId)
+                assertEquals(12, shelf.recentChapters.single().resolvedChapterId)
+            }
+        } finally {
+            cache.clear()
+            dir.deleteRecursively()
+        }
     }
 
     @Test
