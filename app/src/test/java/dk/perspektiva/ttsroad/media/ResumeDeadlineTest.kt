@@ -22,6 +22,21 @@ class ResumeDeadlineTest {
     }
 
     @Test
+    fun `voice library and book calls must fit into one shared deadline`() = runTest {
+        val answer = withinResumeDeadline(
+            deadlineMs = 12_000,
+            online = {
+                delay(8_000) // Query matched a book.
+                delay(7_000) // Chapter lookup would take us past the deadline.
+                "late selection"
+            },
+            offline = { "downloaded selection" },
+        )
+        assertEquals("downloaded selection", answer)
+        assertEquals(12_000L, currentTime)
+    }
+
+    @Test
     fun `an answer inside the deadline is used and the saved copy is not touched`() = runTest {
         val result = withinResumeDeadline(
             deadlineMs = 5_000,

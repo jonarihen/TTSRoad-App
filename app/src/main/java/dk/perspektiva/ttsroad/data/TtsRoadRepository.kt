@@ -612,6 +612,14 @@ class TtsRoadRepository(
 
     private val discoveryRetry = Mutex()
 
+    /** The car can start without the phone UI. Join any ongoing discovery on this path. */
+    internal suspend fun ensureCurrentCapabilities(): Unit = discoveryRetry.withLock {
+        val session = tokenStore.current()
+        if (session.isLoggedIn &&
+            (!_currentCapabilitiesResolved.value || _currentCapabilities.value.discoveryBaseUrl != session.serverUrl)
+        ) refreshCurrentCapabilities()
+    }
+
     /** Recover optional controls and pending reader pins after starting offline. A resolved
      * 404 is authoritative. Registration, validation and a manual reload can all signal
      * the same reconnect, so allow just one probe to run at a time. */
@@ -1729,9 +1737,12 @@ class TtsRoadRepository(
      * `advance` reads it, so calling this rather than deciding locally is what makes the phone and
      * the browser agree about what comes after the last chapter of a book.
      */
-    suspend fun advanceQueue(): QueueAdvanceResponse? {
+    suspend fun advanceQueue(owner: SessionState? = null): QueueAdvanceResponse? {
         if (!_currentCapabilities.value.queue) return null
-        return withAuthorizedApi { it.updateQueue(QueueRequest(action = QueueActionAdvance)) }
+        return withContext(Dispatchers.IO) {
+            if (owner != null && !owner.isSameSession(tokenStore.current())) return@withContext null
+            authorizedWithSession(owner) { api, _ -> api.updateQueue(QueueRequest(action = QueueActionAdvance)) }
+        }
     }
 
     /**

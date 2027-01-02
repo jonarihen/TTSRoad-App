@@ -78,6 +78,39 @@ class QueueRepositoryTest {
         MockResponse().setBody(body).setHeader("Content-Type", "application/json")
 
     @Test
+    fun `a car only cold start discovers queue support once even without a library read`() = runTest {
+        val owner = SessionState(server.url("/").toString(), "login", "reader")
+        val store = FakeQueueSessionStore(owner)
+        val repository = TtsRoadRepository(store)
+        server.enqueue(json(capabilities(queue = true)))
+        server.enqueue(json("""{"status":"empty"}"""))
+        repository.ensureCurrentCapabilities()
+        repository.ensureCurrentCapabilities()
+        assertTrue(repository.currentCapabilities.value.queue)
+        assertEquals("empty", repository.advanceQueue(owner)?.status)
+        assertEquals(2, server.requestCount)
+        assertEquals("GET", server.takeRequest().method)
+        assertEquals("/api/mobile/queue", server.takeRequest().path)
+        store.clearToken()
+        assertNull(repository.advanceQueue(owner))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `car startup respects old servers and retries discovery after a temporary failure`() = runTest {
+        val owner = SessionState(server.url("/").toString(), "login", "reader")
+        val repository = TtsRoadRepository(FakeQueueSessionStore(owner))
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(404))
+        repository.ensureCurrentCapabilities()
+        assertNull(repository.advanceQueue(owner))
+        repository.ensureCurrentCapabilities()
+        repository.ensureCurrentCapabilities()
+        assertNull(repository.advanceQueue(owner))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun `the queue reads as a flat cross-fiction list`() = runTest {
         val repository = repository(queue = true)
         server.enqueue(
