@@ -660,6 +660,20 @@ class LibraryCacheOfflineTest {
     }
 
     @Test
+    fun `removing a Never again book from the server keeps its download under Stopped`() = runBlocking {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        val response = ChaptersResponse(fiction = FictionSummary(7, "Wild Orchard"), chapters = listOf(savedRow))
+        chapterLists.write("account-a", 7, false, response)
+        cache().removeFiction(7, owner, BookEnding.NeverAgain)
+        val reopened = cache()
+        withTimeout(10_000) {
+            while (reopened.savedBooks(owner, listOf(7)).single().ending != BookEnding.NeverAgain) {
+                kotlinx.coroutines.delay(10)
+            }
+        }
+    }
+
+    @Test
     fun `a switch during metadata lookup cannot overwrite another listener's saved title`() = runBlocking {
         val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
         val session = FakeSessionStore(owner)

@@ -4,6 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,6 +51,7 @@ import dk.perspektiva.ttsroad.MainActivity
 import dk.perspektiva.ttsroad.core.ServiceLocator
 import dk.perspektiva.ttsroad.data.DefaultSkipIntervalMs
 import dk.perspektiva.ttsroad.ui.AarisColor
+import kotlinx.coroutines.flow.first
 
 // The expanded layout needs room for the title, a 48 dp transport row, the gap and padding.
 // Glance can choose a responsive size before the launcher supplies its actual constraints.
@@ -82,15 +89,14 @@ class NowPlayingWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snapshot = NowPlayingStore(context).read()
-        // Read outside the composition: the widget is drawn in whatever process the launcher
-        // woke, and a signed-out phone must not show the previous account's book.
-        suspend fun currentView() = widgetView(
-            snapshot = snapshot,
-            session = runCatching { ServiceLocator.tokenStore(context).current() }.getOrNull(),
-            now = System.currentTimeMillis(),
+        // Glance keeps this session open after drawing, and an update to an open session only
+        // recomposes. So the content below collects the note and the sign-in, and these reads are
+        // the first frame, in whatever process the launcher woke.
+        val views = widgetViews(
+            notes = ServiceLocator.nowPlayingStore(context).notes,
+            sessions = ServiceLocator.tokenStore(context).session,
         )
-        val initial = currentView()
+        val initial = views.first()
         // The skips move by the configured interval, so the buttons say so (#335). Read here for the
         // same reason as the session: the process that draws this may have no service running.
         val skips = skipButtonLabels(
@@ -98,23 +104,29 @@ class NowPlayingWidget : GlanceAppWidget() {
                 .getOrDefault(DefaultSkipIntervalMs),
         )
         // Fetched before the composition rather than inside it: a launcher is handed pixels, not a
-        // URL, and composition is not the place to be on the network.
-        val artwork = (initial as? WidgetView.Playback)?.let { loadCoverBitmap(context, it.coverUrl) }
-        // A cover request can outlast an account change. Revalidate before handing the
-        // launcher either the pixels or the previous listener's title and transport actions.
-        val view = if (initial is WidgetView.Playback) currentView() else initial
-        val cover = artwork.takeIf { view is WidgetView.Playback }
-
-        // Built here because it needs a Context. A tap on something that names a chapter should
-        // land on that chapter's player, exactly as a notification tap does — but there is nothing
-        // to open the player on when nothing has played, so those states open the app plainly.
-        val open = if (view is WidgetView.Playback) {
-            MainActivity.playerIntent(context)
-        } else {
-            Intent(context, MainActivity::class.java)
-        }
+        // URL, and the first frame should already have them.
+        val artworkUrl = (initial as? WidgetView.Playback)?.coverUrl
+        val artwork = loadCoverBitmap(context, artworkUrl)
+        // A cover request can outlast an account change. Look again before handing the
+        // launcher the previous listener's title and transport actions.
+        val latest = views.first()
 
         provideContent {
+            val view by views.collectAsState(latest)
+            val coverUrl = (view as? WidgetView.Playback)?.coverUrl
+            // Keyed by address, so another book never appears under the previous one's cover.
+            var cover by remember(coverUrl) { mutableStateOf(artwork.takeIf { coverUrl == artworkUrl }) }
+            LaunchedEffect(coverUrl) {
+                if (coverUrl != artworkUrl) cover = loadCoverBitmap(context, coverUrl)
+            }
+            // A tap on something that names a chapter should land on that chapter's player, exactly
+            // as a notification tap does — but there is nothing to open the player on when nothing
+            // has played, so those states open the app plainly.
+            val open = if (view is WidgetView.Playback) {
+                MainActivity.playerIntent(context)
+            } else {
+                Intent(context, MainActivity::class.java)
+            }
             GlanceTheme {
                 WidgetBody(view, cover, open, skips)
             }

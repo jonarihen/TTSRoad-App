@@ -85,6 +85,7 @@ import dk.perspektiva.ttsroad.player.BreadcrumbPruneIntervalMs
 import dk.perspektiva.ttsroad.player.InProcessPlayer
 import dk.perspektiva.ttsroad.player.historyAccountKey
 import dk.perspektiva.ttsroad.player.historyAccountKeys
+import dk.perspektiva.ttsroad.player.ListeningSessionStarts
 import dk.perspektiva.ttsroad.player.NetworkReturnWatcher
 import dk.perspektiva.ttsroad.player.TransientPlaybackRetry
 import dk.perspektiva.ttsroad.player.PendingProgress
@@ -219,6 +220,8 @@ class TtsRoadMediaService : MediaLibraryService() {
     // Throttles for the server-side jump-back trail; see player/PlaybackBreadcrumbs.kt.
     private var lastBreadcrumbAt: Long? = null
     private var lastBreadcrumbPruneAt: Long? = null
+
+    private val sessionStarts = ListeningSessionStarts()
 
     // What the launcher was last asked to draw; see widgetRedrawKey (#338).
     private var lastWidgetRedraw: WidgetRedrawKey? = null
@@ -437,13 +440,14 @@ class TtsRoadMediaService : MediaLibraryService() {
                         autoArmSleepTimer()
                         // Anchor local elapsed time at the start of actual playback. A pause,
                         // buffering or a new process must never add time between two ticks.
+                        val startsSession = sessionStarts.onPlaying()
                         player.currentMediaItem?.let { item ->
                             val position = player.currentPosition
                             val observedAt = System.currentTimeMillis()
                             serviceScope.launch {
                                 recording.withLock {
                                     if (ownsProgress(item, tokenStore.current())) {
-                                        recordHistory(item, position, observedAt, playing = true, startsSession = true)
+                                        recordHistory(item, position, observedAt, playing = true, startsSession = startsSession)
                                     }
                                 }
                             }
@@ -483,6 +487,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    sessionStarts.onPlayWhenReadyChanged(playWhenReady)
                     // A cancelled pending start changes neither isPlaying nor the playback state.
                     serviceScope.launch { publishNowPlaying(forcePlaying = null) }
                 }
@@ -1827,6 +1832,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 return service.serviceScope.future {
                     SessionBoundQueue.install(args.getString("ticket"), session.player, service.tokenStore) { owner ->
                         ++selectionGeneration
+                        service.sessionStarts.onQueueChosen()
                         service.boundQueueSession = owner
                         service.audioAuth = owner.audioAuthSnapshot()
                     }
@@ -1969,6 +1975,7 @@ class TtsRoadMediaService : MediaLibraryService() {
             resolve: suspend (AudioAuthSnapshot, Long) -> MediaSession.MediaItemsWithStartPosition?,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = service.serviceScope.future {
             val request = ++selectionGeneration
+            service.sessionStarts.onQueueChosen()
             val origin = service.currentAudioAuth()
             val generation = service.librarySessionGeneration
             suspend fun current(): Boolean = service.sessionStillCurrent(generation) &&

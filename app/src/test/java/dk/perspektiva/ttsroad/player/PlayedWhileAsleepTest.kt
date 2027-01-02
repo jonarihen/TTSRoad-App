@@ -56,8 +56,11 @@ class PlayedWhileAsleepTest {
             assertEquals(listOf(10), offer.map { it.chapterId })
         }
         val paused = completed.copy(playing = false)
-        val offer = chaptersPlayedAfter(listOf(target, paused, next), target)
-        assertEquals(listOf(10), offer.map { it.chapterId })
+        val resumed = chaptersPlayedAfter(listOf(target, paused, next.copy(startsSession = true)), target)
+        assertEquals(listOf(10), resumed.map { it.chapterId })
+        // Dragging a paused chapter to its end is not something slept through.
+        val dragged = paused.copy(timestamp = 3_000, positionMs = 90_000L)
+        assertTrue(chaptersPlayedAfter(listOf(target, paused.copy(newlyPlayed = false), dragged), target).isEmpty())
     }
 
     @Test
@@ -91,5 +94,70 @@ class PlayedWhileAsleepTest {
         assertFalse(offer.stillAppliesTo(row(2_000L).copy(fictionId = 20)))
         assertFalse(offer.stillAppliesTo(row(null)))
         assertFalse(offer.stillAppliesTo(row(2_000L).copy(id = 12)))
+    }
+
+    @Test
+    fun `only a pause or a new process starts a session`() {
+        val starts = ListeningSessionStarts()
+        assertTrue(starts.onPlaying())
+        // A seek, a stall, an automatic skip and an Up Next handoff all keep playWhenReady true.
+        assertFalse(starts.onPlaying())
+        starts.onPlayWhenReadyChanged(true)
+        assertFalse(starts.onPlaying())
+        // A manual pause and a sleep timer both clear it.
+        starts.onPlayWhenReadyChanged(false)
+        starts.onPlayWhenReadyChanged(true)
+        assertTrue(starts.onPlaying())
+        assertFalse(starts.onPlaying())
+        // Picking another chapter while audio plays is a listener who is awake.
+        starts.onQueueChosen()
+        assertTrue(starts.onPlaying())
+        assertFalse(starts.onPlaying())
+        assertTrue(ListeningSessionStarts().onPlaying())
+    }
+
+    @Test
+    fun `an automatic skip overnight keeps later chapters in the offer`() {
+        val history = listOf(
+            target,
+            snap(2_000, 10).copy(playing = false, positionMs = 30_000L), snap(2_200, 10),
+            snap(3_000, 10, finished = true),
+            // The next skip lands after the mark, in the chapter that was just finished.
+            snap(4_000, 10).copy(playing = false, positionMs = 60_000L), snap(4_200, 10),
+            snap(5_000, 11, finished = true),
+        )
+        assertEquals(listOf(10, 11), chaptersPlayedAfter(history, target).map { it.chapterId })
+    }
+
+    @Test
+    fun `an Up Next handoff offers the second book and the chapter that ended the first`() {
+        // The end of a queue is saved twice, and the first save can be the one that marks it.
+        val history = listOf(
+            target,
+            completed.copy(playing = false), snap(2_001, 10).copy(playing = false),
+            snap(4_000, 20, book = 8), snap(5_000, 20, book = 8, finished = true),
+        )
+        val offer = chaptersPlayedAfter(history, target)
+        assertEquals(listOf(10, 20), offer.map { it.chapterId })
+        assertEquals(listOf(true, false), offer.map { it.startingBook })
+        val long = history.map { if (it.chapterId == 20) it.copy(timestamp = it.timestamp + ContinuousGapMs) else it }
+        assertEquals(listOf(10), chaptersPlayedAfter(long, target).map { it.chapterId })
+    }
+
+    @Test
+    fun `playing the target after the jump keeps it resettable but another device still wins`() {
+        val night = listOf(target, completed, snap(3_000, 11, finished = true))
+        val (asleep, later) = chaptersPlayedAfter(night, target)
+        val now = night + snap(9_000, 10).copy(startsSession = true) + snap(9_500, 11)
+        fun row(id: Int, at: Long) = ChapterSummary(
+            id = id, fictionId = 7,
+            playback = PlaybackInfo(isPlayed = true, lastListenedAt = Instant.ofEpochMilli(at).toString()),
+        )
+        assertFalse(asleep.stillAppliesTo(row(10, 9_000L)))
+        assertTrue(asleep.observedSince(now).stillAppliesTo(row(10, 9_000L)))
+        assertTrue(asleep.observedSince(now).stillAppliesTo(row(10, 2_000L)))
+        assertFalse(asleep.observedSince(now).stillAppliesTo(row(10, 9_250L)))
+        assertFalse(asleep.observedSince(now).stillAppliesTo(row(10, 9_500L)))
+        assertFalse(later.observedSince(now).stillAppliesTo(row(11, 9_500L)))
     }
 }
