@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilterChipDefaults
@@ -1026,6 +1027,7 @@ internal fun MainScaffold(
 
                 AppScreen.Queue -> QueueScreen(
                     padding = padding,
+                    session = session,
                     repository = repository,
                     playbackController = playbackController,
                     onOpenPlayer = { onScreenChange(AppScreen.Player) },
@@ -1835,6 +1837,13 @@ private fun FictionScreen(
                     if (cache.browseAll.value.hasContent) cache.refreshBrowseAll()
                 },
             ) {
+                val feedback = error ?: maintenanceNote
+                if (feedback != null) {
+                    ActionNotice(feedback, error = error != null) {
+                        error = null
+                        maintenanceNote = null
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -1959,18 +1968,6 @@ private fun FictionScreen(
                                 { downloads.download(plan.batch, serverUrl) }
                             },
                         )
-                        error?.let {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(text = it, color = MaterialTheme.colorScheme.error)
-                            ErrorDetails(details = lastErrorDetailsFor(it))
-                        }
-                        // What the server accepted, in its own numbers. Every one of these actions
-                        // runs in the background, so "accepted" is genuinely all there is to say —
-                        // claiming it had finished would be a lie about a 400-chapter re-convert.
-                        maintenanceNote?.let {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            MetaText(text = it, color = AarisColor.Ok)
-                        }
                         val staleHere = remember(chapters, staleChapters) {
                             chapters.count { it.resolvedChapterId in staleChapters }
                         }
@@ -2115,10 +2112,18 @@ private fun FictionScreen(
                             scope.launch {
                                 error = null
                                 runCatching {
-                                    repository.addToQueue(
+                                    maintenanceNote = null
+                                    val result = checkNotNull(repository.addToQueue(
                                         listOf(target.resolvedChapterId),
                                         playNext = playNext,
-                                    )
+                                        owner = session,
+                                    )) { "Up Next is unavailable." }
+                                    val index = result.items.indexOfFirst { it.chapterId == target.resolvedChapterId }
+                                    check(index >= 0) { "Up Next did not include this chapter. Refresh the queue to check it." }
+                                    maintenanceNote = when (index) {
+                                        0 -> "First in Up Next when this book finishes."
+                                        else -> "Position ${index + 1} in Up Next."
+                                    }
                                 }.onFailure {
                                     error = it.userMessage("Could not update the queue")
                                 }
@@ -2647,9 +2652,9 @@ internal fun ChapterBulkSheet(
             // offering it would be offering something that silently does nothing.
             val playable = chapter.audio != null
             AarisActionRow(
-                title = "Play next",
+                title = "Queue first",
                 subtitle = if (playable) {
-                    "After the chapter playing now"
+                    "When this book finishes"
                 } else {
                     "No audio for this chapter yet"
                 },
@@ -5315,21 +5320,15 @@ private fun BookmarksScreen(
     val scope = rememberCoroutineScope()
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
     var bookmarks by remember { mutableStateOf<List<Bookmark>?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var isBusy by remember { mutableStateOf(false) }
+    val requests = remember(scope) { ListRequests(scope) }
+    val isLoading = requests.loading
+    val error = requests.error
+    val isBusy = requests.busy
     var confirmDelete by remember { mutableStateOf<Bookmark?>(null) }
 
     fun load() {
-        scope.launch {
-            isLoading = true
-            error = null
-            runCatching { repository.bookmarks() }
-                // Null means the server cannot do bookmarks at all, which the capability gate
-                // should already have caught; empty means none have been made yet.
-                .onSuccess { bookmarks = it.orEmpty() }
-                .onFailure { error = it.userMessage("Could not load bookmarks") }
-            isLoading = false
+        requests.load("Could not load bookmarks", { repository.bookmarks() }) {
+            bookmarks = it.orEmpty()
         }
     }
 
@@ -5348,18 +5347,10 @@ private fun BookmarksScreen(
             onRetry = ::load,
         )
 
-        else -> Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        else -> FeedbackColumn(padding, error, requests::dismiss) {
             if (isLoading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
-            error?.let { ErrorLine(it) }
 
             if (loaded.isEmpty()) {
                 SectionHeader(title = "No bookmarks")
@@ -5408,15 +5399,8 @@ private fun BookmarksScreen(
             confirmLabel = "Delete it",
             onConfirm = {
                 confirmDelete = null
-                scope.launch {
-                    isBusy = true
-                    error = null
-                    runCatching { repository.deleteBookmark(bookmark.id) }
-                        .onFailure { error = it.userMessage("Could not delete the bookmark") }
-                    isBusy = false
-                    // Reload rather than removing locally: the server owns the list, and it is
-                    // shared with the browser.
-                    load()
+                requests.write("Could not delete the bookmark", after = ::load) {
+                    check(repository.deleteBookmark(bookmark.id)) { "Bookmarks are unavailable." }
                 }
             },
             onDismiss = { confirmDelete = null },
@@ -5483,27 +5467,21 @@ private fun PronunciationReportsScreen(
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
     var reports by remember { mutableStateOf<List<PronunciationReport>?>(null) }
     var includeResolved by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var isBusy by remember { mutableStateOf(false) }
+    val requests = remember(scope) { ListRequests(scope) }
+    val isLoading = requests.loading
+    val error = requests.error
+    val isBusy = requests.busy
     var confirmDelete by remember { mutableStateOf<PronunciationReport?>(null) }
 
     fun load() {
-        scope.launch {
-            isLoading = true
-            error = null
-            runCatching { repository.pronunciationReports(includeResolved = includeResolved) }
-                // Null means the server cannot take reports at all, which the capability gate on
-                // the Settings button should already have caught; empty means none are filed.
-                .onSuccess { reports = it.orEmpty() }
-                .onFailure { error = it.userMessage("Could not load your pronunciation reports") }
-            isLoading = false
-        }
+        val filter = includeResolved
+        requests.load(
+            "Could not load your pronunciation reports",
+            { repository.pronunciationReports(includeResolved = filter) },
+        ) { reports = it.orEmpty() }
     }
 
-    // Re-runs when the filter changes: `include_resolved` is a server-side query, not something to
-    // filter a stale list by, and the resolved rows were never fetched to begin with.
-    LaunchedEffect(includeResolved) { load() }
+    LaunchedEffect(Unit) { load() }
 
     val loaded = reports
     when {
@@ -5516,12 +5494,18 @@ private fun PronunciationReportsScreen(
 
         else -> PronunciationReportsBody(
             padding = padding,
-            reports = loaded,
+            reports = if (includeResolved) loaded else loaded.filterNot { it.resolved },
+            onDismissError = requests::dismiss,
             isLoading = isLoading,
             error = error,
             includeResolved = includeResolved,
             isBusy = isBusy,
-            onSetIncludeResolved = { includeResolved = it },
+            onSetIncludeResolved = {
+                if (includeResolved != it) {
+                    includeResolved = it
+                    load()
+                }
+            },
             // Read-along is where a report leads, exactly as a bookmark does: seeing the sentence
             // is how you work out the spelling you could not catch by ear.
             onOpenReader = if (capabilities.readAlong) {
@@ -5549,15 +5533,8 @@ private fun PronunciationReportsScreen(
             confirmLabel = "Delete it",
             onConfirm = {
                 confirmDelete = null
-                scope.launch {
-                    isBusy = true
-                    error = null
-                    runCatching { repository.deletePronunciationReport(report.id) }
-                        .onFailure { error = it.userMessage("Could not delete the report") }
-                    isBusy = false
-                    // Reload rather than removing locally: the server owns the list, and an admin
-                    // working through it in the browser is changing the same rows.
-                    load()
+                requests.write("Could not delete the report", after = ::load) {
+                    check(repository.deletePronunciationReport(report.id)) { "Reports are unavailable." }
                 }
             },
             onDismiss = { confirmDelete = null },
@@ -5584,25 +5561,19 @@ internal fun PronunciationReportsBody(
     onOpenReader: ((PronunciationReport) -> Unit)?,
     onDelete: (PronunciationReport) -> Unit,
     onRefresh: () -> Unit,
+    onDismissError: () -> Unit = {},
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    FeedbackColumn(padding, error, onDismissError) {
         if (isLoading) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
         }
-        error?.let { ErrorLine(it) }
 
         AarisChoiceRow(
             options = listOf(false, true),
             selected = includeResolved,
             label = { showAll -> if (showAll) "All" else "Open" },
             onSelect = onSetIncludeResolved,
+            enabled = !isBusy,
         )
 
         if (reports.isEmpty()) {
@@ -5690,7 +5661,7 @@ private fun PronunciationReportCard(
 /**
  * The cross-library Up Next queue — the first place in the app it can actually be looked at.
  *
- * The queue has been writable since 0.11.0 and readable nowhere: **Play next** and **Add to queue**
+ * The queue has been writable since 0.11.0 and readable nowhere: **Queue first** and **Add to queue**
  * on the chapter sheet put a chapter on a list that could not be seen, corrected or emptied without
  * plugging the phone into a car or opening a browser (#108).
  *
@@ -5703,6 +5674,7 @@ private fun PronunciationReportCard(
 @Composable
 private fun QueueScreen(
     padding: PaddingValues,
+    session: SessionState,
     repository: TtsRoadRepository,
     playbackController: PlaybackController,
     onOpenPlayer: () -> Unit,
@@ -5711,79 +5683,45 @@ private fun QueueScreen(
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
     var queue by remember { mutableStateOf<QueueResponse?>(null) }
     var unsupported by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(true) }
-    var isBusy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val requests = remember(scope) { ListRequests(scope) }
+    val isLoading = requests.loading
+    val isBusy = requests.busy
+    val error = requests.error
     var confirmClear by remember { mutableStateOf(false) }
-    var dragIndex by remember { mutableStateOf(-1) }
-    var dragOffset by remember { mutableStateOf(0f) }
 
+    val policy = remember(requests) { QueueEndChoice(requests) }
     fun load() {
-        scope.launch {
-            isLoading = true
-            error = null
-            runCatching { repository.queue() }
-                // Null is not an empty queue: this server has no cross-library queue at all, and
-                // the answer to that is a sentence rather than an empty list.
-                .onSuccess { loaded ->
-                    unsupported = loaded == null
-                    queue = loaded
-                }
-                .onFailure { error = it.userMessage("Could not load the queue") }
-            isLoading = false
+        requests.load("Could not load the queue", { repository.queue(session) }) { result ->
+            unsupported = result == null
+            queue = result
         }
     }
 
     LaunchedEffect(Unit) { load() }
 
-    /**
-     * Run one mutation and adopt the queue it answers with.
-     *
-     * The mutation endpoints return the new state, so this is a write and a read in one round trip.
-     * A failure leaves the list exactly as it was and says so — nothing here is applied optimistically,
-     * because a queue that shows a move the server refused is worse than one that shows nothing yet.
-     */
+    // Use the server's full answer. A refresh that began before this request is now obsolete.
     fun mutate(action: suspend () -> QueueAdvanceResponse?) {
-        scope.launch {
-            isBusy = true
-            error = null
-            runCatching { action() }
-                .onSuccess { response ->
-                    if (response == null) {
-                        unsupported = true
-                    } else {
-                        queue = queue?.copy(items = response.items, total = response.total)
-                            ?: QueueResponse(items = response.items, total = response.total)
-                    }
-                }
-                .onFailure { error = it.userMessage("Could not change the queue") }
-            isBusy = false
+        requests.write("Could not change the queue") {
+            val response = action()
+            if (response == null) {
+                unsupported = true
+            } else {
+                queue = (queue ?: QueueResponse()).copy(items = response.items, total = response.total)
+            }
         }
     }
 
-    /**
-     * Play [item] as part of its own fiction, not as a lone chapter.
-     *
-     * Tapping a queued chapter should behave like tapping it anywhere else in the app — with
-     * next/previous, auto-advance and a jump-to-chapter list — so this loads the fiction the way
-     * the fiction screen does. The row stays on the queue: taking it off is what `advance` is for,
-     * and that is the car's job, not a decision to make on someone's behalf because they looked.
-     */
     fun play(item: QueueItem) {
-        scope.launch {
-            isBusy = true
-            error = null
-            runCatching {
-                val response = repository.chapters(item.fictionId, playableOnly = true)
-                check(playbackController.playQueue(
-                    chapters = response.chapters,
-                    startChapterId = item.chapterId,
-                    fiction = response.fiction,
-                )) { "That chapter is no longer available." }
-            }
-                .onSuccess { onOpenPlayer() }
-                .onFailure { error = it.userMessage("Could not play that chapter") }
-            isBusy = false
+        requests.write("Could not play that chapter") {
+            val response = repository.chapters(item.fictionId, playableOnly = true, asSession = session)
+            check(response.fiction.id == item.fictionId) { "Refresh Up Next to try this chapter again." }
+            check(playbackController.playQueue(
+                chapters = response.chapters,
+                startChapterId = item.chapterId,
+                fiction = response.fiction,
+                expectedSession = session,
+            )) { "That chapter is no longer available." }
+            if (session.isSameSession(repository.currentSession())) onOpenPlayer()
         }
     }
 
@@ -5796,110 +5734,57 @@ private fun QueueScreen(
             onRetry = ::load,
         )
 
-        else -> Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        else -> FeedbackColumn(padding, error, requests::dismiss) {
             if (unsupported) {
                 SectionHeader(title = "Not available")
                 EmptyCard(
                     "This server has no cross-library queue. Ask whoever set up your server to update it to line chapters " +
                         "up across books.",
                 )
-                return@Column
+                return@FeedbackColumn
             }
 
             if (isLoading || isBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
-            error?.let { ErrorLine(it) }
 
             val items = loaded?.items.orEmpty()
             if (items.isEmpty()) {
                 SectionHeader(title = "Nothing queued")
                 EmptyCard(
-                    "Open the three-dot menu beside a chapter and choose Play next or Add to queue. " +
+                    "Open the three-dot menu beside a chapter and choose Queue first or Add to queue. " +
                         "Your queue also appears in the browser and Android Auto.",
                 )
             } else {
                 SectionHeader(
                     title = if (items.size == 1) "1 queued" else "${items.size} queued",
                 )
-                val rowHeights = remember { mutableStateMapOf<Int, Int>() }
-                val gapPx = with(LocalDensity.current) { 16.dp.toPx() }
-                fun endDrag(): Int {
-                    val to = queueDropIndex(
-                        from = dragIndex,
-                        dragPx = dragOffset,
-                        heights = items.indices.map { rowHeights[it] ?: 0 },
-                        gapPx = gapPx,
-                    )
-                    val from = dragIndex
-                    dragIndex = -1
-                    dragOffset = 0f
-                    return if (from >= 0 && to != from) to - from else 0
-                }
-                items.forEachIndexed { index, item ->
-                    QueueRow(
-                        modifier = Modifier
-                            .onSizeChanged { rowHeights[index] = it.height }
-                            .zIndex(if (dragIndex == index) 1f else 0f)
-                            .graphicsLayer { translationY = if (dragIndex == index) dragOffset else 0f },
-                        // One request for wherever the row was dropped, not one per step.
-                        dragHandle = Modifier.pointerInput(items.map { it.id }, isBusy) {
-                            if (isBusy) return@pointerInput
-                            detectDragGestures(
-                                onDragStart = { dragIndex = index; dragOffset = 0f },
-                                onDrag = { change, delta ->
-                                    change.consume()
-                                    dragOffset += delta.y
-                                },
-                                onDragEnd = {
-                                    val offset = endDrag()
-                                    if (offset != 0) mutate { repository.reorderQueue(items.moveItem(index, offset)) }
-                                },
-                                onDragCancel = { endDrag() },
-                            )
-                        },
-                        item = item,
-                        position = index + 1,
-                        // The ends of the list have nowhere to go, and a disabled arrow says that
-                        // more honestly than one that silently does nothing.
-                        onMoveUp = { mutate { repository.reorderQueue(items.moveItem(index, -1)) } }
-                            .takeIf { index > 0 && !isBusy },
-                        onMoveDown = {
-                            mutate { repository.reorderQueue(items.moveItem(index, 1)) }
-                        }.takeIf { index < items.lastIndex && !isBusy },
-                        onRemove = { mutate { repository.removeFromQueue(listOf(item.rowId)) } }
-                            .takeIf { !isBusy },
-                        onPlay = { play(item) }.takeIf { !isBusy },
-                    )
-                }
+                QueueRows(
+                    items, isBusy,
+                    onReorder = { ids -> mutate { repository.reorderQueue(ids, session) } },
+                    onRemove = { item -> mutate { repository.removeFromQueue(listOf(item.rowId), session) } },
+                    onPlay = ::play,
+                )
             }
 
             // What happens at the end of the list, next to the list it is about — the same place
             // the web drawer puts it. It is an account preference and the server acts on it inside
-            // `advance`, so this writes and re-reads rather than keeping a local copy.
+            // `advance`. Keep the old value until the server confirms the new one.
             QueueWhenEmptyCard(
-                value = sanitizeQueueWhenEmpty(loaded?.whenEmpty),
-                enabled = !isBusy && capabilities.queue,
+                value = policy.pending ?: sanitizeQueueWhenEmpty(loaded?.whenEmpty),
+                enabled = (!isBusy || policy.pending != null) && capabilities.queue,
                 onSelect = { choice ->
-                    // Optimistic here and nowhere else on this screen, deliberately: the value is
-                    // this account's own setting rather than shared list state, and a chip that
-                    // does not move until a round trip finishes reads as broken.
-                    queue = loaded?.copy(whenEmpty = choice) ?: QueueResponse(whenEmpty = choice)
-                    scope.launch {
-                        if (!repository.setQueueWhenEmpty(choice)) {
-                            error = "Could not save that setting"
-                            load()
-                        }
-                    }
+                    policy.select(
+                        value = choice,
+                        save = { repository.setQueueWhenEmpty(it, session) },
+                        saved = { queue = queue?.copy(whenEmpty = it) },
+                        refresh = ::load,
+                    )
                 },
             )
+            if (policy.pending != null) {
+                MetaText(text = "Saving setting…", modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
@@ -5931,7 +5816,7 @@ private fun QueueScreen(
             confirmLabel = "Clear it",
             onConfirm = {
                 confirmClear = false
-                mutate { repository.clearQueue() }
+                mutate { repository.clearQueue(session) }
             },
             onDismiss = { confirmClear = false },
         )
@@ -5974,6 +5859,72 @@ internal fun List<QueueItem>.moveItem(index: Int, offset: Int): List<Int> {
 }
 
 @Composable
+internal fun QueueRows(
+    items: List<QueueItem>,
+    isBusy: Boolean,
+    onReorder: (List<Int>) -> Unit,
+    onRemove: (QueueItem) -> Unit,
+    onPlay: (QueueItem) -> Unit,
+) {
+    // Only live server rows have IDs. Keep Play usable if an incomplete list arrives.
+    val order = items.map { it.id }
+    val valid = order.all { it != null && it > 0 } && order.distinct().size == items.size
+    val canEdit = valid && !isBusy
+    if (!valid) ErrorLine("Refresh Up Next before editing this queue.")
+    var dragIndex by remember(order, isBusy) { mutableStateOf(-1) }
+    var dragOffset by remember(order, isBusy) { mutableStateOf(0f) }
+    val rowHeights = remember { mutableStateMapOf<Int, Int>() }
+    val gapPx = with(LocalDensity.current) { 16.dp.toPx() }
+    fun endDrag(): Int {
+        val to = queueDropIndex(
+            from = dragIndex,
+            dragPx = dragOffset,
+            heights = items.indices.map { rowHeights[it] ?: 0 },
+            gapPx = gapPx,
+        )
+        val from = dragIndex
+        dragIndex = -1
+        dragOffset = 0f
+        return if (from >= 0 && to != from) to - from else 0
+    }
+    items.forEachIndexed { index, item ->
+        QueueRow(
+            modifier = Modifier
+                .onSizeChanged { rowHeights[index] = it.height }
+                .zIndex(if (dragIndex == index) 1f else 0f)
+                .graphicsLayer { translationY = if (dragIndex == index) dragOffset else 0f },
+            // One request for wherever the row was dropped, not one per step.
+            dragHandle = if (!valid) null else Modifier.pointerInput(order, isBusy) {
+                if (isBusy) return@pointerInput
+                detectDragGestures(
+                    onDragStart = { dragIndex = index; dragOffset = 0f },
+                    onDrag = { change, delta ->
+                        change.consume()
+                        dragOffset += delta.y
+                    },
+                    onDragEnd = {
+                        val offset = endDrag()
+                        if (offset != 0) onReorder(items.moveItem(index, offset))
+                    },
+                    onDragCancel = { endDrag() },
+                )
+            },
+            item = item,
+            position = index + 1,
+            // The ends of the list have nowhere to go, and a disabled arrow says that
+            // more honestly than one that silently does nothing.
+            onMoveUp = { onReorder(items.moveItem(index, -1)) }
+                .takeIf { index > 0 && canEdit },
+            onMoveDown = {
+                onReorder(items.moveItem(index, 1))
+            }.takeIf { index < items.lastIndex && canEdit },
+            onRemove = { onRemove(item) }.takeIf { canEdit },
+            onPlay = { onPlay(item) }.takeIf { !isBusy },
+        )
+    }
+}
+
+@Composable
 internal fun QueueRow(
     modifier: Modifier = Modifier,
     dragHandle: Modifier? = null,
@@ -5988,7 +5939,6 @@ internal fun QueueRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (onPlay != null) Modifier.clickable(onClick = onPlay) else Modifier)
                 .padding(12.dp),
         ) {
             Row(verticalAlignment = Alignment.Top) {
@@ -5997,7 +5947,13 @@ internal fun QueueRow(
                     Box(
                         modifier = Modifier
                             .sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize)
-                            .semantics { contentDescription = "Drag to reorder" }
+                            .semantics {
+                                contentDescription = "Drag to reorder"
+                                customActions = listOfNotNull(
+                                    onMoveUp?.let { move -> CustomAccessibilityAction("Move up") { move(); true } },
+                                    onMoveDown?.let { move -> CustomAccessibilityAction("Move down") { move(); true } },
+                                )
+                            }
                             .then(dragHandle),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -6020,12 +5976,21 @@ internal fun QueueRow(
                     )
                     val meta = listOfNotNull(
                         item.fictionTitle?.takeIf { it.isNotBlank() },
-                        item.audioDuration?.let { formatDuration((it * 1000).toLong()) },
+                        item.audioDuration?.takeIf { item.startPositionSeconds <= 0 }
+                            ?.let { formatDuration((it * 1000).toLong()) },
                         "Played".takeIf { item.isPlayed },
                     ).joinToString("  ·  ")
                     if (meta.isNotBlank()) {
                         Spacer(modifier = Modifier.height(2.dp))
                         MetaText(text = meta, color = AarisColor.Dim, maxLines = 2)
+                    }
+                    if (item.startPositionSeconds > 0) {
+                        val at = formatDuration((item.startPositionSeconds * 1000).toLong())
+                        val duration = item.audioDuration?.takeIf { it > 0 }?.let { formatDuration((it * 1000).toLong()) }
+                        MetaText(
+                            text = if (duration != null) "Resume at $at of $duration" else "Resume at $at",
+                            color = AarisColor.Ink,
+                        )
                     }
                 }
             }
@@ -6033,6 +5998,14 @@ internal fun QueueRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
+                TransportIconButton(
+                    icon = Icons.Default.PlayArrow,
+                    contentDescription = "Play ${item.resolvedTitle}",
+                    enabled = onPlay != null,
+                    size = 48.dp,
+                    filled = true,
+                ) { onPlay?.invoke() }
+                Spacer(Modifier.weight(1f))
                 TransportIconButton(
                     icon = Icons.Default.KeyboardArrowUp,
                     contentDescription = "Move up",
@@ -6080,8 +6053,7 @@ internal fun QueueWhenEmptyCard(
         ) {
             MetaText(text = "When the queue runs out")
             MetaText(
-                text = "Stop is the safe answer: waking to an unrelated book is a surprise. " +
-                    "Keep going picks the oldest chapter you have not played. " +
+                text = "Keep going starts the oldest unplayed chapter from your library. " +
                     PreferenceScope.account(true),
                 color = AarisColor.Dim,
             )
@@ -6111,40 +6083,27 @@ private fun DevicesScreen(
 ) {
     val scope = rememberCoroutineScope()
     var devices by remember { mutableStateOf<List<DeviceSession>?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val requests = remember(scope) { ListRequests(scope) }
+    val isLoading = requests.loading
+    val error = requests.error
     // Servers older than the devices endpoints answer 404; that is a missing feature, not a fault.
     var unsupported by remember { mutableStateOf(false) }
-    var isBusy by remember { mutableStateOf(false) }
+    val isBusy = requests.busy
     var confirmRevoke by remember { mutableStateOf<DeviceSession?>(null) }
     var confirmRevokeOthers by remember { mutableStateOf(false) }
 
     fun load() {
-        scope.launch {
-            isLoading = true
-            error = null
-            runCatching { repository.devices() }
-                .onSuccess { loaded ->
-                    unsupported = loaded == null
-                    devices = loaded
-                }
-                .onFailure { error = it.userMessage("Could not load device sessions") }
-            isLoading = false
+        requests.load("Could not load device sessions", { repository.devices() }) { result ->
+            unsupported = result == null
+            devices = result
         }
     }
 
     LaunchedEffect(Unit) { load() }
 
-    /** Run a revoke, then reload — the server decides what survived, so never guess locally. */
     fun revoke(action: suspend () -> Boolean) {
-        scope.launch {
-            isBusy = true
-            error = null
-            runCatching { action() }
-                .onSuccess { supported -> if (!supported) unsupported = true }
-                .onFailure { error = it.userMessage("Could not revoke the session") }
-            isBusy = false
-            load()
+        requests.write("Could not revoke the session", after = ::load) {
+            if (!action()) unsupported = true
         }
     }
 
@@ -6161,14 +6120,7 @@ private fun DevicesScreen(
             // The current session is the one the user is holding, so it leads and is never offered
             // for revocation from here — signing this device out is what Settings > Sign out is for.
             val others = loaded.orEmpty().filterNot { it.isCurrent(session) }
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
+            FeedbackColumn(padding, error, requests::dismiss) {
                 if (unsupported) {
                     SectionHeader(title = "Not available")
                     EmptyCard(
@@ -6179,7 +6131,6 @@ private fun DevicesScreen(
                     if (isLoading) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                     }
-                    error?.let { ErrorLine(it) }
 
                     SectionHeader(title = "This device")
                     val current = loaded.orEmpty().firstOrNull { it.isCurrent(session) }
