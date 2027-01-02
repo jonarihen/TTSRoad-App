@@ -18,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import dk.perspektiva.ttsroad.data.PreferenceScope
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 
@@ -42,7 +41,7 @@ internal fun ReadableTextSetting(enabled: Boolean, onEnabledChange: (Boolean) ->
             Text(text = "Readable text", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "Larger labels and descriptions. " + PreferenceScope.DevicePlayer,
+                text = "Use larger labels and descriptions throughout the app.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = AarisColor.Dim,
             )

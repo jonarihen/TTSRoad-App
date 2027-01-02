@@ -2,6 +2,7 @@ package dk.perspektiva.ttsroad.data
 
 import dk.perspektiva.ttsroad.media.resumeChapterIn
 import dk.perspektiva.ttsroad.player.fictionListeningSummary
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -175,6 +176,99 @@ class LibraryCacheLiveProgressTest {
         cache.applyProgress(7, 1, positionSeconds = 450.0, played = false, listenedAt = null)
 
         assertNull(cache.chapters(7).value.value)
+    }
+
+    @Test
+    fun `manual marks and bulk undo choose the same Continue target as book details`() {
+        val cache = cache()
+        val partial = chapterJson(10, position = 150.0)
+        val rows = listOf(9, 10, 11, 12).joinToString(",") { if (it == 10) partial else chapterJson(it) }
+        server.enqueue(json("""{"following_ids":[7],"continue_listening":[$partial]}"""))
+        cache.refreshLibrary()
+        runBlocking { withTimeout(10_000) { cache.library.first { !it.isRefreshing } } }
+        enqueueChapters(rows)
+        cache.refreshChapters(7)
+        cache.loaded()
+        fun assertTarget(id: Int?) {
+            assertEquals(id, resumeChapterIn(cache.loaded())?.resolvedChapterId)
+            assertEquals(id, cache.library.value.value!!.continueListening.singleOrNull()?.resolvedChapterId)
+        }
+        assertTarget(10)
+        cache.applyPlayed(7, listOf(10), true)
+        assertTarget(11)
+        cache.applyPlayed(7, listOf(9, 10, 11), true)
+        assertTarget(12)
+        cache.applyPlayed(7, listOf(10, 11), false)
+        assertTarget(10)
+        assertEquals(0.0, cache.library.value.value!!.continueListening.single().resolvedPositionSeconds, 0.0)
+        cache.applyPlayed(7, listOf(9), false)
+        assertTarget(null)
+    }
+
+    @Test
+    fun `a quick undo cannot overtake the original mark while a widget update is suspended`() = runBlocking {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        val first = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        val cache = LibraryCache(
+            repository = TtsRoadRepository(FakeSessionStore(owner)),
+            onMarked = { _, _, _, _ ->
+                if (!first.isCompleted) {
+                    first.complete(Unit)
+                    resume.await()
+                } else second.complete(Unit)
+            },
+        )
+        cache.applyPlayed(7, listOf(1), true)
+        withTimeout(10_000) { first.await() }
+        cache.applyPlayed(7, listOf(1), false)
+        assertFalse(second.isCompleted)
+        resume.complete(Unit)
+        withTimeout(10_000) { second.await() }
+    }
+
+    @Test
+    fun `a catalogue opened before Home follows progress and all the completions in a settled batch`() {
+        val cache = cache()
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        server.enqueue(json("""{"scope":"all","following_ids":[7],"continue_listening":[${chapterJson(1)}]}"""))
+        cache.refreshBrowseAll()
+        runBlocking { withTimeout(10_000) { cache.browseAll.first { !it.isRefreshing && it.hasContent } } }
+        assertNull(cache.library.value.value)
+        enqueueChapters("${chapterJson(1)},${chapterJson(2)},${chapterJson(3)}")
+        cache.refreshChapters(7)
+        cache.loaded()
+        cache.applyProgress(7, 1, 150.0, false, "2026-12-07T10:01:00Z")
+        fun card() = cache.browseAll.value.value!!.continueListening.single()
+        assertEquals(150.0, card().resolvedPositionSeconds, 0.0)
+        runBlocking {
+            cache.settlePlayback(owner, listOf(
+                UnsentPosition(2, 600.0, true, "2026-12-07T10:02:00Z", 7),
+                UnsentPosition(1, 600.0, true, "2026-12-07T10:03:00Z", 7),
+            ))
+        }
+        assertEquals(3, card().resolvedChapterId)
+        cache.applyPlayed(7, listOf(2), false)
+        assertEquals(2, card().resolvedChapterId)
+        assertNull(cache.library.value.value)
+    }
+
+    @Test
+    fun `the open shelf retains the exact paused tail until playback advances`() {
+        val cache = cache()
+        server.enqueue(json("""{"following_ids":[7],"continue_listening":[${chapterJson(1)}]}"""))
+        cache.refreshLibrary()
+        runBlocking { withTimeout(10_000) { cache.library.first { !it.isRefreshing } } }
+        enqueueChapters("${chapterJson(1)},${chapterJson(2)}")
+        cache.refreshChapters(7)
+        cache.loaded()
+        cache.applyProgress(7, 1, 591.0, true, "2026-12-07T10:05:00Z", paused = true)
+        val tail = cache.library.value.value!!.continueListening.single()
+        assertEquals(1, tail.resolvedChapterId)
+        assertEquals(591.0, tail.resolvedPositionSeconds, 0.0)
+        cache.applyProgress(7, 1, 600.0, true, "2026-12-07T10:05:10Z")
+        assertEquals(2, cache.library.value.value!!.continueListening.single().resolvedChapterId)
     }
 
     @Test

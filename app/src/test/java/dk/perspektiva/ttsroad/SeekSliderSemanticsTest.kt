@@ -1,5 +1,6 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import dk.perspektiva.ttsroad.player.PlayerUiState
 import dk.perspektiva.ttsroad.player.SleepTimerState
+import dk.perspektiva.ttsroad.player.skipTargetMs
 import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -42,6 +44,55 @@ class SeekSliderSemanticsTest {
         val range = config[SemanticsProperties.ProgressBarRangeInfo]
         val increment = (range.range.endInclusive - range.range.start) / (range.steps + 1)
         assertEquals(30_000f, increment, 1f)
+    }
+
+    @Test
+    fun `accessibility steps match transport including unequal divisions and clamped edges`() {
+        val duration = mutableLongStateOf(59_000)
+        val position = mutableLongStateOf(0)
+        fun skip(delta: Long) {
+            position.longValue = skipTargetMs(position.longValue, duration.longValue, delta)
+        }
+        compose.setContent {
+            TtsRoadTheme {
+                SeekSlider(
+                    positionMs = position.longValue.toFloat(),
+                    durationMs = duration.longValue,
+                    bufferedPercentage = 0,
+                    onDrag = { error("adjustment should not be a pointer drag") },
+                    onRelease = {},
+                    modifier = androidx.compose.ui.Modifier.seekSliderSemantics(
+                        position.longValue, duration.longValue, 30_000,
+                        onSkipBack = { skip(-30_000) },
+                        onSkipForward = { skip(30_000) },
+                        onSeek = { position.longValue = it },
+                    ),
+                )
+            }
+        }
+        fun adjust(direction: Int) {
+            val config = compose.onNodeWithContentDescription("Position").fetchSemanticsNode().config
+            val range = config[SemanticsProperties.ProgressBarRangeInfo]
+            val increment = range.range.endInclusive / if (range.steps > 0) range.steps + 1f else 20f
+            compose.runOnIdle {
+                config[SemanticsActions.SetProgress].action!!.invoke(range.current + direction * increment)
+            }
+        }
+        for (length in listOf(59_000L, 60_000L, 89_000L, 90_000L, 3_676_000L)) {
+            compose.runOnIdle { duration.longValue = length; position.longValue = 15_000 }
+            adjust(1)
+            assertEquals(45_000L, position.longValue)
+            adjust(-1)
+            assertEquals(15_000L, position.longValue)
+            adjust(-1)
+            assertEquals(0L, position.longValue)
+            compose.runOnIdle { position.longValue = length - 1_000 }
+            adjust(1)
+            assertEquals(length, position.longValue)
+        }
+        val config = compose.onNodeWithContentDescription("Position").fetchSemanticsNode().config
+        compose.runOnIdle { config[SemanticsActions.SetProgress].action!!.invoke(2_000_000f) }
+        assertEquals(2_000_000L, position.longValue)
     }
 
     @Test

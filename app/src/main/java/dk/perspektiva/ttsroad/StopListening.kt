@@ -51,7 +51,8 @@ import dk.perspektiva.ttsroad.data.KnownBook
 import dk.perspektiva.ttsroad.data.RemoveFromServerLabel
 import dk.perspektiva.ttsroad.data.ResumeDownloadsLabel
 import dk.perspektiva.ttsroad.data.StopForEveryoneLabel
-import dk.perspektiva.ttsroad.data.deleteForEveryoneWarning
+import dk.perspektiva.ttsroad.data.FictionDeletionPreview
+import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.endingChoice
 import dk.perspektiva.ttsroad.data.endingChoiceDescription
 import dk.perspektiva.ttsroad.data.knownBookWarning
@@ -82,7 +83,8 @@ import dk.perspektiva.ttsroad.ui.SectionHeader
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun StopListeningSheet(
-    fictionTitle: String,
+    fiction: FictionSummary,
+    loadPreview: suspend (Int) -> FictionDeletionPreview?,
     canStopForEveryone: Boolean,
     canRemoveFromServer: Boolean,
     busy: Boolean,
@@ -96,7 +98,8 @@ internal fun StopListeningSheet(
         containerColor = AarisColor.BgRaise,
     ) {
         StopListeningForm(
-            fictionTitle = fictionTitle,
+            fiction = fiction,
+            loadPreview = loadPreview,
             canStopForEveryone = canStopForEveryone,
             canRemoveFromServer = canRemoveFromServer,
             busy = busy,
@@ -113,7 +116,8 @@ internal fun StopListeningSheet(
 /** The sheet's contents, apart from the sheet, so they render in a test. */
 @Composable
 internal fun StopListeningForm(
-    fictionTitle: String,
+    fiction: FictionSummary,
+    loadPreview: suspend (Int) -> FictionDeletionPreview?,
     canStopForEveryone: Boolean,
     canRemoveFromServer: Boolean,
     busy: Boolean,
@@ -144,7 +148,7 @@ internal fun StopListeningForm(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SectionHeader(title = "Stop listening")
-        MetaText(text = fictionTitle, color = AarisColor.Ink, maxLines = 2)
+        MetaText(text = fiction.title, color = AarisColor.Ink, maxLines = 2)
 
         Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             for (option in BookEnding.entries) {
@@ -228,11 +232,12 @@ internal fun StopListeningForm(
         }
     }
 
-    if (confirmRemove) {
-        ConfirmDialog(
-            title = "Delete for everyone?",
-            body = deleteForEveryoneWarning(fictionTitle),
-            confirmLabel = "Delete for everyone",
+    if (confirmRemove && choice.destructive) {
+        DeleteBookDialog(
+            fiction = fiction,
+            neverAgain = true,
+            hasHunt = true,
+            loadPreview = loadPreview,
             onDismiss = { confirmRemove = false },
             onConfirm = {
                 confirmRemove = false

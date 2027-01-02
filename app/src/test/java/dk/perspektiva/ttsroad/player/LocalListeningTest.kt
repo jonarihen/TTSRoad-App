@@ -5,6 +5,7 @@ import dk.perspektiva.ttsroad.data.PlaybackInfo
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.withUnsent
 import dk.perspektiva.ttsroad.widget.NowPlayingSnapshot
+import dk.perspektiva.ttsroad.widget.observedPositionTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,6 +48,20 @@ class LocalListeningTest {
         val remote = chapter.copy(playback = PlaybackInfo(positionSeconds = 24.5, lastListenedAt = pause.clientUpdatedAt))
         val positions = localListeningPositions(session, emptyList(), stopped)
         assertEquals(24.5, listOf(remote).withUnsent(positions).single().startPositionSeconds, 0.0)
+    }
+
+    @Test
+    fun `a redraw after yielding to a newer remote reset cannot revive the paused chapter offline`() {
+        val saved = pending(mark = false).copy(positionSeconds = 90.0)
+        assertEquals(saved.recordedAtMillis, note.observedPositionTime(saved))
+        for (different in listOf(null, saved.copy(chapterId = 99), saved.copy(fictionId = 9), saved.copy(positionSeconds = 12.0))) {
+            val redrawn = note.copy(positionRecordedAt = note.observedPositionTime(different), updatedAt = 25_000L)
+            assertTrue(localListeningPositions(session, emptyList(), redrawn).isEmpty())
+        }
+        val active = note.copy(isPlaying = true)
+        assertEquals(null, active.observedPositionTime(null))
+        val rewind = saved.copy(positionSeconds = 0.0)
+        assertEquals(rewind.recordedAtMillis, note.copy(positionMs = 0).observedPositionTime(rewind))
     }
 
     @Test

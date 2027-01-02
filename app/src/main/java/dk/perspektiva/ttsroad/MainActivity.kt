@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilterChipDefaults
@@ -132,6 +133,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -160,6 +162,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.core.ServiceLocator
@@ -242,7 +245,6 @@ import dk.perspektiva.ttsroad.data.QueueWhenEmptyContinue
 import dk.perspektiva.ttsroad.data.QueueWhenEmptyStop
 import dk.perspektiva.ttsroad.data.sanitizeQueueWhenEmpty
 import dk.perspektiva.ttsroad.data.fictionMetadataPatch
-import dk.perspektiva.ttsroad.data.formatFictionTags
 import dk.perspektiva.ttsroad.data.readPickedEpub
 import dk.perspektiva.ttsroad.data.megabyteLabel
 import dk.perspektiva.ttsroad.data.formatExpiresIn
@@ -326,6 +328,7 @@ import dk.perspektiva.ttsroad.nav.AppScreen
 import dk.perspektiva.ttsroad.nav.AppRoot
 import dk.perspektiva.ttsroad.nav.activeRoot
 import dk.perspektiva.ttsroad.nav.navigateTo
+import dk.perspektiva.ttsroad.nav.openPlayingBook
 import dk.perspektiva.ttsroad.nav.popScreen
 import dk.perspektiva.ttsroad.nav.readerFollowTarget
 import dk.perspektiva.ttsroad.nav.replaceTop
@@ -533,7 +536,9 @@ private fun TtsRoadApp(
             // Strictly after discovery: the preferences client is gated on the capability, so
             // pulling first would always see it false and skip. Adopts only what the account holds
             // and this phone does not, and answers null rather than throwing on an older server.
-            accountPreferenceSync.pull()
+            val waitForDiscovery = !repository.currentCapabilitiesResolved.value
+            if (!waitForDiscovery) accountPreferenceSync.pull()
+            if (!repository.currentSession().isLoggedIn) return@resolvedSession
             playbackController.connect()
             // Offer once playback becomes possible, with the app's own explanation in front of the
             // system prompt rather than the bare prompt on its own.
@@ -543,6 +548,12 @@ private fun TtsRoadApp(
                 )
             ) {
                 notificationRationaleOpen = true
+            }
+            // An offline launch can still play downloads. Reconcile this listener's edits as
+            // soon as discovery recovers. Signing out cancels the enclosing session effect.
+            if (waitForDiscovery) {
+                repository.currentCapabilitiesResolved.first { it }
+                accountPreferenceSync.pull()
             }
         },
         onSignedOut = {
@@ -676,6 +687,7 @@ private fun TtsRoadApp(
                 selectedRoot = backStack.activeRoot,
                 canGoBack = backStack.size > 1,
                 onScreenChange = { backStack = backStack.navigateTo(it) },
+                onShowPlayingBook = { backStack = backStack.openPlayingBook(it) },
                 onRootChange = {
                     backStack = if (it == AppRoot.Settings) {
                         backStack.navigateTo(AppScreen.Settings)
@@ -769,6 +781,7 @@ internal fun MainScaffold(
     playbackController: PlaybackController,
     newChapters: NewChaptersState,
     onFictionRestored: (FictionSummary) -> Unit = onFictionUpdated,
+    onShowPlayingBook: (AppScreen.Fiction) -> Unit = { onScreenChange(it) },
     discoveryFinished: Boolean = true,
 ) {
     val context = LocalContext.current
@@ -841,12 +854,10 @@ internal fun MainScaffold(
         is AppScreen.NewChapterBook -> "Book updates"
     }
 
-    // The short offline queue ends before the missing chapter. Open the full book
-    // so the listener can fill the gap or explicitly pick a later saved chapter.
-    val gapBookId = playerState.fictionId?.takeIf { playerState.offlineGapChapterId != null }
-    val openGapBook: (() -> Unit)? = gapBookId?.let { id ->
-        { onScreenChange(AppScreen.Fiction(FictionSummary(id, playerState.fictionTitle.orEmpty()), reload = true)) }
+    val openPlayingBook: (() -> Unit)? = playerState.fictionId?.takeIf { it > 0 }?.let { id ->
+        { onShowPlayingBook(AppScreen.Fiction(FictionSummary(id, playerState.fictionTitle.orEmpty()), reload = true)) }
     }
+    val openGapBook = openPlayingBook?.takeIf { playerState.offlineGapChapterId != null }
 
     RoadScaffold(
         title = title,
@@ -888,7 +899,7 @@ internal fun MainScaffold(
                     onTogglePlayPause = playbackController::togglePlayPause,
                     onRetry = playbackController::retry,
                     onOpenGapBook = openGapBook
-                        ?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == gapBookId }
+                        ?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == playerState.fictionId }
                         ?.let { open -> { openDestination(open) } },
                 )
             }
@@ -958,7 +969,7 @@ internal fun MainScaffold(
                     isAdmin = session.isAdmin,
                     onOpenPlayer = { onScreenChange(AppScreen.Player) },
                     onOpenReader = { onScreenChange(it) },
-                    onEditDetails = { onScreenChange(AppScreen.FictionEdit(screen.fiction)) },
+                    onEditDetails = { onScreenChange(AppScreen.FictionEdit(it)) },
                     // A cover replaced from the book's own screen: the entry in the back stack
                     // carries the fiction, and the editor opens from that entry.
                     onFictionChanged = onFictionUpdated,
@@ -976,6 +987,7 @@ internal fun MainScaffold(
                     onFictionChanged = onFictionUpdated,
                     onDone = popBackStack,
                     exit = editorExit,
+                    editorSession = session,
                 )
 
                 AppScreen.Player -> PlayerScreen(
@@ -986,7 +998,7 @@ internal fun MainScaffold(
                     onOpenReader = { onScreenChange(it) },
                     onOpenQueue = { onScreenChange(AppScreen.Queue) },
                     playedAfterJump = playedAfterJump,
-                    onOpenGapBook = openGapBook,
+                    onOpenBook = openPlayingBook,
                     onUnmarkOffer = { playedAfterJump = it },
                 )
 
@@ -1034,6 +1046,7 @@ internal fun MainScaffold(
 
                 AppScreen.Queue -> QueueScreen(
                     padding = padding,
+                    session = session,
                     repository = repository,
                     playbackController = playbackController,
                     onOpenPlayer = { onScreenChange(AppScreen.Player) },
@@ -1371,7 +1384,7 @@ private fun FictionScreen(
     isAdmin: Boolean = false,
     onOpenPlayer: () -> Unit,
     onOpenReader: (AppScreen.Reader) -> Unit,
-    onEditDetails: () -> Unit = {},
+    onEditDetails: (FictionSummary) -> Unit = {},
     /** Called with the server's copy after a cover is replaced from this screen. */
     onFictionChanged: (FictionSummary) -> Unit = {},
     onDeleted: () -> Unit = {},
@@ -1656,6 +1669,13 @@ private fun FictionScreen(
         }
     }
 
+    /** Both deletion routes must retire the book before returning to the shelves. */
+    fun bookDeleted() {
+        cache.removeFiction(fiction.id, session)
+        playbackController.fictionDeleted(fiction.id, session)
+        onDeleted()
+    }
+
     /**
      * DNF or Never again (#573). A stopped book leaves the shelf, so the screen shows the banner in
      * place of the controls that assume you are listening — and stops it playing, as the web does:
@@ -1667,22 +1687,21 @@ private fun FictionScreen(
             isStopping = true
             stopError = null
             try {
-                val response = repository.stopBook(fiction.id, choice)
+                val response = repository.stopBook(fiction.id, choice, session)
+                if (!session.isSameSession(repository.currentSession())) return@launch
                 if (response == null) {
                     stopError = "This server cannot stop books."
                     return@launch
                 }
                 showStopListening = false
-                when (stoppedPlayback(playerState.fictionId, fiction.id, response.removed)) {
-                    StoppedPlayback.Pause -> playbackController.pause()
-                    StoppedPlayback.Clear -> playbackController.stop()
-                    StoppedPlayback.Untouched -> Unit
-                }
-                cache.applyFollowing(fiction.id, response.following, choice.ending, removed = response.removed)
                 if (response.removed) {
-                    onDeleted()
+                    bookDeleted()
                     return@launch
                 }
+                if (stoppedPlayback(playerState.fictionId, fiction.id, removed = false) == StoppedPlayback.Pause) {
+                    playbackController.pause()
+                }
+                cache.applyFollowing(fiction.id, response.following, choice.ending)
                 // Shown at once, then replaced by the server's own record of it.
                 huntMemory = HuntMemory(
                     feedback = HuntFeedback(
@@ -1768,12 +1787,22 @@ private fun FictionScreen(
             val rowKeys = remember(visible) { visible.chapterRowKeys() }
             val currentChapterId = playerState.chapterIn(fiction.id)
             val speed = bookSpeed(fiction.id)
-            val startId = playerState.offlineStartIn(fiction.id)
+            val current = remember(chapters, currentChapterId) {
+                chapters.firstOrNull { it.resolvedChapterId == currentChapterId }
+            }
+            val live = current?.liveProgress(playerState)
+            val startId = playerState.offlineStartIn(fiction.id).takeIf {
+                live != null || playerState.offlineGapChapterId != null
+            }
             val offline = remember(chapters, downloadState, startId, staleChapters) {
                 offlineListening(chapters, downloadState, startId, staleChapters)
             }
-            fun playFromBook(chapter: ChapterSummary) {
+            fun playFromBook(chapter: ChapterSummary, startOver: Boolean = false) {
                 val id = chapter.resolvedChapterId
+                if (!startOver && id == currentChapterId && playerState.canPause) {
+                    onOpenPlayer()
+                    return
+                }
                 val connected = context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null
                 val local = if (!connected || chapterState.error != null) {
                     offlineListening(chapters, downloadState, id)
@@ -1788,6 +1817,7 @@ private fun FictionScreen(
                     val installed = playbackController.playQueue(
                         chapters = local?.available ?: chapters,
                         startChapterId = id,
+                        startPositionMsOverride = if (startOver) 0L else null,
                         fiction = fiction,
                         expectedSession = session,
                         offlineGap = local?.gap,
@@ -1835,6 +1865,13 @@ private fun FictionScreen(
                     if (cache.browseAll.value.hasContent) cache.refreshBrowseAll()
                 },
             ) {
+                val feedback = error ?: maintenanceNote
+                if (feedback != null) {
+                    ActionNotice(feedback, error = error != null) {
+                        error = null
+                        maintenanceNote = null
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -1844,7 +1881,9 @@ private fun FictionScreen(
                         FictionDetailHeader(
                             fiction = shownFiction,
                             chapters = chapters,
-                            onPlay = ::playFromBook,
+                            onPlay = { playFromBook(it) },
+                            onStartOver = { playFromBook(it, startOver = true) },
+                            openPlayer = live?.openPlayer == true && currentChapterId == offline?.start?.resolvedChapterId,
                             // Nothing to open for a reader when there is no cover; an admin still
                             // gets the door, because that is where one is chosen.
                             onOpenCover = if (
@@ -1919,7 +1958,7 @@ private fun FictionScreen(
                             playbackSpeed = speed,
                             offline = offline,
                             livePositionMs = playerState.positionMs.takeIf {
-                                currentChapterId != null && currentChapterId == offline?.start?.resolvedChapterId
+                                live != null && currentChapterId == offline?.start?.resolvedChapterId
                             },
                             isMaintaining = isMaintaining,
                             // Admin-only, because the server's route is. The count above it is not
@@ -1957,18 +1996,6 @@ private fun FictionScreen(
                                 { downloads.download(plan.batch, serverUrl) }
                             },
                         )
-                        error?.let {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(text = it, color = MaterialTheme.colorScheme.error)
-                            ErrorDetails(details = lastErrorDetailsFor(it))
-                        }
-                        // What the server accepted, in its own numbers. Every one of these actions
-                        // runs in the background, so "accepted" is genuinely all there is to say —
-                        // claiming it had finished would be a lie about a 400-chapter re-convert.
-                        maintenanceNote?.let {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            MetaText(text = it, color = AarisColor.Ok)
-                        }
                         val staleHere = remember(chapters, staleChapters) {
                             chapters.count { it.resolvedChapterId in staleChapters }
                         }
@@ -2119,10 +2146,18 @@ private fun FictionScreen(
                             scope.launch {
                                 error = null
                                 runCatching {
-                                    repository.addToQueue(
+                                    maintenanceNote = null
+                                    val result = checkNotNull(repository.addToQueue(
                                         listOf(target.resolvedChapterId),
                                         playNext = playNext,
-                                    )
+                                        owner = session,
+                                    )) { "Up Next is unavailable." }
+                                    val index = result.items.indexOfFirst { it.chapterId == target.resolvedChapterId }
+                                    check(index >= 0) { "Up Next did not include this chapter. Refresh the queue to check it." }
+                                    maintenanceNote = when (index) {
+                                        0 -> "First in Up Next when this book finishes."
+                                        else -> "Position ${index + 1} in Up Next."
+                                    }
                                 }.onFailure {
                                     error = it.userMessage("Could not update the queue")
                                 }
@@ -2231,7 +2266,8 @@ private fun FictionScreen(
 
             if (showStopListening) {
                 StopListeningSheet(
-                    fictionTitle = shownFiction.title,
+                    fiction = shownFiction,
+                    loadPreview = repository::deletionPreview,
                     // The server refuses a stop for a book it never fetches (an EPUB, a Publisher
                     // book), so the switch is not offered there.
                     canStopForEveryone = isAdmin && shownFiction.fetchesNewChapters,
@@ -2245,7 +2281,7 @@ private fun FictionScreen(
 
             if (showMaintenance) {
                 FictionMaintenanceSheet(
-                    fiction = fiction,
+                    fiction = shownFiction,
                     isBusy = isMaintaining,
                     onDismiss = { showMaintenance = false },
                     // Only for a book the server fetches. An EPUB or a Publisher book has no source
@@ -2365,7 +2401,7 @@ private fun FictionScreen(
                     onEdit = if (capabilities.fictionManagement && isAdmin) {
                         {
                             showMaintenance = false
-                            onEditDetails()
+                            onEditDetails(shownFiction)
                         }
                     } else {
                         null
@@ -2465,37 +2501,32 @@ private fun FictionScreen(
             }
 
             if (confirmDelete) {
-                ConfirmDialog(
-                    title = "Delete ${fiction.title}?",
-                    // Deliberately specific rather than a generic "are you sure". Deleting a fiction
-                    // is not scoped to this account: it destroys the audio and every listener's
-                    // saved position, and there is no undo.
-                    body = "This deletes the book, all ${fiction.totalChapters} chapters and " +
-                        "their audio from the server, for everyone — including saved positions and " +
-                        "bookmarks on other accounts. It cannot be undone.",
-                    confirmLabel = "Delete",
+                DeleteBookDialog(
+                    fiction = shownFiction,
+                    neverAgain = false,
+                    hasHunt = capabilities.fictionHunt,
+                    loadPreview = repository::deletionPreview,
                     onDismiss = { confirmDelete = false },
                     onConfirm = {
                         confirmDelete = false
                         scope.launch {
                             isDeleting = true
                             error = null
-                            runCatching { repository.deleteFiction(fiction.id) }
-                                .onSuccess { deleted ->
-                                    if (deleted == true) {
-                                        // Both lists held it, and neither can be patched in place
-                                        // to represent something that no longer exists.
-                                        cache.refreshLibrary()
-                                        cache.refreshBrowseAll()
-                                        onDeleted()
-                                    } else {
-                                        error = "This server cannot delete books."
-                                    }
+                            try {
+                                val deleted = repository.deleteFiction(fiction.id, session)
+                                if (!session.isSameSession(repository.currentSession())) return@launch
+                                when (deleted) {
+                                    true -> bookDeleted()
+                                    false -> error = "The server did not confirm that this book was deleted."
+                                    null -> error = "This server cannot delete books."
                                 }
-                                .onFailure {
-                                    error = it.userMessage("Could not delete this book")
-                                }
-                            isDeleting = false
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                error = e.userMessage("Could not delete this book")
+                            } finally {
+                                isDeleting = false
+                            }
                         }
                     },
                 )
@@ -2673,9 +2704,9 @@ internal fun ChapterBulkSheet(
             // offering it would be offering something that silently does nothing.
             val playable = chapter.audio != null
             AarisActionRow(
-                title = "Play next",
+                title = "Queue first",
                 subtitle = if (playable) {
-                    "After the chapter playing now"
+                    "When this book finishes"
                 } else {
                     "No audio for this chapter yet"
                 },
@@ -2853,6 +2884,7 @@ private fun PlayerTitleBlock(
     textAlign: TextAlign,
     modifier: Modifier = Modifier,
     besideControls: Boolean = false,
+    onOpenBook: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier,
@@ -2874,16 +2906,35 @@ private fun PlayerTitleBlock(
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
         )
-        fictionTitle?.takeIf { it.isNotBlank() && it != title }?.let {
-            Spacer(modifier = Modifier.height(5.dp))
-            Text(
-                text = it,
-                style = if (besideControls) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                color = AarisColor.Muted,
-                maxLines = if (besideControls) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = textAlign,
-            )
+        val label = fictionTitle?.takeIf { it.isNotBlank() && it != title }
+        if (label != null || onOpenBook != null) {
+            val text = label ?: "Open book"
+            val link = if (onOpenBook == null) Modifier.padding(top = 5.dp) else Modifier
+                .sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize)
+                .clickable(onClickLabel = "Open book", role = Role.Button, onClick = onOpenBook)
+            Row(
+                modifier = link,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = text,
+                    style = if (besideControls) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                    color = if (onOpenBook != null) AarisColor.Accent else AarisColor.Muted,
+                    maxLines = if (besideControls) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = textAlign,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (onOpenBook != null) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_chevron),
+                        contentDescription = null,
+                        tint = AarisColor.Accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -3018,6 +3069,7 @@ internal fun PlayerScreenBody(
      * decoration it always was rather than a control that opens nothing.
      */
     onOpenCover: (() -> Unit)? = null,
+    onOpenBook: (() -> Unit)? = null,
 ) {
     // A drag previews locally. Only release seeks, and switching chapters drops a stale preview.
     val itemId = playerState.queue.getOrNull(playerState.currentIndex)?.mediaId
@@ -3100,6 +3152,7 @@ internal fun PlayerScreenBody(
                     if (!titleBelow) {
                         PlayerTitleBlock(
                             title = playerState.title,
+                            onOpenBook = onOpenBook,
                             fictionTitle = playerState.fictionTitle,
                             textAlign = TextAlign.Start,
                             modifier = Modifier.weight(1f),
@@ -3142,7 +3195,13 @@ internal fun PlayerScreenBody(
                     }
                 }
             }
-            if (landscape) thumbnail() else navigation()
+            // The compact player scrolls. Put the transport ahead of any wrapped titles or
+            // error details so Play and both skips are fully visible on first entry.
+            when {
+                landscape -> thumbnail()
+                compact -> transport(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                else -> navigation()
+            }
             playerState.error?.let { message ->
                 PlaybackErrorBanner(
                     message = message,
@@ -3161,7 +3220,10 @@ internal fun PlayerScreenBody(
                 )
             }
             if (compact) {
-                if (!landscape) thumbnail()
+                if (!landscape) {
+                    thumbnail()
+                    navigation()
+                }
             } else {
                 BoxWithConstraints(
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp, bottom = 20.dp),
@@ -3177,6 +3239,7 @@ internal fun PlayerScreenBody(
                 }
                 PlayerTitleBlock(
                     title = playerState.title,
+                    onOpenBook = onOpenBook,
                     fictionTitle = playerState.fictionTitle,
                     textAlign = TextAlign.Center,
                 )
@@ -3232,6 +3295,7 @@ internal fun PlayerScreenBody(
                     skipIntervalMs = skipIntervalMs,
                     onSkipBack = onSkipBack,
                     onSkipForward = onSkipForward,
+                    onSeek = onSeek,
                     bufferedPercentage = playerState.bufferedPercentage,
                 ),
             )
@@ -3265,6 +3329,7 @@ internal fun PlayerScreenBody(
                 if (titleBelow) {
                     PlayerTitleBlock(
                         title = playerState.title,
+                        onOpenBook = onOpenBook,
                         fictionTitle = playerState.fictionTitle,
                         textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -3272,7 +3337,7 @@ internal fun PlayerScreenBody(
                 }
                 navigation()
                 momentActions()
-            } else {
+            } else if (!compact) {
                 transport(Modifier.fillMaxWidth().padding(vertical = 16.dp))
             }
             FlowRow(
@@ -3315,7 +3380,7 @@ private fun PlayerScreen(
     skipIntervalMs: Long,
     onOpenReader: (AppScreen.Reader) -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenGapBook: (() -> Unit)?,
+    onOpenBook: (() -> Unit)?,
     playedAfterJump: Map<Int, Set<Int>>,
     onUnmarkOffer: (Map<Int, Set<Int>>) -> Unit,
 ) {
@@ -3433,7 +3498,8 @@ private fun PlayerScreen(
         } else {
             null
         },
-        onRetry = onOpenGapBook ?: playbackController::retry,
+        onOpenBook = onOpenBook,
+        onRetry = onOpenBook?.takeIf { playerState.offlineGapChapterId != null } ?: playbackController::retry,
         onSeek = playbackController::seekTo,
         onPreviousChapter = playbackController::skipToPreviousChapter,
         onSkipBack = { playbackController.skipBy(-skipIntervalMs) },
@@ -4135,7 +4201,7 @@ private fun DestinationDivider() {
 /** Account, listening preferences and app controls have separate surfaces. */
 private val settingsGroups = listOf(
     listOf(SettingsCategory.Profile),
-    listOf(SettingsCategory.Playback, SettingsCategory.Storage, SettingsCategory.Library),
+    listOf(SettingsCategory.Playback, SettingsCategory.Appearance, SettingsCategory.Storage, SettingsCategory.Library),
     listOf(SettingsCategory.Notifications, SettingsCategory.About),
 )
 
@@ -4170,6 +4236,7 @@ private fun SettingsDestination(category: SettingsCategory, onClick: () -> Unit)
     val icon = when (category) {
         SettingsCategory.Profile -> R.drawable.ic_profile
         SettingsCategory.Playback -> R.drawable.ic_headphones
+        SettingsCategory.Appearance -> R.drawable.ic_tune
         SettingsCategory.Storage -> R.drawable.ic_download
         SettingsCategory.Library -> R.drawable.ic_books
         SettingsCategory.Notifications -> R.drawable.ic_notifications_none_outlined
@@ -4177,7 +4244,7 @@ private fun SettingsDestination(category: SettingsCategory, onClick: () -> Unit)
     }
     val tint = when (category) {
         SettingsCategory.Profile -> AarisColor.Accent
-        SettingsCategory.Playback, SettingsCategory.Storage, SettingsCategory.Library -> MaterialTheme.colorScheme.secondary
+        SettingsCategory.Playback, SettingsCategory.Appearance, SettingsCategory.Storage, SettingsCategory.Library -> MaterialTheme.colorScheme.secondary
         SettingsCategory.Notifications, SettingsCategory.About -> AarisColor.Muted
     }
     DestinationRow(category.title, category.description, icon, tint, onClick = onClick)
@@ -4456,6 +4523,55 @@ internal fun SettingsScreen(
             }
         }
 
+        if (category == SettingsCategory.Appearance) {
+            AarisCard {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val titleStyle = MaterialTheme.typography.titleMedium
+                    MetaText(
+                        text = "These settings apply across the app on this phone. Use Appearance in Read along to change the reading page.",
+                        color = AarisColor.Dim,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = MinTouchTargetSize)
+                            .toggleable(
+                                value = prefs.nightMode,
+                                role = Role.Switch,
+                                onValueChange = { scope.launch { preferences.setNightMode(it) } },
+                            )
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Night mode", style = titleStyle)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            MetaText(
+                                text = "Use dimmer text on a black background.",
+                                color = AarisColor.Dim,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = prefs.nightMode,
+                            onCheckedChange = null,
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
+
+                    ReadableTextSetting(
+                        enabled = LocalReadableText.current,
+                        onEnabledChange = { scope.launch { preferences.setReadableText(it) } },
+                    )
+                }
+            }
+        }
+
         // One band, not two. Skip silence and volume boost were their own card under their own
         // caption, which read as a second subject; they are the same one -- how a chapter sounds
         // once it is playing -- and splitting them meant the reader had to know which of two
@@ -4637,43 +4753,6 @@ internal fun SettingsScreen(
                         onCheckedChange = null,
                     )
                 }
-
-                HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = MinTouchTargetSize)
-                        .toggleable(
-                            value = prefs.nightMode,
-                            role = Role.Switch,
-                            onValueChange = { scope.launch { preferences.setNightMode(it) } },
-                        )
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Night mode", style = titleStyle)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        MetaText(
-                            text = "Use dimmer text on a black background. " + PreferenceScope.DevicePlayer,
-                            color = AarisColor.Dim,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = prefs.nightMode,
-                        onCheckedChange = null,
-                    )
-                }
-
-                HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-
-                ReadableTextSetting(
-                    enabled = LocalReadableText.current,
-                    onEnabledChange = { scope.launch { preferences.setReadableText(it) } },
-                )
 
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
 
@@ -5254,39 +5333,21 @@ internal fun SettingsScreen(
     }
 
     if (confirmDeleteDownloads) {
-        AlertDialog(
-            onDismissRequest = { confirmDeleteDownloads = false },
-            containerColor = AarisColor.BgRaise,
-            title = { Text("Delete all downloads", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetaText(text = formatStorageSize(cacheBytes), color = AarisColor.Accent)
-                    Text(
-                        text = "Every downloaded chapter on this phone is removed, from every " +
-                            "server you have signed in to, along with the audio kept from " +
-                            "streaming. Playback progress is stored on the server and is " +
-                            "not affected.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AarisColor.Muted,
-                    )
+        ConfirmDialog(
+            title = "Delete all downloads",
+            body = "${formatStorageSize(cacheBytes)}\n\nEvery downloaded chapter on this phone is removed, from every " +
+                "server you have signed in to, along with the audio kept from streaming. " +
+                "Playback progress is stored on the server and is not affected.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onDismiss = { confirmDeleteDownloads = false },
+            onConfirm = {
+                confirmDeleteDownloads = false
+                deleteDownloadsError = if (downloads.removeAll()) {
+                    null
+                } else {
+                    "Could not delete downloads: storage is not writable. Nothing was removed."
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmDeleteDownloads = false
-                        deleteDownloadsError = if (downloads.removeAll()) {
-                            null
-                        } else {
-                            "Could not delete downloads: storage is not writable. Nothing was removed."
-                        }
-                    },
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteDownloads = false }) { Text("Cancel") }
             },
         )
     }
@@ -5311,21 +5372,15 @@ private fun BookmarksScreen(
     val scope = rememberCoroutineScope()
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
     var bookmarks by remember { mutableStateOf<List<Bookmark>?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var isBusy by remember { mutableStateOf(false) }
+    val requests = remember(scope) { ListRequests(scope) }
+    val isLoading = requests.loading
+    val error = requests.error
+    val isBusy = requests.busy
     var confirmDelete by remember { mutableStateOf<Bookmark?>(null) }
 
     fun load() {
-        scope.launch {
-            isLoading = true
-            error = null
-            runCatching { repository.bookmarks() }
-                // Null means the server cannot do bookmarks at all, which the capability gate
-                // should already have caught; empty means none have been made yet.
-                .onSuccess { bookmarks = it.orEmpty() }
-                .onFailure { error = it.userMessage("Could not load bookmarks") }
-            isLoading = false
+        requests.load("Could not load bookmarks", { repository.bookmarks() }) {
+            bookmarks = it.orEmpty()
         }
     }
 
@@ -5344,18 +5399,10 @@ private fun BookmarksScreen(
             onRetry = ::load,
         )
 
-        else -> Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        else -> FeedbackColumn(padding, error, requests::dismiss) {
             if (isLoading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
-            error?.let { ErrorLine(it) }
 
             if (loaded.isEmpty()) {
                 SectionHeader(title = "No bookmarks")
@@ -5404,15 +5451,8 @@ private fun BookmarksScreen(
             confirmLabel = "Delete it",
             onConfirm = {
                 confirmDelete = null
-                scope.launch {
-                    isBusy = true
-                    error = null
-                    runCatching { repository.deleteBookmark(bookmark.id) }
-                        .onFailure { error = it.userMessage("Could not delete the bookmark") }
-                    isBusy = false
-                    // Reload rather than removing locally: the server owns the list, and it is
-                    // shared with the browser.
-                    load()
+                requests.write("Could not delete the bookmark", after = ::load) {
+                    check(repository.deleteBookmark(bookmark.id)) { "Bookmarks are unavailable." }
                 }
             },
             onDismiss = { confirmDelete = null },
@@ -5479,27 +5519,21 @@ private fun PronunciationReportsScreen(
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
     var reports by remember { mutableStateOf<List<PronunciationReport>?>(null) }
     var includeResolved by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var isBusy by remember { mutableStateOf(false) }
+    val requests = remember(scope) { ListRequests(scope) }
+    val isLoading = requests.loading
+    val error = requests.error
+    val isBusy = requests.busy
     var confirmDelete by remember { mutableStateOf<PronunciationReport?>(null) }
 
     fun load() {
-        scope.launch {
-            isLoading = true
-            error = null
-            runCatching { repository.pronunciationReports(includeResolved = includeResolved) }
-                // Null means the server cannot take reports at all, which the capability gate on
-                // the Settings button should already have caught; empty means none are filed.
-                .onSuccess { reports = it.orEmpty() }
-                .onFailure { error = it.userMessage("Could not load your pronunciation reports") }
-            isLoading = false
-        }
+        val filter = includeResolved
+        requests.load(
+            "Could not load your pronunciation reports",
+            { repository.pronunciationReports(includeResolved = filter) },
+        ) { reports = it.orEmpty() }
     }
 
-    // Re-runs when the filter changes: `include_resolved` is a server-side query, not something to
-    // filter a stale list by, and the resolved rows were never fetched to begin with.
-    LaunchedEffect(includeResolved) { load() }
+    LaunchedEffect(Unit) { load() }
 
     val loaded = reports
     when {
@@ -5512,12 +5546,18 @@ private fun PronunciationReportsScreen(
 
         else -> PronunciationReportsBody(
             padding = padding,
-            reports = loaded,
+            reports = if (includeResolved) loaded else loaded.filterNot { it.resolved },
+            onDismissError = requests::dismiss,
             isLoading = isLoading,
             error = error,
             includeResolved = includeResolved,
             isBusy = isBusy,
-            onSetIncludeResolved = { includeResolved = it },
+            onSetIncludeResolved = {
+                if (includeResolved != it) {
+                    includeResolved = it
+                    load()
+                }
+            },
             // Read-along is where a report leads, exactly as a bookmark does: seeing the sentence
             // is how you work out the spelling you could not catch by ear.
             onOpenReader = if (capabilities.readAlong) {
@@ -5545,15 +5585,8 @@ private fun PronunciationReportsScreen(
             confirmLabel = "Delete it",
             onConfirm = {
                 confirmDelete = null
-                scope.launch {
-                    isBusy = true
-                    error = null
-                    runCatching { repository.deletePronunciationReport(report.id) }
-                        .onFailure { error = it.userMessage("Could not delete the report") }
-                    isBusy = false
-                    // Reload rather than removing locally: the server owns the list, and an admin
-                    // working through it in the browser is changing the same rows.
-                    load()
+                requests.write("Could not delete the report", after = ::load) {
+                    check(repository.deletePronunciationReport(report.id)) { "Reports are unavailable." }
                 }
             },
             onDismiss = { confirmDelete = null },
@@ -5580,25 +5613,19 @@ internal fun PronunciationReportsBody(
     onOpenReader: ((PronunciationReport) -> Unit)?,
     onDelete: (PronunciationReport) -> Unit,
     onRefresh: () -> Unit,
+    onDismissError: () -> Unit = {},
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    FeedbackColumn(padding, error, onDismissError) {
         if (isLoading) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
         }
-        error?.let { ErrorLine(it) }
 
         AarisChoiceRow(
             options = listOf(false, true),
             selected = includeResolved,
             label = { showAll -> if (showAll) "All" else "Open" },
             onSelect = onSetIncludeResolved,
+            enabled = !isBusy,
         )
 
         if (reports.isEmpty()) {
@@ -5686,7 +5713,7 @@ private fun PronunciationReportCard(
 /**
  * The cross-library Up Next queue — the first place in the app it can actually be looked at.
  *
- * The queue has been writable since 0.11.0 and readable nowhere: **Play next** and **Add to queue**
+ * The queue has been writable since 0.11.0 and readable nowhere: **Queue first** and **Add to queue**
  * on the chapter sheet put a chapter on a list that could not be seen, corrected or emptied without
  * plugging the phone into a car or opening a browser (#108).
  *
@@ -5699,6 +5726,7 @@ private fun PronunciationReportCard(
 @Composable
 private fun QueueScreen(
     padding: PaddingValues,
+    session: SessionState,
     repository: TtsRoadRepository,
     playbackController: PlaybackController,
     onOpenPlayer: () -> Unit,
@@ -5707,79 +5735,45 @@ private fun QueueScreen(
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
     var queue by remember { mutableStateOf<QueueResponse?>(null) }
     var unsupported by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(true) }
-    var isBusy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val requests = remember(scope) { ListRequests(scope) }
+    val isLoading = requests.loading
+    val isBusy = requests.busy
+    val error = requests.error
     var confirmClear by remember { mutableStateOf(false) }
-    var dragIndex by remember { mutableStateOf(-1) }
-    var dragOffset by remember { mutableStateOf(0f) }
 
+    val policy = remember(requests) { QueueEndChoice(requests) }
     fun load() {
-        scope.launch {
-            isLoading = true
-            error = null
-            runCatching { repository.queue() }
-                // Null is not an empty queue: this server has no cross-library queue at all, and
-                // the answer to that is a sentence rather than an empty list.
-                .onSuccess { loaded ->
-                    unsupported = loaded == null
-                    queue = loaded
-                }
-                .onFailure { error = it.userMessage("Could not load the queue") }
-            isLoading = false
+        requests.load("Could not load the queue", { repository.queue(session) }) { result ->
+            unsupported = result == null
+            queue = result
         }
     }
 
     LaunchedEffect(Unit) { load() }
 
-    /**
-     * Run one mutation and adopt the queue it answers with.
-     *
-     * The mutation endpoints return the new state, so this is a write and a read in one round trip.
-     * A failure leaves the list exactly as it was and says so — nothing here is applied optimistically,
-     * because a queue that shows a move the server refused is worse than one that shows nothing yet.
-     */
+    // Use the server's full answer. A refresh that began before this request is now obsolete.
     fun mutate(action: suspend () -> QueueAdvanceResponse?) {
-        scope.launch {
-            isBusy = true
-            error = null
-            runCatching { action() }
-                .onSuccess { response ->
-                    if (response == null) {
-                        unsupported = true
-                    } else {
-                        queue = queue?.copy(items = response.items, total = response.total)
-                            ?: QueueResponse(items = response.items, total = response.total)
-                    }
-                }
-                .onFailure { error = it.userMessage("Could not change the queue") }
-            isBusy = false
+        requests.write("Could not change the queue") {
+            val response = action()
+            if (response == null) {
+                unsupported = true
+            } else {
+                queue = (queue ?: QueueResponse()).copy(items = response.items, total = response.total)
+            }
         }
     }
 
-    /**
-     * Play [item] as part of its own fiction, not as a lone chapter.
-     *
-     * Tapping a queued chapter should behave like tapping it anywhere else in the app — with
-     * next/previous, auto-advance and a jump-to-chapter list — so this loads the fiction the way
-     * the fiction screen does. The row stays on the queue: taking it off is what `advance` is for,
-     * and that is the car's job, not a decision to make on someone's behalf because they looked.
-     */
     fun play(item: QueueItem) {
-        scope.launch {
-            isBusy = true
-            error = null
-            runCatching {
-                val response = repository.chapters(item.fictionId, playableOnly = true)
-                check(playbackController.playQueue(
-                    chapters = response.chapters,
-                    startChapterId = item.chapterId,
-                    fiction = response.fiction,
-                )) { "That chapter is no longer available." }
-            }
-                .onSuccess { onOpenPlayer() }
-                .onFailure { error = it.userMessage("Could not play that chapter") }
-            isBusy = false
+        requests.write("Could not play that chapter") {
+            val response = repository.chapters(item.fictionId, playableOnly = true, asSession = session)
+            check(response.fiction.id == item.fictionId) { "Refresh Up Next to try this chapter again." }
+            check(playbackController.playQueue(
+                chapters = response.chapters,
+                startChapterId = item.chapterId,
+                fiction = response.fiction,
+                expectedSession = session,
+            )) { "That chapter is no longer available." }
+            if (session.isSameSession(repository.currentSession())) onOpenPlayer()
         }
     }
 
@@ -5792,110 +5786,57 @@ private fun QueueScreen(
             onRetry = ::load,
         )
 
-        else -> Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        else -> FeedbackColumn(padding, error, requests::dismiss) {
             if (unsupported) {
                 SectionHeader(title = "Not available")
                 EmptyCard(
                     "This server has no cross-library queue. Ask whoever set up your server to update it to line chapters " +
                         "up across books.",
                 )
-                return@Column
+                return@FeedbackColumn
             }
 
             if (isLoading || isBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             }
-            error?.let { ErrorLine(it) }
 
             val items = loaded?.items.orEmpty()
             if (items.isEmpty()) {
                 SectionHeader(title = "Nothing queued")
                 EmptyCard(
-                    "Open the three-dot menu beside a chapter and choose Play next or Add to queue. " +
+                    "Open the three-dot menu beside a chapter and choose Queue first or Add to queue. " +
                         "Your queue also appears in the browser and Android Auto.",
                 )
             } else {
                 SectionHeader(
                     title = if (items.size == 1) "1 queued" else "${items.size} queued",
                 )
-                val rowHeights = remember { mutableStateMapOf<Int, Int>() }
-                val gapPx = with(LocalDensity.current) { 16.dp.toPx() }
-                fun endDrag(): Int {
-                    val to = queueDropIndex(
-                        from = dragIndex,
-                        dragPx = dragOffset,
-                        heights = items.indices.map { rowHeights[it] ?: 0 },
-                        gapPx = gapPx,
-                    )
-                    val from = dragIndex
-                    dragIndex = -1
-                    dragOffset = 0f
-                    return if (from >= 0 && to != from) to - from else 0
-                }
-                items.forEachIndexed { index, item ->
-                    QueueRow(
-                        modifier = Modifier
-                            .onSizeChanged { rowHeights[index] = it.height }
-                            .zIndex(if (dragIndex == index) 1f else 0f)
-                            .graphicsLayer { translationY = if (dragIndex == index) dragOffset else 0f },
-                        // One request for wherever the row was dropped, not one per step.
-                        dragHandle = Modifier.pointerInput(items.map { it.id }, isBusy) {
-                            if (isBusy) return@pointerInput
-                            detectDragGestures(
-                                onDragStart = { dragIndex = index; dragOffset = 0f },
-                                onDrag = { change, delta ->
-                                    change.consume()
-                                    dragOffset += delta.y
-                                },
-                                onDragEnd = {
-                                    val offset = endDrag()
-                                    if (offset != 0) mutate { repository.reorderQueue(items.moveItem(index, offset)) }
-                                },
-                                onDragCancel = { endDrag() },
-                            )
-                        },
-                        item = item,
-                        position = index + 1,
-                        // The ends of the list have nowhere to go, and a disabled arrow says that
-                        // more honestly than one that silently does nothing.
-                        onMoveUp = { mutate { repository.reorderQueue(items.moveItem(index, -1)) } }
-                            .takeIf { index > 0 && !isBusy },
-                        onMoveDown = {
-                            mutate { repository.reorderQueue(items.moveItem(index, 1)) }
-                        }.takeIf { index < items.lastIndex && !isBusy },
-                        onRemove = { mutate { repository.removeFromQueue(listOf(item.id)) } }
-                            .takeIf { !isBusy },
-                        onPlay = { play(item) }.takeIf { !isBusy },
-                    )
-                }
+                QueueRows(
+                    items, isBusy,
+                    onReorder = { ids -> mutate { repository.reorderQueue(ids, session) } },
+                    onRemove = { item -> mutate { repository.removeFromQueue(listOf(item.rowId), session) } },
+                    onPlay = ::play,
+                )
             }
 
             // What happens at the end of the list, next to the list it is about — the same place
             // the web drawer puts it. It is an account preference and the server acts on it inside
-            // `advance`, so this writes and re-reads rather than keeping a local copy.
+            // `advance`. Keep the old value until the server confirms the new one.
             QueueWhenEmptyCard(
-                value = sanitizeQueueWhenEmpty(loaded?.whenEmpty),
-                enabled = !isBusy && capabilities.queue,
+                value = policy.pending ?: sanitizeQueueWhenEmpty(loaded?.whenEmpty),
+                enabled = (!isBusy || policy.pending != null) && capabilities.queue,
                 onSelect = { choice ->
-                    // Optimistic here and nowhere else on this screen, deliberately: the value is
-                    // this account's own setting rather than shared list state, and a chip that
-                    // does not move until a round trip finishes reads as broken.
-                    queue = loaded?.copy(whenEmpty = choice) ?: QueueResponse(whenEmpty = choice)
-                    scope.launch {
-                        if (!repository.setQueueWhenEmpty(choice)) {
-                            error = "Could not save that setting"
-                            load()
-                        }
-                    }
+                    policy.select(
+                        value = choice,
+                        save = { repository.setQueueWhenEmpty(it, session) },
+                        saved = { queue = queue?.copy(whenEmpty = it) },
+                        refresh = ::load,
+                    )
                 },
             )
+            if (policy.pending != null) {
+                MetaText(text = "Saving setting…", modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
@@ -5927,7 +5868,7 @@ private fun QueueScreen(
             confirmLabel = "Clear it",
             onConfirm = {
                 confirmClear = false
-                mutate { repository.clearQueue() }
+                mutate { repository.clearQueue(session) }
             },
             onDismiss = { confirmClear = false },
         )
@@ -5963,10 +5904,76 @@ internal fun queueDropIndex(from: Int, dragPx: Float, heights: List<Int>, gapPx:
  */
 internal fun List<QueueItem>.moveItem(index: Int, offset: Int): List<Int> {
     val target = index + offset
-    if (index !in indices || target !in indices) return map { it.id }
-    val ids = map { it.id }.toMutableList()
+    val ids = map { it.rowId }.toMutableList()
+    if (index !in indices || target !in indices) return ids
     ids.add(target, ids.removeAt(index))
     return ids
+}
+
+@Composable
+internal fun QueueRows(
+    items: List<QueueItem>,
+    isBusy: Boolean,
+    onReorder: (List<Int>) -> Unit,
+    onRemove: (QueueItem) -> Unit,
+    onPlay: (QueueItem) -> Unit,
+) {
+    // Only live server rows have IDs. Keep Play usable if an incomplete list arrives.
+    val order = items.map { it.id }
+    val valid = order.all { it != null && it > 0 } && order.distinct().size == items.size
+    val canEdit = valid && !isBusy
+    if (!valid) ErrorLine("Refresh Up Next before editing this queue.")
+    var dragIndex by remember(order, isBusy) { mutableStateOf(-1) }
+    var dragOffset by remember(order, isBusy) { mutableStateOf(0f) }
+    val rowHeights = remember { mutableStateMapOf<Int, Int>() }
+    val gapPx = with(LocalDensity.current) { 16.dp.toPx() }
+    fun endDrag(): Int {
+        val to = queueDropIndex(
+            from = dragIndex,
+            dragPx = dragOffset,
+            heights = items.indices.map { rowHeights[it] ?: 0 },
+            gapPx = gapPx,
+        )
+        val from = dragIndex
+        dragIndex = -1
+        dragOffset = 0f
+        return if (from >= 0 && to != from) to - from else 0
+    }
+    items.forEachIndexed { index, item ->
+        QueueRow(
+            modifier = Modifier
+                .onSizeChanged { rowHeights[index] = it.height }
+                .zIndex(if (dragIndex == index) 1f else 0f)
+                .graphicsLayer { translationY = if (dragIndex == index) dragOffset else 0f },
+            // One request for wherever the row was dropped, not one per step.
+            dragHandle = if (!valid) null else Modifier.pointerInput(order, isBusy) {
+                if (isBusy) return@pointerInput
+                detectDragGestures(
+                    onDragStart = { dragIndex = index; dragOffset = 0f },
+                    onDrag = { change, delta ->
+                        change.consume()
+                        dragOffset += delta.y
+                    },
+                    onDragEnd = {
+                        val offset = endDrag()
+                        if (offset != 0) onReorder(items.moveItem(index, offset))
+                    },
+                    onDragCancel = { endDrag() },
+                )
+            },
+            item = item,
+            position = index + 1,
+            // The ends of the list have nowhere to go, and a disabled arrow says that
+            // more honestly than one that silently does nothing.
+            onMoveUp = { onReorder(items.moveItem(index, -1)) }
+                .takeIf { index > 0 && canEdit },
+            onMoveDown = {
+                onReorder(items.moveItem(index, 1))
+            }.takeIf { index < items.lastIndex && canEdit },
+            onRemove = { onRemove(item) }.takeIf { canEdit },
+            onPlay = { onPlay(item) }.takeIf { !isBusy },
+        )
+    }
 }
 
 @Composable
@@ -5984,7 +5991,6 @@ internal fun QueueRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (onPlay != null) Modifier.clickable(onClick = onPlay) else Modifier)
                 .padding(12.dp),
         ) {
             Row(verticalAlignment = Alignment.Top) {
@@ -5993,7 +5999,13 @@ internal fun QueueRow(
                     Box(
                         modifier = Modifier
                             .sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize)
-                            .semantics { contentDescription = "Drag to reorder" }
+                            .semantics {
+                                contentDescription = "Drag to reorder"
+                                customActions = listOfNotNull(
+                                    onMoveUp?.let { move -> CustomAccessibilityAction("Move up") { move(); true } },
+                                    onMoveDown?.let { move -> CustomAccessibilityAction("Move down") { move(); true } },
+                                )
+                            }
                             .then(dragHandle),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -6016,12 +6028,21 @@ internal fun QueueRow(
                     )
                     val meta = listOfNotNull(
                         item.fictionTitle?.takeIf { it.isNotBlank() },
-                        item.audioDuration?.let { formatDuration((it * 1000).toLong()) },
+                        item.audioDuration?.takeIf { item.startPositionSeconds <= 0 }
+                            ?.let { formatDuration((it * 1000).toLong()) },
                         "Played".takeIf { item.isPlayed },
                     ).joinToString("  ·  ")
                     if (meta.isNotBlank()) {
                         Spacer(modifier = Modifier.height(2.dp))
                         MetaText(text = meta, color = AarisColor.Dim, maxLines = 2)
+                    }
+                    if (item.startPositionSeconds > 0) {
+                        val at = formatDuration((item.startPositionSeconds * 1000).toLong())
+                        val duration = item.audioDuration?.takeIf { it > 0 }?.let { formatDuration((it * 1000).toLong()) }
+                        MetaText(
+                            text = if (duration != null) "Resume at $at of $duration" else "Resume at $at",
+                            color = AarisColor.Ink,
+                        )
                     }
                 }
             }
@@ -6029,6 +6050,14 @@ internal fun QueueRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
+                TransportIconButton(
+                    icon = Icons.Default.PlayArrow,
+                    contentDescription = "Play ${item.resolvedTitle}",
+                    enabled = onPlay != null,
+                    size = 48.dp,
+                    filled = true,
+                ) { onPlay?.invoke() }
+                Spacer(Modifier.weight(1f))
                 TransportIconButton(
                     icon = Icons.Default.KeyboardArrowUp,
                     contentDescription = "Move up",
@@ -6076,8 +6105,7 @@ internal fun QueueWhenEmptyCard(
         ) {
             MetaText(text = "When the queue runs out")
             MetaText(
-                text = "Stop is the safe answer: waking to an unrelated book is a surprise. " +
-                    "Keep going picks the oldest chapter you have not played. " +
+                text = "Keep going starts the oldest unplayed chapter from your library. " +
                     PreferenceScope.account(true),
                 color = AarisColor.Dim,
             )
@@ -6107,40 +6135,27 @@ private fun DevicesScreen(
 ) {
     val scope = rememberCoroutineScope()
     var devices by remember { mutableStateOf<List<DeviceSession>?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val requests = remember(scope) { ListRequests(scope) }
+    val isLoading = requests.loading
+    val error = requests.error
     // Servers older than the devices endpoints answer 404; that is a missing feature, not a fault.
     var unsupported by remember { mutableStateOf(false) }
-    var isBusy by remember { mutableStateOf(false) }
+    val isBusy = requests.busy
     var confirmRevoke by remember { mutableStateOf<DeviceSession?>(null) }
     var confirmRevokeOthers by remember { mutableStateOf(false) }
 
     fun load() {
-        scope.launch {
-            isLoading = true
-            error = null
-            runCatching { repository.devices() }
-                .onSuccess { loaded ->
-                    unsupported = loaded == null
-                    devices = loaded
-                }
-                .onFailure { error = it.userMessage("Could not load device sessions") }
-            isLoading = false
+        requests.load("Could not load device sessions", { repository.devices() }) { result ->
+            unsupported = result == null
+            devices = result
         }
     }
 
     LaunchedEffect(Unit) { load() }
 
-    /** Run a revoke, then reload — the server decides what survived, so never guess locally. */
     fun revoke(action: suspend () -> Boolean) {
-        scope.launch {
-            isBusy = true
-            error = null
-            runCatching { action() }
-                .onSuccess { supported -> if (!supported) unsupported = true }
-                .onFailure { error = it.userMessage("Could not revoke the session") }
-            isBusy = false
-            load()
+        requests.write("Could not revoke the session", after = ::load) {
+            if (!action()) unsupported = true
         }
     }
 
@@ -6157,14 +6172,7 @@ private fun DevicesScreen(
             // The current session is the one the user is holding, so it leads and is never offered
             // for revocation from here — signing this device out is what Settings > Sign out is for.
             val others = loaded.orEmpty().filterNot { it.isCurrent(session) }
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
+            FeedbackColumn(padding, error, requests::dismiss) {
                 if (unsupported) {
                     SectionHeader(title = "Not available")
                     EmptyCard(
@@ -6175,7 +6183,6 @@ private fun DevicesScreen(
                     if (isLoading) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                     }
-                    error?.let { ErrorLine(it) }
 
                     SectionHeader(title = "This device")
                     val current = loaded.orEmpty().firstOrNull { it.isCurrent(session) }
@@ -6320,29 +6327,6 @@ private fun DeviceDetail(label: String, value: String) {
         Spacer(modifier = Modifier.width(12.dp))
         MetaText(text = value, color = AarisColor.Ink)
     }
-}
-
-/** Confirmation for the two irreversible actions on the devices screen. */
-@Composable
-internal fun ConfirmDialog(
-    title: String,
-    body: String,
-    confirmLabel: String,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = AarisColor.BgRaise,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = { MetaText(text = body, color = AarisColor.Muted) },
-        confirmButton = {
-            Button(onClick = onConfirm) { Text(confirmLabel) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
 }
 
 private fun updateStatusText(state: UpdateState): Pair<String, Boolean>? = when (state) {
@@ -8366,19 +8350,20 @@ internal fun FictionEditScreen(
     onFictionChanged: (FictionSummary) -> Unit,
     onDone: () -> Unit,
     exit: EditorExit,
+    editorSession: SessionState? = null,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val cache = remember { ServiceLocator.libraryCache(context) }
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
-    // Keyed on the fiction rather than on the whole row: an accepted cover upload hands a new
-    // FictionSummary in while the form is still open, and that must not throw away typing.
-    var title by rememberSaveable(fiction.id) { mutableStateOf(fiction.title) }
-    var author by rememberSaveable(fiction.id) { mutableStateOf(fiction.author.orEmpty()) }
-    var description by rememberSaveable(fiction.id) { mutableStateOf(fiction.description.orEmpty()) }
-    var tagText by rememberSaveable(fiction.id) { mutableStateOf(formatFictionTags(fiction.tags)) }
-    var voice by rememberSaveable(fiction.id) { mutableStateOf(fiction.voice.orEmpty()) }
-    var rate by rememberSaveable(fiction.id) { mutableStateOf(fiction.rate.orEmpty()) }
+    val fields = rememberBookEditorFields(fiction.id)
+    val title = fields.read(fiction, BookField.Title)
+    val author = fields.read(fiction, BookField.Author)
+    val description = fields.read(fiction, BookField.Synopsis)
+    val tagText = fields.read(fiction, BookField.Tags)
+    val voice = fields.read(fiction, BookField.Voice)
+    val rate = fields.read(fiction, BookField.Rate)
+    var conflicts by remember(fiction.id) { mutableStateOf(emptyList<BookConflict>()) }
     var voices by remember(fiction.id) { mutableStateOf<List<MobileVoice>?>(null) }
     // The server's own default, for the tag on its row. Null before server 1.6.1.
     var defaultVoice by remember(fiction.id) { mutableStateOf<String?>(null) }
@@ -8488,18 +8473,33 @@ internal fun FictionEditScreen(
         }
     }
 
-    fun save() {
+    fun save(reviewed: List<BookConflict> = emptyList()) {
         val changes = patch ?: return
+        if (isSaving || isUploading) return
+        isSaving = true
+        message = null
         scope.launch {
-            isSaving = true
-            message = null
-            val result = runCatching { repository.updateFiction(fiction.id, changes) }
-                .getOrElse { FictionEditResult.Refused(it.userMessage("Could not save those details.")) }
-            val saved = adopt(result, "Saved.", "This server cannot edit books.")
-            isSaving = false
-            // Only on success: a refusal has to stay on screen with the text that caused it, so it
-            // can be corrected rather than retyped.
-            if (saved) onDone()
+            try {
+                val owner = editorSession ?: repository.currentSession()
+                val latest = repository.fictionForEdit(fiction.id, owner)
+                if (!owner.isSameSession(repository.currentSession())) return@launch
+                val check = fields.check(latest, changes)
+                if (check.conflicts.isNotEmpty() && check.conflicts != reviewed) {
+                    conflicts = check.conflicts
+                    return@launch
+                }
+                val result = check.patch?.let { repository.updateFiction(fiction.id, it, owner) }
+                    ?: FictionEditResult.Saved(latest)
+                if (!owner.isSameSession(repository.currentSession())) return@launch
+                if (adopt(result, "Saved.", "This server cannot edit books.")) onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                isError = true
+                message = e.userMessage("Could not save those details.")
+            } finally {
+                isSaving = false
+            }
         }
     }
 
@@ -8609,7 +8609,7 @@ internal fun FictionEditScreen(
                 MetadataField(
                     label = "Title",
                     value = title,
-                    onValueChange = { title = it },
+                    onValueChange = { fields.change(fiction, BookField.Title, it) },
                     enabled = !isBusy,
                     isOverridden = fiction.isMetadataOverridden(MetadataFieldTitle),
                 )
@@ -8619,7 +8619,7 @@ internal fun FictionEditScreen(
                 MetadataField(
                     label = "Author",
                     value = author,
-                    onValueChange = { author = it },
+                    onValueChange = { fields.change(fiction, BookField.Author, it) },
                     enabled = !isBusy,
                     isOverridden = fiction.isMetadataOverridden(MetadataFieldAuthor),
                     supporting = "Leave it empty to clear it.",
@@ -8627,7 +8627,7 @@ internal fun FictionEditScreen(
                 MetadataField(
                     label = "Synopsis",
                     value = description,
-                    onValueChange = { description = it },
+                    onValueChange = { fields.change(fiction, BookField.Synopsis, it) },
                     enabled = !isBusy && editsEverything,
                     isOverridden = fiction.isMetadataOverridden(MetadataFieldDescription),
                     singleLine = false,
@@ -8637,7 +8637,7 @@ internal fun FictionEditScreen(
                 MetadataField(
                     label = "Tags",
                     value = tagText,
-                    onValueChange = { tagText = it },
+                    onValueChange = { fields.change(fiction, BookField.Tags, it) },
                     enabled = !isBusy && editsEverything,
                     isOverridden = fiction.isMetadataOverridden(MetadataFieldTags),
                     supporting = "Separated by commas. Up to 50, and duplicates are dropped.",
@@ -8697,7 +8697,7 @@ internal fun FictionEditScreen(
                     MetadataField(
                         label = "Rate",
                         value = rate,
-                        onValueChange = { rate = it },
+                        onValueChange = { fields.change(fiction, BookField.Rate, it) },
                         enabled = !isBusy,
                         supporting = "The synthesis rate for chapters converted from now on, for " +
                             "example +0%, +25% or -10%.",
@@ -8713,7 +8713,7 @@ internal fun FictionEditScreen(
         }
 
         Button(
-            onClick = ::save,
+            onClick = { save() },
             // Nothing changed means nothing to send: a PATCH carrying an untouched field would
             // freeze it against the source for no reason at all.
             enabled = !isBusy && patch != null && draft.hasUsableTitle && changedRateProblem == null,
@@ -8777,6 +8777,20 @@ internal fun FictionEditScreen(
         )
     }
 
+    if (conflicts.isNotEmpty()) {
+        ConfirmDialog(
+            title = "Book details changed",
+            body = conflicts.warning(),
+            confirmLabel = "Use my edits",
+            onDismiss = { conflicts = emptyList() },
+            onConfirm = {
+                val reviewed = conflicts
+                conflicts = emptyList()
+                save(reviewed)
+            },
+        )
+    }
+
     if (confirmRevert) {
         ConfirmDialog(
             title = "Use source values?",
@@ -8806,7 +8820,7 @@ internal fun FictionEditScreen(
                 voices = loaded,
                 current = voice,
                 onSelect = {
-                    voice = it
+                    fields.change(fiction, BookField.Voice, it)
                     showVoicePicker = false
                 },
                 onDismiss = { showVoicePicker = false },
@@ -9535,9 +9549,8 @@ internal fun SettingsItem(label: String, value: String) {
  * What TalkBack says for the scrubber (#351). Without it the slider was read as a bare "37
  * percent", and a swipe moved it by Compose's default 5% — two minutes of a forty-minute chapter.
  *
- * The name and a time-based state replace the percentage; the range info's step count makes one
- * swipe equal one skip interval, the same distance the transport buttons move; and the custom
- * actions offer those two buttons from the slider itself, so they are a menu away without leaving it.
+ * The named actions and directional changes both call the transport controls. Android derives
+ * the increment from the range, so convert that increment to an actual skip when necessary.
  * Applied outside the slider's own semantics so these values are the ones that win.
  */
 internal fun Modifier.seekSliderSemantics(
@@ -9546,6 +9559,7 @@ internal fun Modifier.seekSliderSemantics(
     skipIntervalMs: Long,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
+    onSeek: (Long) -> Unit,
     bufferedPercentage: Int = 0,
 ): Modifier = semantics {
     contentDescription = "Position"
@@ -9559,6 +9573,32 @@ internal fun Modifier.seekSliderSemantics(
         range = 0f..durationMs.toFloat(),
         steps = steps,
     )
+    // Android adjusts by an equal fraction of the full range. That fraction cannot express
+    // an exact skip on a 59- or 89-second recording. Route those gestures through the same
+    // clamped controls as the buttons. The slider's pointer drag stays continuous.
+    if (skipIntervalMs > 0) setProgress { requested ->
+        val current = position.toFloat()
+        val limit = durationMs.toFloat()
+        val target = requested.coerceIn(0f, limit)
+        val increment = if (steps == 0) limit / 20f else limit / (steps + 1f)
+        // Accept an endpoint Android has already clamped. A distinct absolute seek, e.g.
+        // an accessibility service explicitly setting 75%, should still reach that point.
+        when {
+            !requested.isFinite() || target == current -> false
+            kotlin.math.abs(target - (current + increment).coerceAtMost(limit)) < 1f -> {
+                onSkipForward()
+                true
+            }
+            kotlin.math.abs(target - (current - increment).coerceAtLeast(0f)) < 1f -> {
+                onSkipBack()
+                true
+            }
+            else -> {
+                onSeek(target.toLong().coerceIn(0, durationMs))
+                true
+            }
+        }
+    }
     val interval = formatSkipInterval(skipIntervalMs)
     customActions = listOf(
         CustomAccessibilityAction("Back $interval") { onSkipBack(); true },

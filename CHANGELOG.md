@@ -9,6 +9,8 @@ Notable changes to the TTSRoad Android client.
 - Browse keeps books you marked DNF or Never again out of All, Following and search results.
   Open **Stopped** to see either list. Pick a book back up to return it to your shelf.
   Books you simply unfollow still appear in All. (#597)
+- Up Next and Keep going start the next book at its saved position. If the server reply is
+  lost, the app warns you and avoids removing a second chapter. (#599)
 
 ## 1.0.0 — 2026-12-30
 

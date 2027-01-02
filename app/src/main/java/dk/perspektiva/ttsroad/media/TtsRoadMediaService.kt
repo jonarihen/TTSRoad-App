@@ -31,7 +31,6 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
-import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
@@ -40,7 +39,6 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dk.perspektiva.ttsroad.MainActivity
-import dk.perspektiva.ttsroad.notificationSessionKey
 import dk.perspektiva.ttsroad.core.AudioAuthSnapshot
 import dk.perspektiva.ttsroad.core.audioAuthSnapshot
 import dk.perspektiva.ttsroad.core.ServerUrls
@@ -48,6 +46,7 @@ import dk.perspektiva.ttsroad.core.ServiceLocator
 import dk.perspektiva.ttsroad.data.BookmarkKindAuto
 import dk.perspektiva.ttsroad.data.ChapterSkips
 import dk.perspektiva.ttsroad.data.ChapterSummary
+import dk.perspektiva.ttsroad.download.ChapterDownload
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.LibraryResponse
 import dk.perspektiva.ttsroad.data.UnsentPosition
@@ -56,6 +55,8 @@ import dk.perspektiva.ttsroad.data.withUnsent
 import dk.perspektiva.ttsroad.data.withLocalListening
 import dk.perspektiva.ttsroad.data.withLatestPlaybackFrom
 import dk.perspektiva.ttsroad.data.withSavedLibrary
+import dk.perspektiva.ttsroad.data.withoutFiction
+import dk.perspektiva.ttsroad.notificationSessionKey
 import dk.perspektiva.ttsroad.player.localListeningPositions
 import dk.perspektiva.ttsroad.data.ChapterListStore
 import dk.perspektiva.ttsroad.data.LibrarySnapshotStore
@@ -85,13 +86,14 @@ import dk.perspektiva.ttsroad.player.historyAccountKey
 import dk.perspektiva.ttsroad.player.historyAccountKeys
 import dk.perspektiva.ttsroad.player.NetworkReturnWatcher
 import dk.perspektiva.ttsroad.player.TransientPlaybackRetry
+import dk.perspektiva.ttsroad.player.PendingProgress
 import dk.perspektiva.ttsroad.player.PendingProgressStore
 import dk.perspektiva.ttsroad.player.OwnerProgressFlush
 import dk.perspektiva.ttsroad.player.adSkipTarget
 import dk.perspektiva.ttsroad.player.PlaybackFailure
 import dk.perspektiva.ttsroad.player.PlaybackHistoryStore
-import dk.perspektiva.ttsroad.player.PlayedThreshold
 import dk.perspektiva.ttsroad.player.OtherDeviceWatch
+import dk.perspektiva.ttsroad.player.ProgressFlushResult
 import dk.perspektiva.ttsroad.player.ProgressSync
 import dk.perspektiva.ttsroad.player.ShakeDetector
 import dk.perspektiva.ttsroad.player.vibrateExtended
@@ -102,6 +104,7 @@ import dk.perspektiva.ttsroad.widget.NowPlayingStore
 import dk.perspektiva.ttsroad.widget.NowPlayingWidget
 import dk.perspektiva.ttsroad.widget.WidgetRedrawKey
 import dk.perspektiva.ttsroad.widget.nowPlayingSnapshotOf
+import dk.perspektiva.ttsroad.widget.observedPositionTime
 import dk.perspektiva.ttsroad.widget.widgetRedrawKey
 import dk.perspektiva.ttsroad.player.ServerBreadcrumbIntervalMs
 import dk.perspektiva.ttsroad.player.breadcrumbsToPrune
@@ -109,7 +112,6 @@ import dk.perspektiva.ttsroad.player.shouldWriteBreadcrumb
 import dk.perspektiva.ttsroad.player.classifyPlaybackError
 import dk.perspektiva.ttsroad.player.retryDelayMs
 import dk.perspektiva.ttsroad.player.skipTargetMs
-import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -129,6 +131,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Media3 marks much of its session and data-source surface @UnstableApi. The whole class works
@@ -186,9 +190,11 @@ class TtsRoadMediaService : MediaLibraryService() {
     // set of attempts rather than giving up immediately.
     private var retryJob: Job? = null
 
-    // The save launched by a pause. Teardown cancels the scope, so if this is still running then,
-    // onDestroy records the position itself (#449).
-    private var pauseSave: Job? = null
+    // A seek can immediately follow a pause. Keep disk writes in observation order, without
+    // holding this lock over a network call. Retire each observation once history has it too.
+    private val recording = Mutex()
+    private lateinit var localRecording: PlaybackRecording
+    private val unrecorded = mutableListOf<ProgressObservation>()
     private val otherDeviceWatch = OtherDeviceWatch()
     /** Set when this device paused because another took over: the save that pause triggers is skipped (#526). */
     private var yieldedToOtherDevice = false
@@ -275,8 +281,9 @@ class TtsRoadMediaService : MediaLibraryService() {
         preferences = ServiceLocator.playbackPreferences(this)
         downloadPreferences = ServiceLocator.downloadPreferences(this)
         pendingProgress = ServiceLocator.pendingProgress(this)
+        localRecording = PlaybackRecording(pendingProgress, ServiceLocator.playedMarks)
         progressSync = ServiceLocator.progressSync(this)
-        nowPlayingStore = NowPlayingStore(this)
+        nowPlayingStore = ServiceLocator.nowPlayingStore(this)
         librarySnapshots = LibrarySnapshotStore(this)
         chapterLists = ChapterListStore(this)
         // When the app's own discovery for the signed-in server succeeds (after a sign-in, or once
@@ -299,11 +306,6 @@ class TtsRoadMediaService : MediaLibraryService() {
                 }
                 val previousAuth = audioAuth
                 noteOwner = historyAccountKey(state)
-                audioAuth = state.audioAuthSnapshot()
-                // A different account on another server or on the same one: the queue, and every
-                // chapter id in it, belongs to the previous account and must not keep playing (or
-                // saving progress) on the new account's token.
-                if (::player.isInitialized) discardCrossServerPlayback(player, previousAuth, audioAuth)
                 // Account state and the snapshot are separate files. Remove the latter explicitly
                 // on sign-out so a later process can never show the previous account's book, even
                 // for the instant before its DataStore read finishes.
@@ -313,6 +315,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                     null
                 }
                 if (sessionIdentity != lastSessionIdentity) {
+                    if (state.isLoggedIn) serviceScope.launch { repository.ensureCurrentCapabilities() }
                     if (::transientRetry.isInitialized) transientRetry.reset()
                     lastSessionIdentity = sessionIdentity
                     librarySessionGeneration++
@@ -329,6 +332,10 @@ class TtsRoadMediaService : MediaLibraryService() {
                         browserCallback.retractSearches(session)
                     }
                 }
+                // Publishing releases car requests on the immediate Main dispatcher. Finish
+                // the identity change first, so even the first request sees the right library.
+                audioAuth = state.audioAuthSnapshot()
+                if (::player.isInitialized) discardCrossServerPlayback(player, previousAuth, audioAuth)
                 if (!state.isLoggedIn) {
                     if (::player.isInitialized) stopSignedOutPlayback(player)
                     // Ordered against the publishes: a tick captured just before the sign-out must
@@ -415,7 +422,13 @@ class TtsRoadMediaService : MediaLibraryService() {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (!isPlaying) {
-                        pauseSave = serviceScope.launch { saveCurrentProgress(queueEnded = false, flushHistory = true) }
+                        if (yieldedToOtherDevice) {
+                            // This pause acknowledges a newer remote position. It is not a new local one.
+                            yieldedToOtherDevice = false
+                            serviceScope.launch { publishNowPlaying(forcePlaying = false) }
+                        } else {
+                            serviceScope.launch { saveCurrentProgress(queueEnded = false, flushHistory = true) }
+                        }
                     } else {
                         otherDeviceWatch.reset()
                         yieldedToOtherDevice = false
@@ -475,13 +488,29 @@ class TtsRoadMediaService : MediaLibraryService() {
                 response.chapters.mapNotNull { TtsRoadMediaItems.chapter(it, response.fiction, url) }
                     .map { withAudioAccount(it, account) }
             },
-            advance = {
-                val account = audioAuth.account
-                val response = repository.advanceQueue()
-                if (response?.status == QueueStatusPlaying) {
-                    response.item?.let { TtsRoadMediaItems.queueItem(it, serverUrl()) }
-                        ?.let { withAudioAccount(it, account) }
-                } else null
+            advance = advance@{
+                val origin = audioAuth
+                val account = origin.account
+                val owner = tokenStore.current()
+                if (!owner.isLoggedIn || owner.audioAuthSnapshot() != origin) return@advance null
+                // A short book can finish before the first discovery after a car-only start.
+                withTimeoutOrNull(ResumeDeadlineMs) { repository.ensureCurrentCapabilities() }
+                if (audioAuth != origin) return@advance null
+                val response = repository.advanceQueue(owner)
+                when (response?.status) {
+                    null, "empty" -> null
+                    QueueStatusPlaying -> {
+                        val item = requireNotNull(response.item)
+                        require(item.chapterId > 0 && item.fictionId > 0)
+                        withAudioAccount(requireNotNull(TtsRoadMediaItems.queueItem(item, serverUrl())), account)
+                    }
+                    else -> error("Unexpected queue advance response")
+                }
+            },
+            onAdvanceFailed = {
+                val message = "Couldn’t start the next chapter. Check Up Next before playing another."
+                publishPlaybackFeedback(message)
+                session.sendError(SessionError(SessionError.ERROR_IO, message))
             },
             allowContinuation = {
                 tickSleepTimer()
@@ -500,6 +529,9 @@ class TtsRoadMediaService : MediaLibraryService() {
                 serviceScope.launch {
                     repository.recoverDiscovery()
                     if (repository.currentCapabilitiesResolved.value && repository.currentSession().isLoggedIn) {
+                        if (::session.isInitialized) {
+                            notifyBrowseTreeChanged(session, lastLibrary?.fictions?.map { it.id }.orEmpty())
+                        }
                         ServiceLocator.libraryCache(applicationContext).refreshAfterReconnect()
                         // Next is available again, but an offline stop remains paused.
                         if (player.offlineStopMessage() != null) growingQueue.refresh()
@@ -524,6 +556,11 @@ class TtsRoadMediaService : MediaLibraryService() {
                 ),
             )
             .build()
+        serviceScope.launch {
+            repository.currentCapabilities.map { it.queue }.distinctUntilChanged().collect {
+                session.notifyChildrenChanged(TtsRoadMediaIds.Root, Int.MAX_VALUE, null)
+            }
+        }
         // The overflow buttons depend on what the server can hold, and that is not known when the
         // session is built — discovery is asynchronous, and a start from the car runs with no UI to
         // have done it. Republishing the buttons when the answer arrives is what makes each one
@@ -558,15 +595,17 @@ class TtsRoadMediaService : MediaLibraryService() {
     override fun onDestroy() {
         networkWatcher?.stop()
         transientRetry.reset()
-        val pauseSaveInFlight = pauseSave?.isActive == true
         serviceScope.cancel()
         runBlocking {
-            // The cancel above kills any save still in flight. Queue the position locally; the next
-            // start's flush sends it.
-            recordProgressForTeardown(player, pauseSaveInFlight) { item, position, duration ->
-                recordPendingProgress(item, position, duration, queueEnded = false)
+            localRecording.finish(
+                player, unrecorded, tokenStore, preferences,
+                boundQueueSession?.let(::historyAccountKey) ?: noteOwner,
+                ServiceLocator.playbackHistory(this@TtsRoadMediaService),
+                sleepTimerProgress::deferPlayedMark,
+            ) { observation, entry ->
+                applyRecordedProgress(observation, entry, paused = false)
+                recordHistory(observation.item, observation.position, entry.pending.recordedAtMillis)
             }
-            flushHistoryForTeardown(player, ServiceLocator.playbackHistory(this@TtsRoadMediaService), ::recordHistory)
         }
         shakeDetector?.stop()
         sleepTimer.cancel()
@@ -1089,7 +1128,7 @@ class TtsRoadMediaService : MediaLibraryService() {
      * queue is cleared, retain the last chapter but mark it stopped so the useful "last heard"
      * state does not collapse into "nothing played".
      */
-    private suspend fun publishNowPlaying(forcePlaying: Boolean?) {
+    private suspend fun publishNowPlaying(forcePlaying: Boolean?, saved: PendingProgress? = null) {
         val now = System.currentTimeMillis()
         // Both the player read and the place in the order are taken here, before anything suspends:
         // Media3 requires the application thread, and a generation claimed after the hop would
@@ -1098,7 +1137,12 @@ class TtsRoadMediaService : MediaLibraryService() {
             player = player,
             isPlaying = forcePlaying ?: player.isPlaying,
             updatedAt = now,
-        )?.copy(ownerKey = noteOwner.takeIf { player.currentMediaItem?.let { item -> audioItemBelongsToAuth(item, audioAuth) } == true })
+        )?.let { snapshot ->
+            snapshot.copy(
+                ownerKey = noteOwner.takeIf { player.currentMediaItem?.let { item -> audioItemBelongsToAuth(item, audioAuth) } == true },
+                positionRecordedAt = snapshot.observedPositionTime(saved),
+            )
+        }
         val generation = nowPlayingStore.nextGeneration()
         // The note is cheap and is written every time; a launcher redraw decodes a cover and wakes
         // the home screen, so it only happens when something it would show has changed (#338).
@@ -1111,10 +1155,10 @@ class TtsRoadMediaService : MediaLibraryService() {
         if (visibleChange) runCatching { NowPlayingWidget().updateAll(this) }
     }
 
-    private fun recordHistory(mediaItem: MediaItem, position: Long) {
+    private fun recordHistory(mediaItem: MediaItem, position: Long, timestamp: Long = System.currentTimeMillis()) {
         val extras = mediaItem.mediaMetadata.extras
         ServiceLocator.playbackHistory(this).record(
-            timestamp = System.currentTimeMillis(),
+            timestamp = timestamp,
             mediaId = mediaItem.mediaId,
             fictionId = extras?.getInt("fiction_id") ?: 0,
             chapterId = extras?.getInt("chapter_id") ?: 0,
@@ -1144,32 +1188,45 @@ class TtsRoadMediaService : MediaLibraryService() {
     ) {
         val observedAt = System.currentTimeMillis()
         val deferPlayedMark = sleepTimerProgress.deferPlayedMark(mediaItem)
+        val observation = ProgressObservation(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt, player.isPlaying)
         suspend fun ownsProgress(): Boolean = ownsProgress(mediaItem, tokenStore.current())
-        if (!ownsProgress()) return
         val extras = mediaItem.mediaMetadata.extras
         val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 }
         val chapterId = extras?.getInt("chapter_id")?.takeIf { it > 0 }
 
-        // Record a wall-clock → position snapshot so the user can jump back to where they fell
-        // asleep. Done here because this runs on the 15s tick, on pause, and at chapter end. The
-        // fiction/chapter ids let "jump back" reload the fiction even after playback has stopped.
-        recordHistory(mediaItem, position)
-        if (flushHistory) ServiceLocator.playbackHistory(this).flush()
-
-        // The home-screen widget reads a note rather than a player, because the launcher draws it
-        // in a process where this one is usually dead (#150). Written from here so it rides the
-        // same 15s tick, pause and chapter-end path that already exists — no second ticker.
-        publishNowPlaying(forcePlaying = null)
-
-        if (fictionId == null || chapterId == null) return
-        // The pause that yielded to another device: this position is the one it superseded (#526).
-        if (yieldedToOtherDevice) {
-            yieldedToOtherDevice = false
-            return
+        unrecorded += observation
+        val recorded = recording.withLock {
+            val entry = if (ownsProgress()) recordPendingProgress(observation) else null
+            val owned = ownsProgress()
+            unrecorded.remove(observation)
+            if (!owned) return@withLock null
+            // Equal-clock writes can be separated by one millisecond in the pending store.
+            // Jump back must match the exact observation that reached the server.
+            recordHistory(mediaItem, position, entry?.pending?.recordedAtMillis ?: observedAt)
+            if (flushHistory) ServiceLocator.playbackHistory(this).flush()
+            entry?.pending
         }
-        if (!recordPendingProgress(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt)) return
         if (!ownsProgress()) return
+        publishNowPlaying(forcePlaying = null, saved = recorded)
+        if (recorded == null || fictionId == null || chapterId == null || !ownsProgress()) return
+        val owner = tokenStore.current()
+        if (!this.ownsProgress(mediaItem, owner)) return
         val flushed = progressSync.flush()
+        if (!ownsProgress()) return
+        handleOtherDevice(flushed, owner, fictionId)
+        if (!ownsProgress()) return
+        writeBreadcrumb(chapterId = chapterId, positionMs = position)
+        if (ownsProgress() && player.currentMediaItem?.mediaId == mediaItem.mediaId) {
+            moveKeepAheadWindow(fictionId = fictionId, chapterId = chapterId)
+        }
+    }
+
+    private suspend fun handleOtherDevice(flushed: ProgressFlushResult, owner: SessionState, expected: Int? = null) {
+        if (flushed.otherDevices.isEmpty() || !owner.isSameSession(tokenStore.current())) return
+        val item = player.currentMediaItem ?: return
+        if (!ownsProgress(item, owner)) return
+        val fictionId = item.mediaMetadata.extras?.getInt("fiction_id")?.takeIf { it > 0 } ?: return
+        if (expected != null && fictionId != expected) return
         if (fictionId in flushed.otherDevices) {
             val other = flushed.otherDevices[fictionId]
             if (otherDeviceWatch.shouldPause(fictionId, other) && player.isPlaying) {
@@ -1178,9 +1235,23 @@ class TtsRoadMediaService : MediaLibraryService() {
                 publishPlaybackFeedback("Paused: now playing on ${other?.device?.ifBlank { null } ?: "another device"}.")
             }
         }
+    }
 
-        writeBreadcrumb(chapterId = chapterId, positionMs = position)
-        moveKeepAheadWindow(fictionId = fictionId, chapterId = chapterId)
+    private suspend fun prepareBackup(ticket: String?): SessionResult {
+        val owner = progressSync.backupOwner(ticket) ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        if (!owner.isSameSession(tokenStore.current())) return SessionResult(SessionError.ERROR_INVALID_STATE)
+        val current = player.currentMediaItem
+        // Capture live audio between progress ticks. Reposting a settled pause could undo a
+        // newer remote seek, so an idle player only drains what the service already recorded.
+        if (current != null && player.isPlaying && ownsProgress(current, owner)) {
+            saveCurrentProgress(queueEnded = false)
+        } else {
+            // Wait for a pause or seek that started recording just before this request.
+            recording.withLock { }
+            val result = progressSync.flushForBackup(owner)
+            handleOtherDevice(result, owner)
+        }
+        return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
     /**
@@ -1206,81 +1277,69 @@ class TtsRoadMediaService : MediaLibraryService() {
         return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
-    private fun ownsProgress(mediaItem: MediaItem, current: SessionState): Boolean {
-        val itemSession = mediaItem.mediaMetadata.extras?.getString("queue_session_key")
-        return audioItemBelongsToSession(mediaItem, current) &&
-            (itemSession == null || notificationSessionKey(current) == itemSession)
+    /** Invalidate the car's shelf too, including any search or library request still in flight. */
+    private suspend fun fictionDeleted(sessionPlayer: Player, args: Bundle): SessionResult {
+        val id = args.getInt("fiction_id")
+        if (id <= 0) return SessionResult(SessionError.ERROR_BAD_VALUE)
+        val current = tokenStore.current()
+        if (!current.isLoggedIn || args.getString("owner") != notificationSessionKey(current)) {
+            return SessionResult(SessionError.ERROR_INVALID_STATE)
+        }
+        librarySessionGeneration++
+        searchCacheGeneration++
+        lastLibrary = lastLibrary?.withoutFiction(id)
+        lastLibraryCursor = null
+        browserCallback.retractSearches(session)
+        notifyBrowseTreeChanged(session, listOf(id))
+
+        clearDeletedFiction(sessionPlayer, id) { ownsProgress(it, current) }
+        if (sessionPlayer.currentMediaItem == null) {
+            // Reserve the place after all stop events. Normal stop keeps a "last heard" note.
+            val generation = nowPlayingStore.nextGeneration()
+            lastWidgetRedraw = null
+            withContext(Dispatchers.IO) {
+                nowPlayingStore.removeFictionAt(generation, id, historyAccountKeys(current))
+            }
+            runCatching { NowPlayingWidget().updateAll(this) }
+        } else {
+            // An unrelated book may have started while DELETE was in flight.
+            publishNowPlaying(forcePlaying = null)
+        }
+        return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
-    /**
-     * Queue [mediaItem]'s position in [pendingProgress] for the current account, if it owns the
-     * item. Returns false when nothing was queued.
-     */
-    private suspend fun recordPendingProgress(
-        mediaItem: MediaItem,
-        position: Long,
-        duration: Long?,
-        queueEnded: Boolean,
-        deferPlayedMark: Boolean = sleepTimerProgress.deferPlayedMark(mediaItem),
-        observedAt: Long = System.currentTimeMillis(),
-    ): Boolean {
-        val extras = mediaItem.mediaMetadata.extras
-        val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 } ?: return false
-        val chapterId = extras.getInt("chapter_id").takeIf { it > 0 } ?: return false
-        // The account's `auto_mark_played`. The web player has honoured it since it was introduced
-        // and this client did not, marking past 96% regardless — and because the phone writes
-        // is_played to the same rows the browser reads, unticking the box in a browser was being
-        // overridden by the device doing most of the listening (#119).
-        //
-        // And sticky, like the web player: the server stores is_played exactly as sent, so replaying
-        // a finished chapter would otherwise un-mark it on the first tick (#325).
-        val isPlayed = ServiceLocator.playedMarks.resolve(
-            chapterId = chapterId,
-            loadedAsPlayed = extras?.getInt(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS, -1) ==
-                MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED,
-            thresholdReached = PlayedThreshold.reached(
-                positionMs = position,
-                durationMs = duration,
-                autoMarkEnabled = preferences.current().autoMarkPlayed,
-                queueEnded = queueEnded,
-                deferForSleepTimer = deferPlayedMark,
-            ),
-        )
+    private fun ownsProgress(mediaItem: MediaItem, current: SessionState): Boolean = mediaItem.progressBelongsTo(current)
 
-        // Queue first, then try to send. The write used to be a bare `runCatching` around the post,
-        // so a position recorded with no connection was simply lost — and the next successful write
-        // carried an unstamped position the server could not order against one reached in the
-        // browser meanwhile, and so overwrote it. The queue is what makes the position survive
-        // being offline, and the stamp is what lets the server decide who is actually newer.
+    private suspend fun recordPendingProgress(observation: ProgressObservation): RecordedProgress? {
+        val autoMark = preferences.current().autoMarkPlayed
         val recorded = withContext(Dispatchers.IO) {
-            // The owner is the session the check passed against, so the entry can only ever be
-            // sent as that account (see PendingProgress.ownedBy).
             val owner = tokenStore.current()
-            if (!ownsProgress(mediaItem, owner)) return@withContext false
-            pendingProgress.record(
-                fictionId = fictionId,
-                chapterId = chapterId,
-                positionSeconds = position / 1000.0,
-                isPlayed = isPlayed,
-                owner = owner,
-                observedAtMillis = observedAt,
-            )
-            true
-        }
+            // Reading preferences can span a sign-out. Serialize both the process-wide mark
+            // and its durable observation with session changes so neither crosses accounts.
+            tokenStore.withCurrentSession(owner) {
+                localRecording.record(observation, owner, autoMark)
+            }
+        } ?: return null
         // The disk write can outlive a sign-out. Recheck before updating the foreground library.
-        if (recorded && ownsProgress(mediaItem, tokenStore.current())) {
-            // The chapter list a screen has open follows the player as it saves, offline too, rather
-            // than keeping the positions it was fetched with until the next pull (#562).
-            ServiceLocator.libraryCache(applicationContext).applyProgress(
-                fictionId = fictionId,
-                chapterId = chapterId,
-                positionSeconds = position / 1000.0,
-                played = isPlayed,
-                listenedAt = Instant.ofEpochMilli(observedAt).toString(),
-                playingChapter = mediaItem.playingChapter(fictionId, chapterId, duration),
-            )
+        if (ownsProgress(observation.item, tokenStore.current())) {
+            val paused = !observation.completed && !player.playWhenReady &&
+                player.currentMediaItem?.mediaId == observation.item.mediaId
+            applyRecordedProgress(observation, recorded, paused)
         }
         return recorded
+    }
+
+    private fun applyRecordedProgress(observation: ProgressObservation, recorded: RecordedProgress, paused: Boolean) {
+        val pending = recorded.pending
+        ServiceLocator.libraryCache(applicationContext).applyProgress(
+            fictionId = pending.fictionId,
+            chapterId = pending.chapterId,
+            positionSeconds = pending.positionSeconds,
+            played = pending.isPlayed,
+            listenedAt = pending.clientUpdatedAt,
+            playingChapter = observation.item.playingChapter(pending.fictionId, pending.chapterId, observation.duration),
+            paused = paused,
+        )
     }
 
     /**
@@ -1360,17 +1419,9 @@ class TtsRoadMediaService : MediaLibraryService() {
 
     private suspend fun serverUrl(): String = tokenStore.current().serverUrl
 
-    private suspend fun library(): LibraryResponse? {
-        // Android Auto can start the service in a fresh process without MainActivity having run
-        // capability discovery. Do it here once so the car benefits from delta sync too.
-        // Only needed for a delta, and a fresh process has no baseline to be sparse against, so
-        // skipping it keeps a round trip off the cold-start resume path (#483).
-        if (lastLibrary != null && lastLibraryCursor != null &&
-            repository.currentCapabilities.value.advertised.isEmpty()
-        ) {
-            repository.refreshCurrentCapabilities()
-        }
+    private suspend fun library(allowSaved: Boolean = true): LibraryResponse? {
         val session = librarySessionGeneration
+        val snapshotGeneration = LibrarySnapshotStore.removalGeneration
         val previous = lastLibrary
         val cursor = lastLibraryCursor
         var nextCursor = cursor
@@ -1404,13 +1455,19 @@ class TtsRoadMediaService : MediaLibraryService() {
             lastLibraryCursor = nextCursor
             if (changed) {
                 val key = historyAccountKey(tokenStore.current())
-                withContext(Dispatchers.IO) { librarySnapshots.write(key, loaded) }
+                withContext(Dispatchers.IO) {
+                    librarySnapshots.writeAfterRefresh(key, loaded, snapshotGeneration)
+                }
             }
-        } else {
+        } else if (allowSaved) {
             savedLibrary()
+        } else {
+            return null
         }
         val result = loaded ?: lastLibrary ?: return null
-        return libraryWithLocalProgress(result, offline = loaded == null).takeIf { sessionStillCurrent(session) }
+        val merged = libraryWithLocalProgress(result, offline = loaded == null)
+        val available = if (loaded == null) merged.playableOffline(currentDownloads()) else merged
+        return available.takeIf { sessionStillCurrent(session) }
     }
 
     private suspend fun localPositions(offline: Boolean): List<UnsentPosition> {
@@ -1475,8 +1532,14 @@ class TtsRoadMediaService : MediaLibraryService() {
         return chaptersOrSaved(
             allowSaved = allowSaved,
             fetch = {
-                runCatching { repository.chapters(fictionId = fictionId, playableOnly = true) }.getOrNull()
-                    ?.also { response ->
+                runCatching { repository.chapters(fictionId = fictionId, playableOnly = true) }
+                    .getOrElse { failure ->
+                        if (failure is kotlinx.coroutines.CancellationException) throw failure
+                        if (!allowSaved && failure.bookUnavailable()) {
+                            throw selectionFailure("This book is no longer available. Choose another book.")
+                        }
+                        null
+                    }?.also { response ->
                         // A sign-out mid-fetch has already cleared the store; writing now would recreate it.
                         if (sessionStillCurrent(generation)) {
                             withContext(Dispatchers.IO) {
@@ -1491,32 +1554,27 @@ class TtsRoadMediaService : MediaLibraryService() {
         )
     }
 
-    private suspend fun playbackBook(fictionId: Int, allowSaved: Boolean = true): PlaybackBook? {
-        val live = fictionChapters(fictionId, allowSaved = false)
-        val (fiction, raw) = live ?: if (allowSaved) savedChapters(fictionId) ?: return null else return null
-        val library = if (live == null) savedLibrary() else lastLibrary
+    private suspend fun playbackBook(fictionId: Int, offline: Boolean): PlaybackBook? {
+        val (fiction, raw) = if (offline) savedChapters(fictionId) ?: return null
+            else fictionChapters(fictionId, allowSaved = false) ?: return null
+        val library = if (offline) savedLibrary() else lastLibrary
         return PlaybackBook(
             fiction,
             raw,
-            localPositions(offline = live == null),
+            localPositions(offline),
             library?.continueListening?.firstOrNull { it.resolvedFictionId == fictionId },
-            offline = live == null,
+            offline = offline,
         )
     }
 
-    /**
-     * Expand a single chapter selection (e.g. tapping a chapter in the Android Auto browse tree)
-     * into its whole fiction, so the car gets the same next/previous and auto-advance behaviour as
-     * the in-app player. Returns null if the fiction can't be loaded, so the caller can fall back
-     * to playing just the selected item.
-     */
+    /** Expand from the chosen source. The offline fallback must never make another HTTP call. */
     private suspend fun buildFictionQueue(
         fictionId: Int,
         startChapterId: Int?,
-        session: Long = librarySessionGeneration,
-        allowSaved: Boolean = true,
+        session: Long,
+        offline: Boolean,
     ): MediaSession.MediaItemsWithStartPosition? {
-        val book = playbackBook(fictionId, allowSaved) ?: return null
+        val book = playbackBook(fictionId, offline) ?: return null
         val fiction = book.fiction
         val chapters = book.chapters
         val serverUrl = serverUrl()
@@ -1532,10 +1590,8 @@ class TtsRoadMediaService : MediaLibraryService() {
         val built = chapters.mapNotNull { chapter ->
             TtsRoadMediaItems.chapter(chapter, fiction, serverUrl)?.let { chapter to it }
         }
-        if (built.isEmpty()) return null
-
         val startIndex = built.indexOfFirst { it.first.resolvedChapterId == resolvedStart }
-        if (startIndex < 0) return null
+        if (startIndex < 0) throw selectionFailure("This chapter is no longer available. Choose another chapter.")
         val startPositionMs = built[startIndex].first.startPositionSeconds
             .takeIf { it > 0.0 }
             ?.let { (it * 1000).toLong() }
@@ -1548,33 +1604,38 @@ class TtsRoadMediaService : MediaLibraryService() {
         )
     }
 
-    /**
-     * Resolve a spoken query to a fiction and return its queue positioned at the resume point.
-     *
-     * Deliberately refuses a weak match: starting an unrelated book because a misheard query
-     * happened to share a tag is worse, while driving, than the request simply not working.
-     */
-    private suspend fun queueForSpokenQuery(
-        query: String,
+    /** Both the library and the chapter lookup share the same deadline. */
+    private suspend fun selectedQueue(
+        target: CarSelection,
+        generation: Long,
     ): MediaSession.MediaItemsWithStartPosition? {
-        val session = librarySessionGeneration
-        val library = library() ?: return null
-        val fiction = resolveSpokenFiction(library.fictions, query) ?: return null
-        return buildFictionQueue(fiction.id, resumeChapterId(library, fiction.id).takeIf { it > 0 }, session)
+        var selectedBook = target.fictionId
+        var selectedChapter = target.chapterId
+        suspend fun resolve(offline: Boolean): MediaSession.MediaItemsWithStartPosition? {
+            if (!sessionStillCurrent(generation)) return null
+            if (selectedBook == null) {
+                val library = (if (offline) savedLibrary() else library(allowSaved = false)) ?: return null
+                if (target.query != null) {
+                    val fiction = resolveSpokenFiction(library.fictions, target.query)
+                        ?: throw selectionFailure("No single match. Choose a book from the search results.")
+                    selectedBook = fiction.id
+                    if (!offline) selectedChapter = library.continueListening
+                        .firstOrNull { it.resolvedFictionId == fiction.id }?.resolvedChapterId
+                } else {
+                    val id = target.chapterId ?: return null
+                    selectedBook = (library.continueListening + library.recentChapters)
+                        .firstOrNull { it.resolvedChapterId == id }?.resolvedFictionId?.takeIf { it > 0 }
+                        ?: if (offline) currentDownloads()[TtsRoadMediaIds.chapter(id)]
+                            ?.fictionId?.takeIf { it > 0 } else null
+                }
+            }
+            val id = selectedBook ?: return null
+            if (!sessionStillCurrent(generation)) return null
+            return buildFictionQueue(id, selectedChapter, generation, offline)
+        }
+        return withinResumeDeadline(ResumeDeadlineMs, online = { resolve(false) }, offline = { resolve(true) })
     }
 
-    /**
-     * Where to start a fiction the user asked for by name: wherever they left off. 0 when the
-     * continue list does not have it, which the caller turns into the chapter list's own resume
-     * point (#328) rather than chapter 1.
-     */
-    private fun resumeChapterId(library: LibraryResponse, fictionId: Int): Int =
-        library.continueListening
-            .firstOrNull { it.resolvedFictionId == fictionId }
-            ?.resolvedChapterId
-            ?: 0
-
-    /** Fictions and chapters matching a car search, as browse items. */
     private suspend fun searchItems(query: String): SearchResult? {
         // Taken first: if the account changes while this runs, the stamp names the old one and the
         // items fail closed (see [audioItemFromSession]) instead of passing as the new one's.
@@ -1609,40 +1670,47 @@ class TtsRoadMediaService : MediaLibraryService() {
             online = {
                 val library = afterPendingProgress(
                     flush = { progressSync.flush() },
-                    read = { library() },
+                    read = { library(allowSaved = false) },
                 )
                 // First is the most recently heard: the server sorts continue_listening by last
                 // listening activity, newest first (build.md, "continue_listening[]"). The items
                 // carry no documented timestamp to re-sort on, so the server's order is the contract (#330).
                 val chapter = library?.continueListening?.firstOrNull()
                 val fictionId = chapter?.resolvedFictionId?.takeIf { it > 0 }
-                if (fictionId == null) null else buildFictionQueue(fictionId, chapter.resolvedChapterId, session, allowSaved = false)
+                if (fictionId == null) null else buildFictionQueue(fictionId, chapter.resolvedChapterId, session, offline = false)
             },
             offline = {
                 if (!sessionStillCurrent(session)) return@withinResumeDeadline null
                 val saved = savedLibrary() ?: LibraryResponse()
+                val downloads = currentDownloads()
                 val library = libraryWithLocalProgress(saved, offline = true)
-                val chapter = library.continueListening.firstOrNull() ?: return@withinResumeDeadline null
+                val chapter = library.continueListening.firstOrNull { it.availableIn(downloads) }
+                    ?: library.continueListening.firstOrNull() ?: return@withinResumeDeadline null
                 val id = chapter.resolvedFictionId.takeIf { it > 0 } ?: return@withinResumeDeadline null
                 val list = savedChapters(id)
                 val rows = list?.second.orEmpty().withUnsent(localPositions(true).forBook(id))
                 val start = rows.find { it.resolvedChapterId == chapter.resolvedChapterId }
                     ?.let { it.withLatestPlaybackFrom(chapter) } ?: chapter
                 val fiction = list?.first ?: chapter.fiction ?: library.fictions.find { it.id == id }
-                offlineResumeQueue(start, fiction, rows).takeIf { sessionStillCurrent(session) }
+                offlineResumeQueue(start, fiction, rows, downloads).takeIf { sessionStillCurrent(session) }
             },
         )
+    }
+
+    private suspend fun currentDownloads(): Map<String, ChapterDownload> {
+        val downloads = ServiceLocator.offlineDownloads(this).downloads
+        return downloads.value.ifEmpty {
+            withTimeoutOrNull(DownloadIndexWaitMs) { downloads.first { it.isNotEmpty() } }.orEmpty()
+        }
     }
 
     private suspend fun offlineResumeQueue(
         chapter: ChapterSummary,
         fiction: FictionSummary?,
         rows: List<ChapterSummary>,
+        downloads: Map<String, ChapterDownload>? = null,
     ): MediaSession.MediaItemsWithStartPosition {
-        val downloads = ServiceLocator.offlineDownloads(this).downloads
-        val known = downloads.value.ifEmpty {
-            withTimeoutOrNull(DownloadIndexWaitMs) { downloads.first { it.isNotEmpty() } }.orEmpty()
-        }
+        val known = downloads ?: currentDownloads()
         return when (val resume = offlineResume(chapter, fiction, serverUrl(), known, rows)) {
             is OfflineResume.Play ->
                 MediaSession.MediaItemsWithStartPosition(resume.items, 0, resume.startPositionMs)
@@ -1677,7 +1745,9 @@ class TtsRoadMediaService : MediaLibraryService() {
                             if (controller.uid == android.os.Process.myUid()) {
                                 add(TtsRoadSessionCommands.verifyQueueCommand)
                                 add(TtsRoadSessionCommands.installQueueCommand)
+                                add(TtsRoadSessionCommands.backupProgressCommand)
                                 add(TtsRoadSessionCommands.adoptFictionEditCommand)
+                                add(TtsRoadSessionCommands.fictionDeletedCommand)
                             }
                         }
                         .add(TtsRoadSessionCommands.skipBackCommand)
@@ -1713,16 +1783,29 @@ class TtsRoadMediaService : MediaLibraryService() {
                 }
                 return service.serviceScope.future {
                     SessionBoundQueue.install(args.getString("ticket"), session.player, service.tokenStore) { owner ->
+                        ++selectionGeneration
                         service.boundQueueSession = owner
                         service.audioAuth = owner.audioAuthSnapshot()
                     }
                 }
+            }
+            if (customCommand.customAction == TtsRoadSessionCommands.backupProgressCommand.customAction) {
+                if (controller.uid != android.os.Process.myUid()) {
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+                }
+                return service.serviceScope.future { service.prepareBackup(args.getString("ticket")) }
             }
             if (customCommand.customAction == TtsRoadSessionCommands.verifyQueueCommand.customAction) {
                 if (controller.uid != android.os.Process.myUid()) {
                     return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
                 }
                 return service.serviceScope.future { TtsRoadSessionCommands.awaitQueue(session.player, args) }
+            }
+            if (customCommand.customAction == TtsRoadSessionCommands.fictionDeletedCommand.customAction) {
+                if (controller.uid != android.os.Process.myUid()) {
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+                }
+                return service.serviceScope.future { service.fictionDeleted(session.player, args) }
             }
             if (customCommand.customAction == TtsRoadSessionCommands.adoptFictionEditCommand.customAction) {
                 if (controller.uid != android.os.Process.myUid()) {
@@ -1823,15 +1906,39 @@ class TtsRoadMediaService : MediaLibraryService() {
                 val origin = service.currentAudioAuth()
                 val allowed = admitted(controller, mediaItems, origin)
                     ?: throw UnsupportedOperationException("Only audio from your server can be played")
-                allowed.filter { audioItemFromSession(it, origin) }
-                    .map { withAudioAccount(restoreItem(it), origin.account) }
-                    .toMutableList()
+                val restored = allowed.map(::restoreItem)
+                if (restored.any { !audioItemFromSession(it, origin) || it.localConfiguration == null }) {
+                    throw selectionFailure("Choose a chapter from your current library.")
+                }
+                restored.map { withAudioAccount(it, origin.account) }.toMutableList()
             }
 
-        // Invoked when a controller sets what to play. When a single chapter is selected — e.g. from
-        // the Android Auto browse tree — expand it into its whole fiction so next/previous and
-        // auto-advance work in the car. A multi-item set (the in-app player already sending a queue)
-        // passes straight through.
+        private val browsed = BrowsedChapters()
+        private var selectionGeneration = 0L
+
+        // A slow first selection must not replace a later one, or report its failure to a new listener.
+        private fun playbackRequest(
+            session: MediaSession,
+            resolve: suspend (AudioAuthSnapshot, Long) -> MediaSession.MediaItemsWithStartPosition?,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = service.serviceScope.future {
+            val request = ++selectionGeneration
+            val origin = service.currentAudioAuth()
+            val generation = service.librarySessionGeneration
+            suspend fun current(): Boolean = service.sessionStillCurrent(generation) &&
+                origin == service.currentAudioAuth() && request == selectionGeneration
+            try {
+                val result = resolve(origin, generation)
+                    ?: throw selectionFailure("This book is unavailable. Reconnect or choose a downloaded chapter.")
+                if (!current()) throw UnsupportedOperationException("The listener or selection changed")
+                result.forAudioAccount(origin.account)
+            } catch (failure: PlaybackRequestFailure) {
+                if (current()) runCatching { session.sendError(failure.sessionError) }
+                throw failure
+            }
+        }
+
+        // Framework controllers may send only a media id or query. Never hand a URI-less row
+        // back to the player. A failed future leaves the existing queue intact.
         override fun onSetMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -1839,77 +1946,40 @@ class TtsRoadMediaService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
-            service.serviceScope.future {
-                // Taken before anything is fetched: the queue is the account's that asked for it.
-                // Awaited, because Android Auto or a media button can get here on a fresh process
-                // before the stored session is read, and the blank default would refuse every item.
-                val origin = service.currentAudioAuth()
-                val account = origin.account
-                // A browse item the car kept from before an account switch names the previous
-                // account (or server). Its ids mean nothing — or something else — to this one.
+            playbackRequest(mediaSession) { origin, generation ->
                 if (mediaItems.any { !audioItemFromSession(it, origin) }) {
-                    throw UnsupportedOperationException("Item belongs to another account")
+                    throw selectionFailure("Account changed. Choose a book from the current library.")
                 }
                 val items = admitted(controller, mediaItems, origin)
                     ?: throw UnsupportedOperationException("Only audio from your server can be played")
                 val single = items.singleOrNull()
-
-                // "Hey Google, play Ashes of Aether on TTSRoad" arrives as a single item carrying
-                // only the spoken query — no media id, no extras. Resolve it to a fiction and start
-                // it at its resume point, which is the only safe way to start something new while
-                // driving.
-                val spoken = single?.requestMetadata?.searchQuery
-                if (!spoken.isNullOrBlank()) {
-                    service.queueForSpokenQuery(spoken)?.let { return@future it.forAudioAccount(account) }
+                val target = single?.let(browsed::selection)
+                if (target != null) {
+                    val queue = service.selectedQueue(target, generation) ?: return@playbackRequest null
+                    // A resume row always means the book's latest place. Only a chapter can
+                    // also name an explicit seek, including an intentional seek to zero.
+                    return@playbackRequest if (target.chapterId != null) {
+                        queue.withRequestedStartPosition(startPositionMs)
+                    } else queue
                 }
-
-                val extras = single?.mediaMetadata?.extras
-                val fictionId = extras?.getInt("fiction_id", 0)?.takeIf { it > 0 }
-                val chapterId = extras?.getInt("chapter_id", 0)?.takeIf { it > 0 }
-
-                // Resume is a request for the current position even if a controller kept the
-                // browse row's old chapter extras. A chapter:<id> remains an explicit choice.
-                val wholeFiction = single?.mediaId?.let(TtsRoadMediaIds::playableFictionId)
-                if (wholeFiction != null) {
-                    val sessionAtRequest = service.librarySessionGeneration
-                    service.buildFictionQueue(wholeFiction, startChapterId = null, sessionAtRequest)
-                        ?.let { return@future it.forAudioAccount(account) }
-                    throw UnsupportedOperationException("Could not load that book")
-                }
-
-                if (fictionId != null && chapterId != null) {
-                    val sessionAtRequest = service.librarySessionGeneration
-                    service.buildFictionQueue(fictionId, chapterId, sessionAtRequest)?.let {
-                        return@future it.withRequestedStartPosition(startPositionMs).forAudioAccount(account)
-                    }
-                    if (!service.sessionStillCurrent(sessionAtRequest)) {
-                        throw UnsupportedOperationException("Signed out or switched account")
-                    }
+                val restored = items.map(::restoreItem)
+                if (restored.isEmpty() || restored.any { it.localConfiguration == null }) {
+                    throw selectionFailure("Choose a chapter or a book from your library.")
                 }
                 MediaSession.MediaItemsWithStartPosition(
-                    items.map(::restoreItem),
+                    restored,
                     startIndex,
                     single?.fallbackStartPosition(startPositionMs) ?: startPositionMs,
-                ).forAudioAccount(account)
+                )
             }
 
-        // Pressing play in the car with nothing loaded resumes the most recent "continue listening"
-        // chapter within its fiction queue. A failed future tells the system there's nothing to resume.
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
-            service.serviceScope.future {
-                val origin = service.currentAudioAuth()
-                try {
-                    service.resumeQueue()?.forAudioAccount(origin.account)
-                        ?: throw PlaybackRequestFailure(SessionError(SessionError.ERROR_INVALID_STATE, "Nothing to resume"))
-                } catch (failure: PlaybackRequestFailure) {
-                    // The session may be released by the time a slow library load fails.
-                    if (origin == service.currentAudioAuth()) runCatching { mediaSession.sendError(failure.sessionError) }
-                    throw failure
-                }
+            playbackRequest(mediaSession) { _, _ ->
+                service.resumeQueue() ?: throw selectionFailure("Nothing to resume")
             }
 
         // Media3 splits searching in two: onSearch does the work and reports how many results
@@ -1924,6 +1994,9 @@ class TtsRoadMediaService : MediaLibraryService() {
          * what it was last told until it hears otherwise.
          */
         fun retractSearches(session: MediaLibrarySession) {
+            // The session generation and live token already reject cross-account work.
+            // A cold-start selection awaiting the first session must survive initial discovery.
+            browsed.clear()
             val searches = searchCache.announcedSearches()
             searchCache.invalidate()
             for (search in searches) {
@@ -1974,7 +2047,9 @@ class TtsRoadMediaService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
             service.serviceScope.future {
                 val found = results(browser, query, fresh = false).orEmpty()
-                LibraryResult.ofItemList(page(found, page, pageSize), params)
+                val rows = page(found, page, pageSize)
+                browsed.remember(rows)
+                LibraryResult.ofItemList(rows, params)
             }
 
         override fun onGetChildren(
@@ -2000,7 +2075,9 @@ class TtsRoadMediaService : MediaLibraryService() {
                     parentId.startsWith(TtsRoadMediaIds.FictionPrefix) -> fictionChildren(parentId)
                     else -> emptyList()
                 }.map { withAudioOrigin(it, origin) }
-                LibraryResult.ofItemList(page(items, page, pageSize), styleFor(parentId, params))
+                val rows = if (origin == service.currentAudioAuth()) page(items, page, pageSize) else emptyList()
+                browsed.remember(rows)
+                LibraryResult.ofItemList(rows, styleFor(parentId, params))
             }
 
         /**
@@ -2025,28 +2102,35 @@ class TtsRoadMediaService : MediaLibraryService() {
          * has its own flag. A node that was always present would be an empty dead end in the car
          * on every server that has no cross-library queue.
          */
-        private suspend fun rootChildren(): List<MediaItem> = listOfNotNull(
-            TtsRoadMediaItems.folder(
-                mediaId = TtsRoadMediaIds.Queue,
-                title = "Up Next",
-                subtitle = "Your queue, across books",
-            ).takeIf { service.repository.currentCapabilities.value.queue },
-            TtsRoadMediaItems.folder(
-                mediaId = TtsRoadMediaIds.Continue,
-                title = "Continue Listening",
-                subtitle = "Resume active chapters",
-            ),
-            TtsRoadMediaItems.folder(
-                mediaId = TtsRoadMediaIds.Fictions,
-                title = "Books",
-                subtitle = "Browse by story",
-            ),
-            TtsRoadMediaItems.folder(
-                mediaId = TtsRoadMediaIds.Recent,
-                title = "Recent",
-                subtitle = "Newest chapters, with their book",
-            ),
-        )
+        private fun rootChildren(): List<MediaItem> {
+            // A car can request the root before opening any phone screen. Discovery runs in
+            // parallel and the capability collector refreshes the tree when Up Next appears.
+            if (!service.repository.currentCapabilitiesResolved.value) {
+                service.serviceScope.launch { service.repository.ensureCurrentCapabilities() }
+            }
+            return listOfNotNull(
+                TtsRoadMediaItems.folder(
+                    mediaId = TtsRoadMediaIds.Queue,
+                    title = "Up Next",
+                    subtitle = "Your queue, across books",
+                ).takeIf { service.repository.currentCapabilities.value.queue },
+                TtsRoadMediaItems.folder(
+                    mediaId = TtsRoadMediaIds.Continue,
+                    title = "Continue Listening",
+                    subtitle = "Resume active chapters",
+                ),
+                TtsRoadMediaItems.folder(
+                    mediaId = TtsRoadMediaIds.Fictions,
+                    title = "Books",
+                    subtitle = "Browse by story",
+                ),
+                TtsRoadMediaItems.folder(
+                    mediaId = TtsRoadMediaIds.Recent,
+                    title = "Recent",
+                    subtitle = "Newest chapters, with their book",
+                ),
+            )
+        }
 
         private suspend fun queueItems(): List<MediaItem> {
             val session = service.librarySessionGeneration
@@ -2083,18 +2167,19 @@ class TtsRoadMediaService : MediaLibraryService() {
         private suspend fun fictionChildren(parentId: String): List<MediaItem> {
             val fictionId = TtsRoadMediaIds.fictionId(parentId) ?: return emptyList()
             val session = service.librarySessionGeneration
-            val book = service.playbackBook(fictionId) ?: return emptyList()
-            val fiction = book.fiction
-            val chapters = book.chapters
+            val book = try {
+                withinResumeDeadline(
+                    ResumeDeadlineMs,
+                    online = { service.playbackBook(fictionId, offline = false) },
+                    offline = { service.playbackBook(fictionId, offline = true) },
+                )
+            } catch (_: PlaybackRequestFailure) {
+                null
+            } ?: return emptyList()
+            val downloads = if (book.offline) service.currentDownloads() else emptyMap()
             val serverUrl = service.serverUrl()
             if (!service.sessionStillCurrent(session)) return emptyList()
-            val items = chapters.mapNotNull { TtsRoadMediaItems.chapter(it, fiction, serverUrl) }
-            // A 400-chapter list starts at chapter 1; where the listener actually is goes first,
-            // so it is one tap rather than a scroll while driving (#328).
-            val resume = book.resume
-                ?.let { chapter -> TtsRoadMediaItems.chapter(chapter, fiction, serverUrl) }
-                ?: return items
-            return listOf(TtsRoadMediaItems.resumeRow(fictionId, resume)) + items
+            return book.browseRows(serverUrl, downloads)
         }
 
         private fun page(items: List<MediaItem>, page: Int, pageSize: Int): List<MediaItem> {
@@ -2150,39 +2235,12 @@ internal fun idleHistoryFlushListener(history: PlaybackHistoryStore, scope: Coro
     }
 
 @OptIn(UnstableApi::class)
-/**
- * The last position at teardown, handed to [record] when there is one the scope's cancellation
- * would lose: still playing, or paused with that pause's save not yet finished. A position paused
- * long ago is left alone — re-recording it now would stamp it newer than a browser's later write.
- */
-internal suspend fun recordProgressForTeardown(
-    player: Player,
-    pauseSaveInFlight: Boolean,
-    record: suspend (MediaItem, Long, Long?) -> Unit,
-) {
-    if (!player.isPlaying && !pauseSaveInFlight) return
-    val item = player.currentMediaItem ?: return
-    record(item, player.currentPosition.coerceAtLeast(0L), player.duration.takeIf { it != C.TIME_UNSET && it > 0 })
-}
-
-internal suspend fun flushHistoryForTeardown(
-    player: Player,
-    history: PlaybackHistoryStore,
-    record: (MediaItem, Long) -> Unit,
-) {
-    if (player.isPlaying) {
-        player.currentMediaItem?.let { record(it, player.currentPosition.coerceAtLeast(0L)) }
-    }
-    history.flush()
-}
-
-@OptIn(UnstableApi::class)
 internal fun departingChapterProgressListener(
     player: Player,
     scope: CoroutineScope,
     save: suspend (MediaItem, Long, Long?, Boolean, Boolean) -> Unit,
 ): DepartingChapterProgressListener = DepartingChapterProgressListener(player) { item, position, duration, completed ->
-    val flushHistory = completed || player.currentMediaItem == null
+    val flushHistory = completed || player.currentMediaItem == null || !player.playWhenReady
     scope.launch { save(item, position, duration, completed, flushHistory) }
 }
 
@@ -2203,12 +2261,21 @@ internal class DepartingChapterProgressListener(
         newPosition: Player.PositionInfo,
         reason: Int,
     ) {
-        val departed = transitionFinishedItem(
-            oldPosition.mediaItem ?: lastProgressItem,
-            newPosition.mediaItem?.mediaId,
-        )
-        lastProgressItem = newPosition.mediaItem
-        if (departed == null) return
+        val previous = oldPosition.mediaItem ?: lastProgressItem
+        val current = newPosition.mediaItem
+        lastProgressItem = current
+        if (!player.playWhenReady && reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+            // Leaving a paused chapter is not listening. A same-entry seek is intentional, including
+            // a rewind to zero. A new queue that happens to contain this chapter has a different uid.
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && current != null &&
+                previous?.mediaId == current.mediaId && oldPosition.windowUid == newPosition.windowUid &&
+                oldPosition.positionMs != newPosition.positionMs
+            ) {
+                save(current, newPosition.positionMs.coerceAtLeast(0L), player.duration.takeIf { it > 0 }, false)
+            }
+            return
+        }
+        val departed = transitionFinishedItem(previous, current?.mediaId) ?: return
         val timeline = player.currentTimeline
         val window = Timeline.Window()
         val duration = (0 until timeline.windowCount).firstNotNullOfOrNull { index ->
@@ -2521,11 +2588,12 @@ internal fun mayWriteToAccount(
  */
 @OptIn(UnstableApi::class)
 internal fun audioItemFromSession(item: MediaItem, current: AudioAuthSnapshot): Boolean {
-    val extras = item.mediaMetadata.extras ?: return true
-    val account = extras.getString(AudioAccountExtra)
-    if (account != null && account != current.account) return false
-    val server = extras.getString(AudioServerUrlExtra)
-    return server == null || sameAudioServer(AudioAuthSnapshot(server), current)
+    return listOfNotNull(item.mediaMetadata.extras, item.requestMetadata.extras).all { extras ->
+        val account = extras.getString(AudioAccountExtra)
+        val server = extras.getString(AudioServerUrlExtra)
+        (account == null || account == current.account) &&
+            (server == null || sameAudioServer(AudioAuthSnapshot(server), current))
+    }
 }
 
 /**

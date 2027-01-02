@@ -118,6 +118,20 @@ class LibrarySearchTest {
         assertEquals(listOf("Ashes of Aether", "The Wandering Inn"), byTag.map { it.title })
     }
 
+    @Test
+    fun `a spoken article belongs to the title even when the sequel omits it`() {
+        val novel = FictionSummary(id = 1, title = "The Clockwork Forest")
+        val sequel = FictionSummary(id = 2, title = "Clockwork Forest Volume 2")
+        for (books in listOf(listOf(sequel, novel), listOf(novel, sequel))) {
+            for (query in listOf("Play The Clockwork Forest", "The Clockwork Forest", "clockwork forest")) {
+                assertEquals(novel, resolveSpokenFiction(books, query))
+                assertEquals(novel, searchFictions(books, query).first())
+            }
+            assertNull(resolveSpokenFiction(books, "play clockwork"))
+            assertEquals(2, searchFictions(books, "clockwork").size)
+        }
+    }
+
     private fun chapter(id: Int, title: String, playable: Boolean = true) = ChapterSummary(
         id = id,
         title = title,
