@@ -592,6 +592,19 @@ re-narrates each one in the background; the difference is chapters that had no a
 were simply queued. Before 1.6.0 the field is absent and every chapter left the player at once. The
 app words its warning and its confirmation from the server's version and from this count.
 
+### Up Next
+
+When `queue` is advertised, `GET /api/mobile/queue` returns the ordered `items`.
+Use the positive queue row `id` for remove and reorder and `chapter_id` for playback.
+
+At the end of a book, `POST /api/mobile/queue` with `{"action":"advance"}` consumes the
+head or uses the account's `when_empty` preference. For `status: "playing"`, the
+returned `item` can have a null or absent `id` for either `source: "queue"` or
+`source: "continue"`. It still has `fiction_id`, `chapter_id`, `audio` and the saved
+position. The remaining `items` retain their own row IDs. An empty queue set to stop
+returns `status: "empty"` with a null item. The server commits before the response
+arrives, so a client must avoid automatically replaying a failed advance.
+
 ### Save Playback Progress
 
 ```http

@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dk.perspektiva.ttsroad.data.LoginField
 import dk.perspektiva.ttsroad.data.LoginResult
 import dk.perspektiva.ttsroad.data.ServerCapabilities
 import dk.perspektiva.ttsroad.data.SessionState
@@ -70,7 +72,9 @@ import dk.perspektiva.ttsroad.data.probeableBaseUrl
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.ErrorDetails
 import dk.perspektiva.ttsroad.ui.MetaText
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -92,16 +96,18 @@ internal fun LoginScreen(repository: TtsRoadRepository, session: SessionState) {
     val scope = rememberCoroutineScope()
     // Empty rather than pre-filled with "https://": a pasted address used to land after the
     // pre-filled scheme as https://https://… (#361). normalizeBaseUrl assumes https:// anyway.
-    var serverUrl by remember { mutableStateOf(session.serverUrl) }
+    var serverUrl by rememberSaveable { mutableStateOf(session.serverUrl) }
     // The last account used on this phone, or nothing: a pre-filled "admin" left people who were
     // only given a password unsure whether to change it (#362).
-    var username by remember { mutableStateOf(session.username.orEmpty()) }
+    var username by rememberSaveable { mutableStateOf(session.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
-    var deviceName by remember { mutableStateOf("${Build.MANUFACTURER} ${Build.MODEL}".trim()) }
-    var showAdvanced by remember { mutableStateOf(false) }
+    var deviceName by rememberSaveable { mutableStateOf("${Build.MANUFACTURER} ${Build.MODEL}".trim()) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var totpCode by remember { mutableStateOf("") }
     var twoFactorRequired by remember { mutableStateOf(false) }
-    var isBusy by remember { mutableStateOf(false) }
+    var attempt by remember { mutableStateOf<Job?>(null) }
+    val isBusy = attempt != null
+    var errorField by remember { mutableStateOf<LoginField?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var errorDetails by remember { mutableStateOf<String?>(null) }
     var showPassword by remember { mutableStateOf(false) }
@@ -128,6 +134,20 @@ internal fun LoginScreen(repository: TtsRoadRepository, session: SessionState) {
         unreachable = found == null
     }
 
+    fun clearError() {
+        error = null
+        errorField = null
+        errorDetails = null
+    }
+
+    fun resetChallenge() {
+        attempt?.cancel()
+        attempt = null
+        twoFactorRequired = false
+        totpCode = ""
+        clearError()
+    }
+
     val codeFocus = remember { FocusRequester() }
     val focus = LocalFocusManager.current
     LaunchedEffect(twoFactorRequired) {
@@ -137,12 +157,10 @@ internal fun LoginScreen(repository: TtsRoadRepository, session: SessionState) {
         (!twoFactorRequired || totpCode.isNotBlank())
     fun signIn() {
         if (isBusy || !complete) return
-        isBusy = true
         focus.clearFocus()
-        scope.launch {
+        clearError()
+        attempt = scope.launch {
             try {
-                error = null
-                errorDetails = null
                 val result = repository.login(
                     baseUrl = serverUrl,
                     username = username,
@@ -150,10 +168,12 @@ internal fun LoginScreen(repository: TtsRoadRepository, session: SessionState) {
                     deviceName = deviceName,
                     totpCode = if (twoFactorRequired) totpCode else null,
                 )
+                ensureActive()
                 when (result) {
                     LoginResult.Success -> Unit // session change navigates away
                     LoginResult.TotpRequired -> {
                         error = if (twoFactorRequired && totpCode.isNotBlank()) {
+                            errorField = LoginField.Code
                             "Invalid authentication code"
                         } else {
                             null
@@ -163,11 +183,12 @@ internal fun LoginScreen(repository: TtsRoadRepository, session: SessionState) {
 
                     is LoginResult.Failure -> {
                         error = result.message
+                        errorField = result.field
                         errorDetails = result.details
                     }
                 }
             } finally {
-                isBusy = false
+                if (attempt === coroutineContext[Job]) attempt = null
             }
         }
     }
@@ -216,7 +237,14 @@ internal fun LoginScreen(repository: TtsRoadRepository, session: SessionState) {
             OutlinedTextField(
                 shape = MaterialTheme.shapes.medium,
                 value = serverUrl,
-                onValueChange = { serverUrl = it },
+                onValueChange = {
+                    if (serverUrl != it) {
+                        resetChallenge()
+                        password = ""
+                        serverUrl = it
+                    }
+                },
+                isError = errorField == LoginField.Address,
                 label = { Text("Server address") },
                 placeholder = { Text("https://ttsroad.example.com") },
                 singleLine = true,
@@ -239,23 +267,30 @@ internal fun LoginScreen(repository: TtsRoadRepository, session: SessionState) {
             OutlinedTextField(
                 shape = MaterialTheme.shapes.medium,
                 value = username,
-                onValueChange = { username = it },
+                onValueChange = {
+                    if (username != it) {
+                        resetChallenge()
+                        username = it
+                    }
+                },
                 label = { Text("Username") },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false),
                 singleLine = true,
-                isError = error != null,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(modifier = Modifier.height(12.dp))
             OutlinedTextField(
                 shape = MaterialTheme.shapes.medium,
                 value = password,
-                onValueChange = { password = it },
+                onValueChange = { password = it; clearError() },
+                readOnly = isBusy,
                 label = { Text("Password") },
                 singleLine = true,
-                isError = error != null,
+                isError = errorField == LoginField.Password,
                 modifier = Modifier.fillMaxWidth().then(
-                    error?.let { message -> Modifier.semantics { error(message) } } ?: Modifier,
+                    if (errorField == LoginField.Password) {
+                        Modifier.semantics { error(error.orEmpty()) }
+                    } else Modifier,
                 ),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -299,7 +334,9 @@ internal fun LoginScreen(repository: TtsRoadRepository, session: SessionState) {
                 OutlinedTextField(
                     shape = MaterialTheme.shapes.medium,
                     value = totpCode,
-                    onValueChange = { totpCode = it },
+                    onValueChange = { totpCode = it; clearError() },
+                    readOnly = isBusy,
+                    isError = errorField == LoginField.Code,
                     label = { Text("Sign-in code") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().focusRequester(codeFocus),

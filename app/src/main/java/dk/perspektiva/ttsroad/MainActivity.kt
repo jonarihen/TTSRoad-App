@@ -161,6 +161,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.core.ServiceLocator
@@ -532,7 +533,9 @@ private fun TtsRoadApp(
             // Strictly after discovery: the preferences client is gated on the capability, so
             // pulling first would always see it false and skip. Adopts only what the account holds
             // and this phone does not, and answers null rather than throwing on an older server.
-            accountPreferenceSync.pull()
+            val waitForDiscovery = !repository.currentCapabilitiesResolved.value
+            if (!waitForDiscovery) accountPreferenceSync.pull()
+            if (!repository.currentSession().isLoggedIn) return@resolvedSession
             playbackController.connect()
             // Offer once playback becomes possible, with the app's own explanation in front of the
             // system prompt rather than the bare prompt on its own.
@@ -542,6 +545,12 @@ private fun TtsRoadApp(
                 )
             ) {
                 notificationRationaleOpen = true
+            }
+            // An offline launch can still play downloads. Reconcile this listener's edits as
+            // soon as discovery recovers. Signing out cancels the enclosing session effect.
+            if (waitForDiscovery) {
+                repository.currentCapabilitiesResolved.first { it }
+                accountPreferenceSync.pull()
             }
         },
         onSignedOut = {
@@ -5701,7 +5710,7 @@ private fun QueueScreen(
                 QueueRows(
                     items, isBusy,
                     onReorder = { ids -> mutate { repository.reorderQueue(ids) } },
-                    onRemove = { item -> mutate { repository.removeFromQueue(listOf(item.id)) } },
+                    onRemove = { item -> mutate { repository.removeFromQueue(listOf(item.rowId)) } },
                     onPlay = ::play,
                 )
             }
@@ -5791,8 +5800,8 @@ internal fun queueDropIndex(from: Int, dragPx: Float, heights: List<Int>, gapPx:
  */
 internal fun List<QueueItem>.moveItem(index: Int, offset: Int): List<Int> {
     val target = index + offset
-    if (index !in indices || target !in indices) return map { it.id }
-    val ids = map { it.id }.toMutableList()
+    val ids = map { it.rowId }.toMutableList()
+    if (index !in indices || target !in indices) return ids
     ids.add(target, ids.removeAt(index))
     return ids
 }
@@ -5805,7 +5814,11 @@ internal fun QueueRows(
     onRemove: (QueueItem) -> Unit,
     onPlay: (QueueItem) -> Unit,
 ) {
+    // Only live server rows have IDs. Keep Play usable if an incomplete list arrives.
     val order = items.map { it.id }
+    val valid = order.all { it != null && it > 0 } && order.distinct().size == items.size
+    val canEdit = valid && !isBusy
+    if (!valid) ErrorLine("Refresh Up Next before editing this queue.")
     var dragIndex by remember(order, isBusy) { mutableStateOf(-1) }
     var dragOffset by remember(order, isBusy) { mutableStateOf(0f) }
     val rowHeights = remember { mutableStateMapOf<Int, Int>() }
@@ -5829,7 +5842,7 @@ internal fun QueueRows(
                 .zIndex(if (dragIndex == index) 1f else 0f)
                 .graphicsLayer { translationY = if (dragIndex == index) dragOffset else 0f },
             // One request for wherever the row was dropped, not one per step.
-            dragHandle = Modifier.pointerInput(order, isBusy) {
+            dragHandle = if (!valid) null else Modifier.pointerInput(order, isBusy) {
                 if (isBusy) return@pointerInput
                 detectDragGestures(
                     onDragStart = { dragIndex = index; dragOffset = 0f },
@@ -5849,12 +5862,11 @@ internal fun QueueRows(
             // The ends of the list have nowhere to go, and a disabled arrow says that
             // more honestly than one that silently does nothing.
             onMoveUp = { onReorder(items.moveItem(index, -1)) }
-                .takeIf { index > 0 && !isBusy },
+                .takeIf { index > 0 && canEdit },
             onMoveDown = {
                 onReorder(items.moveItem(index, 1))
-            }.takeIf { index < items.lastIndex && !isBusy },
-            onRemove = { onRemove(item) }
-                .takeIf { !isBusy },
+            }.takeIf { index < items.lastIndex && canEdit },
+            onRemove = { onRemove(item) }.takeIf { canEdit },
             onPlay = { onPlay(item) }.takeIf { !isBusy },
         )
     }

@@ -165,6 +165,27 @@ class QueueUiTest {
     }
 
     @Test
+    fun `a missing row id disables editing without crashing or blocking play`() {
+        val played = mutableListOf<Int>()
+        compose.setContent {
+            TtsRoadTheme {
+                Column {
+                    QueueRows(
+                        items = listOf(QueueItem(chapterId = 11, fictionId = 2, chapterTitle = "One")),
+                        isBusy = false, onReorder = { error("unexpected edit") }, onRemove = { error("unexpected edit") },
+                        onPlay = { played.add(it.chapterId) },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Refresh Up Next before editing this queue.", ignoreCase = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove from queue").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Drag to reorder").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Play One").performClick()
+        assertEquals(listOf(11), played)
+    }
+
+    @Test
     fun `a failed action stays visible after scrolling to the last row`() {
         compose.setContent {
             TtsRoadTheme {
