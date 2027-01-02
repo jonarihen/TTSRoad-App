@@ -10,6 +10,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.data.FictionSummary
+import dk.perspektiva.ttsroad.data.StoppedPlayback
+import dk.perspektiva.ttsroad.data.stoppedPlayback
 
 /**
  * A book's cover, title and author as the server now has them, on their way into the queue.
@@ -68,6 +70,28 @@ internal data class QueuedFictionEdit(
                 coverImageUrl = args.getString(CoverKey)?.takeIf { it.isNotBlank() },
             )
         }
+    }
+}
+
+/** Check the live queue, including its owner, after confirmation has come back from the server. */
+internal fun clearDeletedFiction(player: Player, fictionId: Int, owns: (MediaItem) -> Boolean) {
+    fun removed(item: MediaItem): Boolean {
+        val id = item.mediaMetadata.extras?.getInt("fiction_id")
+        return stoppedPlayback(id, fictionId, removed = true) == StoppedPlayback.Clear && owns(item)
+    }
+    if (player.currentMediaItem?.let(::removed) == true) {
+        player.pause()
+        player.clearMediaItems()
+        return
+    }
+    // A mixed Up Next queue may still contain this book. Drop contiguous runs backwards so
+    // earlier indices stay valid and an unrelated current item keeps its window and position.
+    var end = player.mediaItemCount
+    while (end > 0) {
+        var start = end
+        while (start > 0 && removed(player.getMediaItemAt(start - 1))) start--
+        if (start < end) player.removeMediaItems(start, end)
+        end = start - 1
     }
 }
 

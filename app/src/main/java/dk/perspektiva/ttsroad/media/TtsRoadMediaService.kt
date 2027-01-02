@@ -57,6 +57,7 @@ import dk.perspektiva.ttsroad.data.withUnsent
 import dk.perspektiva.ttsroad.data.withLocalListening
 import dk.perspektiva.ttsroad.data.withLatestPlaybackFrom
 import dk.perspektiva.ttsroad.data.withSavedLibrary
+import dk.perspektiva.ttsroad.data.withoutFiction
 import dk.perspektiva.ttsroad.player.localListeningPositions
 import dk.perspektiva.ttsroad.data.ChapterListStore
 import dk.perspektiva.ttsroad.data.LibrarySnapshotStore
@@ -1258,6 +1259,37 @@ class TtsRoadMediaService : MediaLibraryService() {
         return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
+    /** Invalidate the car's shelf too, including any search or library request still in flight. */
+    private suspend fun fictionDeleted(sessionPlayer: Player, args: Bundle): SessionResult {
+        val id = args.getInt("fiction_id")
+        if (id <= 0) return SessionResult(SessionError.ERROR_BAD_VALUE)
+        val current = tokenStore.current()
+        if (!current.isLoggedIn || args.getString("owner") != notificationSessionKey(current)) {
+            return SessionResult(SessionError.ERROR_INVALID_STATE)
+        }
+        librarySessionGeneration++
+        searchCacheGeneration++
+        lastLibrary = lastLibrary?.withoutFiction(id)
+        lastLibraryCursor = null
+        browserCallback.retractSearches(session)
+        notifyBrowseTreeChanged(session, listOf(id))
+
+        clearDeletedFiction(sessionPlayer, id) { ownsProgress(it, current) }
+        if (sessionPlayer.currentMediaItem == null) {
+            // Reserve the place after all stop events. Normal stop keeps a "last heard" note.
+            val generation = nowPlayingStore.nextGeneration()
+            lastWidgetRedraw = null
+            withContext(Dispatchers.IO) {
+                nowPlayingStore.removeFictionAt(generation, id, historyAccountKeys(current))
+            }
+            runCatching { NowPlayingWidget().updateAll(this) }
+        } else {
+            // An unrelated book may have started while DELETE was in flight.
+            publishNowPlaying(forcePlaying = null)
+        }
+        return SessionResult(SessionResult.RESULT_SUCCESS)
+    }
+
     private fun ownsProgress(mediaItem: MediaItem, current: SessionState): Boolean {
         val itemSession = mediaItem.mediaMetadata.extras?.getString("queue_session_key")
         return audioItemBelongsToSession(mediaItem, current) &&
@@ -1414,6 +1446,7 @@ class TtsRoadMediaService : MediaLibraryService() {
 
     private suspend fun library(allowSaved: Boolean = true): LibraryResponse? {
         val session = librarySessionGeneration
+        val snapshotGeneration = LibrarySnapshotStore.removalGeneration
         val previous = lastLibrary
         val cursor = lastLibraryCursor
         var nextCursor = cursor
@@ -1447,7 +1480,9 @@ class TtsRoadMediaService : MediaLibraryService() {
             lastLibraryCursor = nextCursor
             if (changed) {
                 val key = historyAccountKey(tokenStore.current())
-                withContext(Dispatchers.IO) { librarySnapshots.write(key, loaded) }
+                withContext(Dispatchers.IO) {
+                    librarySnapshots.writeAfterRefresh(key, loaded, snapshotGeneration)
+                }
             }
         } else if (allowSaved) {
             savedLibrary()
@@ -1737,6 +1772,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                                 add(TtsRoadSessionCommands.installQueueCommand)
                                 add(TtsRoadSessionCommands.backupProgressCommand)
                                 add(TtsRoadSessionCommands.adoptFictionEditCommand)
+                                add(TtsRoadSessionCommands.fictionDeletedCommand)
                             }
                         }
                         .add(TtsRoadSessionCommands.skipBackCommand)
@@ -1789,6 +1825,12 @@ class TtsRoadMediaService : MediaLibraryService() {
                     return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
                 }
                 return service.serviceScope.future { TtsRoadSessionCommands.awaitQueue(session.player, args) }
+            }
+            if (customCommand.customAction == TtsRoadSessionCommands.fictionDeletedCommand.customAction) {
+                if (controller.uid != android.os.Process.myUid()) {
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+                }
+                return service.serviceScope.future { service.fictionDeleted(session.player, args) }
             }
             if (customCommand.customAction == TtsRoadSessionCommands.adoptFictionEditCommand.customAction) {
                 if (controller.uid != android.os.Process.myUid()) {

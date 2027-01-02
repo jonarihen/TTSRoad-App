@@ -413,6 +413,11 @@ Two consequences for a client:
 
 - **Send only what changed.** A `PATCH` marks each field it *sets* as hand-edited. Sending an
   untouched field freezes it against its own updates, for every account, until someone clears it.
+  The editor saves each touched field with the value it replaced. When it reopens, untouched
+  fields come from the restored book. Before saving, the app reads the current fiction from
+  `GET /api/mobile/fictions/{fiction_id}/chapters?limit=1`, skips values already on the server
+  and asks before replacing any field that changed there too. It checks again on confirmation.
+  The server has no conditional PATCH, so this cannot detect a change between the read and write.
 - **`clear_overrides` is the undo, and it is not a revert.** It removes names from the list so the
   next poll may refill them. It does not restore the previous value: what is stored now stays until
   the source replaces it. Say so before doing it.
@@ -439,6 +444,33 @@ This is all additive — `api_version` stays `1`. Against an older server:
   The echoed fiction is the only place the difference shows: **no `metadata_overrides` key means the
   server cannot hold a hand-edited field**, and a client should not offer one. Note that absent and
   `[]` are different answers — the second means "nothing has been edited yet".
+
+### Deleting a book for everyone
+
+Both **Delete book** and **Never again → Remove from server** ask the admin to confirm the same
+shared loss. Before confirmation, the app requests an optional estimate with the session bearer.
+
+```http
+GET /api/fictions/{fiction_id}/deletion-preview
+Authorization: Bearer <token>
+```
+
+The app reads `fiction_id`, `source_deleted`, `cover_deleted` and `total_label`. The two flags
+identify the original EPUB and cover files that will be removed. Shared files are spared. The
+storage estimate covers audio, EPUB and cover files only. A timeout, missing route or malformed
+preview falls back to a warning about any unshared files. Both routes also remove all chapters
+(including excluded ones), a Publisher manuscript, completed exports and every listener's saved
+positions and bookmarks. Fiction Hunt retains its listening history, reviews and ratings.
+
+```http
+DELETE /api/mobile/fictions/{fiction_id}
+Authorization: Bearer <token>
+```
+
+The mobile route requires `fiction_management` and answers with
+`{"api_version":1,"status":"ok","fiction_id":7,"deleted":true}`. An already missing book
+(`404`) is also gone. Never again reports `removed` on its own route. Only a confirmed removal
+clears the matching session, widget and cached shelves. Local downloads are independent.
 
 ### Importing an EPUB
 
@@ -942,8 +974,8 @@ All three take the same body and return the same answer:
   where `fetchesNewChapters` is true, and the delete switch only to an admin. Both switches start
   off. The web ticks them by default when nobody else follows the book, but the app cannot see how
   many others do.
-- Deleting for everyone is asked about a second time (`deleteForEveryoneWarning`, the web's own
-  wording).
+- Removing the book requires the same final confirmation as **Delete book**. See “Deleting a book
+  for everyone” for its file preview and effects.
 
 **Which book counts as stopped** is the server's rule (`services/dnf.ending_of`), applied to
 `GET /api/me/hunt/fiction/{fiction_id}`. That route returns this account's Hunt memory of the book,

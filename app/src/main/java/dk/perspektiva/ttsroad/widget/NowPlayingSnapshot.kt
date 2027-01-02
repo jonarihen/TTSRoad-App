@@ -167,6 +167,20 @@ class NowPlayingStore internal constructor(private val persistence: SnapshotPers
         }
     }
 
+    /**
+     * A normal empty queue keeps "last heard". A deleted book must disappear, including when
+     * only its paused note is left after a process restart. Fence publishes captured before
+     * deletion just as on sign-out, preserving a newer book or another account's note.
+     */
+    internal suspend fun removeFictionAt(generation: Long, fictionId: Int, owners: Collection<String>) {
+        mutex.withLock {
+            if (generation <= appliedGeneration) return@withLock
+            appliedGeneration = generation
+            val note = read() ?: return@withLock
+            if (note.fictionId == fictionId && (note.ownerKey == null || note.ownerKey in owners)) clear()
+        }
+    }
+
     /** Remove the note as [generation]. Ordered against [publish], so neither can undo the other. */
     suspend fun clearAt(generation: Long) {
         mutex.withLock {

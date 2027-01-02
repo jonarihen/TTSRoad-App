@@ -41,6 +41,10 @@ object TtsRoadSessionCommands {
     internal val adoptFictionEditCommand =
         SessionCommand("dk.perspektiva.ttsroad.ADOPT_FICTION_EDIT", Bundle.EMPTY)
 
+    /** App-only notice of a completed server deletion. Never initiates a delete request. */
+    internal val fictionDeletedCommand =
+        SessionCommand("dk.perspektiva.ttsroad.FICTION_DELETED", Bundle.EMPTY)
+
     @OptIn(UnstableApi::class)
     internal fun verifyQueue(player: Player, args: Bundle): SessionResult {
         val expected = args.getStringArrayList("media_ids") ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
