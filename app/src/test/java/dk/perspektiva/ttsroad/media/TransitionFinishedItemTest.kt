@@ -314,9 +314,10 @@ class TransitionFinishedItemTest {
         assertFalse(player.isPlaying)
         assertTrue(player.currentMediaItem != null)
 
-        flushHistoryForTeardown(player, history) { item, position ->
-            recordHistory(history, item, position, testScheduler.currentTime)
+        recordProgressForTeardown(player, emptyList()) { saved ->
+            recordHistory(history, saved.item, saved.position, testScheduler.currentTime)
         }
+        history.flush()
 
         val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
         assertEquals(pausedHistory, history.snapshots.value)
@@ -337,9 +338,10 @@ class TransitionFinishedItemTest {
         assertTrue(player.isPlaying)
         assertFalse(file.exists())
 
-        flushHistoryForTeardown(player, history) { item, position ->
-            recordHistory(history, item, position, testScheduler.currentTime)
+        recordProgressForTeardown(player, emptyList()) { saved ->
+            recordHistory(history, saved.item, saved.position, testScheduler.currentTime)
         }
+        history.flush()
 
         val restarted = PlaybackHistoryStore(FileHistoryPersistence(file), this)
         assertEquals(history.snapshots.value, restarted.snapshots.value)

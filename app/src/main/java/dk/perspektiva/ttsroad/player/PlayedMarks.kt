@@ -65,6 +65,13 @@ class PlayedMarks {
         return PlayedDecision(isPlayed = alreadyPlayed || newlyPlayed, newlyPlayed = newlyPlayed)
     }
 
+    /** A final service save can outlive its session. Its decisions stay private to that queue. */
+    @Synchronized
+    internal fun detachedCopy(): PlayedMarks = PlayedMarks().also {
+        it.known.putAll(known)
+        it.revision = revision
+    }
+
     /** Sign-out: the next account's chapter ids mean different chapters. */
     @Synchronized
     fun clear() {

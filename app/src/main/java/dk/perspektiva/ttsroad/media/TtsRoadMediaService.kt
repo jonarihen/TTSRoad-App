@@ -31,7 +31,6 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession
-import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
@@ -40,7 +39,6 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dk.perspektiva.ttsroad.MainActivity
-import dk.perspektiva.ttsroad.notificationSessionKey
 import dk.perspektiva.ttsroad.core.AudioAuthSnapshot
 import dk.perspektiva.ttsroad.core.audioAuthSnapshot
 import dk.perspektiva.ttsroad.core.ServerUrls
@@ -91,7 +89,6 @@ import dk.perspektiva.ttsroad.player.OwnerProgressFlush
 import dk.perspektiva.ttsroad.player.adSkipTarget
 import dk.perspektiva.ttsroad.player.PlaybackFailure
 import dk.perspektiva.ttsroad.player.PlaybackHistoryStore
-import dk.perspektiva.ttsroad.player.PlayedThreshold
 import dk.perspektiva.ttsroad.player.OtherDeviceWatch
 import dk.perspektiva.ttsroad.player.ProgressSync
 import dk.perspektiva.ttsroad.player.ShakeDetector
@@ -190,9 +187,10 @@ class TtsRoadMediaService : MediaLibraryService() {
     private var retryJob: Job? = null
 
     // A seek can immediately follow a pause. Keep disk writes in observation order, without
-    // holding this lock over a network call. Teardown needs only observations not yet on disk.
+    // holding this lock over a network call. Retire each observation once history has it too.
     private val recording = Mutex()
-    private val unrecorded = mutableMapOf<String, ProgressObservation>()
+    private lateinit var localRecording: PlaybackRecording
+    private val unrecorded = mutableListOf<ProgressObservation>()
     private val otherDeviceWatch = OtherDeviceWatch()
     /** Set when this device paused because another took over: the save that pause triggers is skipped (#526). */
     private var yieldedToOtherDevice = false
@@ -279,6 +277,7 @@ class TtsRoadMediaService : MediaLibraryService() {
         preferences = ServiceLocator.playbackPreferences(this)
         downloadPreferences = ServiceLocator.downloadPreferences(this)
         pendingProgress = ServiceLocator.pendingProgress(this)
+        localRecording = PlaybackRecording(pendingProgress, ServiceLocator.playedMarks)
         progressSync = ServiceLocator.progressSync(this)
         nowPlayingStore = ServiceLocator.nowPlayingStore(this)
         librarySnapshots = LibrarySnapshotStore(this)
@@ -570,12 +569,15 @@ class TtsRoadMediaService : MediaLibraryService() {
         transientRetry.reset()
         serviceScope.cancel()
         runBlocking {
-            // A pause might be from hours ago. Keep its original chapter and timestamp even if
-            // the queue was replaced before the write finished.
-            recordProgressForTeardown(player, unrecorded.values, sleepTimerProgress::deferPlayedMark) {
-                recordPendingProgress(it.item, it.position, it.duration, it.completed, it.deferMark, it.observedAt)
+            localRecording.finish(
+                player, unrecorded, tokenStore, preferences,
+                boundQueueSession?.let(::historyAccountKey) ?: noteOwner,
+                ServiceLocator.playbackHistory(this@TtsRoadMediaService),
+                sleepTimerProgress::deferPlayedMark,
+            ) { observation, entry ->
+                applyRecordedProgress(observation, entry, paused = false)
+                recordHistory(observation.item, observation.position, entry.pending.recordedAtMillis)
             }
-            flushHistoryForTeardown(player, ServiceLocator.playbackHistory(this@TtsRoadMediaService), ::recordHistory)
         }
         shakeDetector?.stop()
         sleepTimer.cancel()
@@ -1158,19 +1160,18 @@ class TtsRoadMediaService : MediaLibraryService() {
     ) {
         val observedAt = System.currentTimeMillis()
         val deferPlayedMark = sleepTimerProgress.deferPlayedMark(mediaItem)
-        val observation = ProgressObservation(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt)
+        val observation = ProgressObservation(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt, player.isPlaying)
         suspend fun ownsProgress(): Boolean = ownsProgress(mediaItem, tokenStore.current())
         val extras = mediaItem.mediaMetadata.extras
         val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 }
         val chapterId = extras?.getInt("chapter_id")?.takeIf { it > 0 }
 
-        unrecorded[mediaItem.mediaId] = observation
+        unrecorded += observation
         val recorded = recording.withLock {
-            val entry = if (ownsProgress()) {
-                recordPendingProgress(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt)
-            } else null
-            if (unrecorded[mediaItem.mediaId] === observation) unrecorded.remove(mediaItem.mediaId)
-            if (!ownsProgress()) return@withLock null
+            val entry = if (ownsProgress()) recordPendingProgress(observation) else null
+            val owned = ownsProgress()
+            unrecorded.remove(observation)
+            if (!owned) return@withLock null
             // Equal-clock writes can be separated by one millisecond in the pending store.
             // Jump back must match the exact observation that reached the server.
             recordHistory(mediaItem, position, entry?.pending?.recordedAtMillis ?: observedAt)
@@ -1221,83 +1222,38 @@ class TtsRoadMediaService : MediaLibraryService() {
         return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
-    private fun ownsProgress(mediaItem: MediaItem, current: SessionState): Boolean {
-        val itemSession = mediaItem.mediaMetadata.extras?.getString("queue_session_key")
-        return audioItemBelongsToSession(mediaItem, current) &&
-            (itemSession == null || notificationSessionKey(current) == itemSession)
-    }
+    private fun ownsProgress(mediaItem: MediaItem, current: SessionState): Boolean = mediaItem.progressBelongsTo(current)
 
-    /** The stored position and the precise flag transition made by this observation. */
-    private data class RecordedProgress(val pending: PendingProgress, val newlyPlayed: Boolean)
-
-    /**
-     * Queue [mediaItem]'s position in [pendingProgress] for the current account, if it owns the
-     * item. Return the exact stored observation, or null when nothing was queued.
-     */
-    private suspend fun recordPendingProgress(
-        mediaItem: MediaItem,
-        position: Long,
-        duration: Long?,
-        queueEnded: Boolean,
-        deferPlayedMark: Boolean = sleepTimerProgress.deferPlayedMark(mediaItem),
-        observedAt: Long = System.currentTimeMillis(),
-    ): RecordedProgress? {
-        val extras = mediaItem.mediaMetadata.extras
-        val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 } ?: return null
-        val chapterId = extras.getInt("chapter_id").takeIf { it > 0 } ?: return null
-        // The account's `auto_mark_played`. The web player has honoured it since it was introduced
-        // and this client did not, marking past 96% regardless — and because the phone writes
-        // is_played to the same rows the browser reads, unticking the box in a browser was being
-        // overridden by the device doing most of the listening (#119).
-        //
-        // And sticky, like the web player: the server stores is_played exactly as sent, so replaying
-        // a finished chapter would otherwise un-mark it on the first tick (#325).
+    private suspend fun recordPendingProgress(observation: ProgressObservation): RecordedProgress? {
         val autoMark = preferences.current().autoMarkPlayed
         val recorded = withContext(Dispatchers.IO) {
             val owner = tokenStore.current()
-            if (!ownsProgress(mediaItem, owner)) return@withContext null
             // Reading preferences can span a sign-out. Serialize both the process-wide mark
             // and its durable observation with session changes so neither crosses accounts.
             tokenStore.withCurrentSession(owner) {
-                val decision = ServiceLocator.playedMarks.resolveObservation(
-                    chapterId = chapterId,
-                    snapshotRevision = extras.getLong(PlayedRevisionExtra),
-                    loadedAsPlayed = extras.getInt(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS, -1) ==
-                        MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED,
-                    thresholdReached = PlayedThreshold.reached(
-                        positionMs = position,
-                        durationMs = duration,
-                        autoMarkEnabled = autoMark,
-                        queueEnded = queueEnded,
-                        deferForSleepTimer = deferPlayedMark,
-                    ),
-                )
-                val pending = pendingProgress.record(
-                    fictionId = fictionId,
-                    chapterId = chapterId,
-                    positionSeconds = position / 1000.0,
-                    isPlayed = decision.isPlayed,
-                    owner = owner,
-                    observedAtMillis = observedAt,
-                )
-                RecordedProgress(pending, decision.newlyPlayed)
+                localRecording.record(observation, owner, autoMark)
             }
         } ?: return null
         // The disk write can outlive a sign-out. Recheck before updating the foreground library.
-        if (ownsProgress(mediaItem, tokenStore.current())) {
-            // The chapter list a screen has open follows the player as it saves, offline too, rather
-            // than keeping the positions it was fetched with until the next pull (#562).
-            ServiceLocator.libraryCache(applicationContext).applyProgress(
-                fictionId = fictionId,
-                chapterId = chapterId,
-                positionSeconds = position / 1000.0,
-                played = recorded.pending.isPlayed,
-                listenedAt = recorded.pending.clientUpdatedAt,
-                playingChapter = mediaItem.playingChapter(fictionId, chapterId, duration),
-                paused = !queueEnded && !player.playWhenReady && player.currentMediaItem?.mediaId == mediaItem.mediaId,
-            )
+        if (ownsProgress(observation.item, tokenStore.current())) {
+            val paused = !observation.completed && !player.playWhenReady &&
+                player.currentMediaItem?.mediaId == observation.item.mediaId
+            applyRecordedProgress(observation, recorded, paused)
         }
         return recorded
+    }
+
+    private fun applyRecordedProgress(observation: ProgressObservation, recorded: RecordedProgress, paused: Boolean) {
+        val pending = recorded.pending
+        ServiceLocator.libraryCache(applicationContext).applyProgress(
+            fictionId = pending.fictionId,
+            chapterId = pending.chapterId,
+            positionSeconds = pending.positionSeconds,
+            played = pending.isPlayed,
+            listenedAt = pending.clientUpdatedAt,
+            playingChapter = observation.item.playingChapter(pending.fictionId, pending.chapterId, observation.duration),
+            paused = paused,
+        )
     }
 
     /**
@@ -2165,45 +2121,6 @@ internal fun idleHistoryFlushListener(history: PlaybackHistoryStore, scope: Coro
             if (playbackState == Player.STATE_IDLE) scope.launch { history.flush() }
         }
     }
-
-internal data class ProgressObservation(
-    val item: MediaItem,
-    val position: Long,
-    val duration: Long?,
-    val completed: Boolean,
-    val deferMark: Boolean,
-    val observedAt: Long,
-)
-
-/** Only actual playback earns a new timestamp. A pending pause or seek keeps its original one. */
-internal suspend fun recordProgressForTeardown(
-    player: Player,
-    unrecorded: Collection<ProgressObservation>,
-    deferMark: (MediaItem) -> Boolean = { false },
-    record: suspend (ProgressObservation) -> Unit,
-) {
-    val live = player.currentMediaItem?.takeIf { player.isPlaying }?.let {
-        ProgressObservation(
-            it, player.currentPosition.coerceAtLeast(0L), player.duration.takeIf { ms -> ms > 0 },
-            completed = false, deferMark = deferMark(it), observedAt = System.currentTimeMillis(),
-        )
-    }
-    for (saved in unrecorded.sortedBy { it.observedAt }) {
-        if (saved.item.mediaId != live?.item?.mediaId) record(saved)
-    }
-    if (live != null) record(live)
-}
-
-internal suspend fun flushHistoryForTeardown(
-    player: Player,
-    history: PlaybackHistoryStore,
-    record: (MediaItem, Long) -> Unit,
-) {
-    if (player.isPlaying) {
-        player.currentMediaItem?.let { record(it, player.currentPosition.coerceAtLeast(0L)) }
-    }
-    history.flush()
-}
 
 @OptIn(UnstableApi::class)
 internal fun departingChapterProgressListener(
