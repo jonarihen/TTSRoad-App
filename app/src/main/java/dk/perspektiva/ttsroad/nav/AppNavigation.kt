@@ -5,6 +5,7 @@ import dk.perspektiva.ttsroad.data.FictionSummary
 enum class SettingsCategory(val title: String, val description: String) {
     Profile("Profile", "Security, devices and sign out"),
     Playback("Playback & sleep", "Speed, skip controls and sleep timer"),
+    Appearance("Appearance", "Night mode and readable text"),
     Storage("Downloads & storage", "Offline books and audio cache"),
     Library("Library & sharing", "Feeds, backups, shelf and exports"),
     Notifications("Notifications", "Player controls and chapter alerts"),
@@ -195,6 +196,14 @@ fun List<AppScreen>.navigateTo(screen: AppScreen): List<AppScreen> {
         existing >= 0 -> subList(0, existing + 1).toList()
         else -> this + screen
     }
+}
+
+/** Open the book above the player even when it started playback. Move, rather than duplicate,
+ * its existing entry so its scroll position survives and Back still returns to Now playing. */
+internal fun List<AppScreen>.openPlayingBook(book: AppScreen.Fiction): List<AppScreen> {
+    if (lastOrNull() != AppScreen.Player) return navigateTo(book)
+    val existing = firstOrNull { it.saveKey == book.saveKey }
+    return filterNot { it.saveKey == book.saveKey } + (existing ?: book)
 }
 
 /** Pop the top entry. The root entry is never popped, so the stack is never empty. */

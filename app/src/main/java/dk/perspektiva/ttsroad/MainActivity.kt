@@ -132,6 +132,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -325,6 +326,7 @@ import dk.perspektiva.ttsroad.nav.AppScreen
 import dk.perspektiva.ttsroad.nav.AppRoot
 import dk.perspektiva.ttsroad.nav.activeRoot
 import dk.perspektiva.ttsroad.nav.navigateTo
+import dk.perspektiva.ttsroad.nav.openPlayingBook
 import dk.perspektiva.ttsroad.nav.popScreen
 import dk.perspektiva.ttsroad.nav.readerFollowTarget
 import dk.perspektiva.ttsroad.nav.replaceTop
@@ -675,6 +677,7 @@ private fun TtsRoadApp(
                 selectedRoot = backStack.activeRoot,
                 canGoBack = backStack.size > 1,
                 onScreenChange = { backStack = backStack.navigateTo(it) },
+                onShowPlayingBook = { backStack = backStack.openPlayingBook(it) },
                 onRootChange = {
                     backStack = if (it == AppRoot.Settings) {
                         backStack.navigateTo(AppScreen.Settings)
@@ -768,6 +771,7 @@ internal fun MainScaffold(
     playbackController: PlaybackController,
     newChapters: NewChaptersState,
     onFictionRestored: (FictionSummary) -> Unit = onFictionUpdated,
+    onShowPlayingBook: (AppScreen.Fiction) -> Unit = { onScreenChange(it) },
     discoveryFinished: Boolean = true,
 ) {
     val context = LocalContext.current
@@ -840,12 +844,10 @@ internal fun MainScaffold(
         is AppScreen.NewChapterBook -> "Book updates"
     }
 
-    // The short offline queue ends before the missing chapter. Open the full book
-    // so the listener can fill the gap or explicitly pick a later saved chapter.
-    val gapBookId = playerState.fictionId?.takeIf { playerState.offlineGapChapterId != null }
-    val openGapBook: (() -> Unit)? = gapBookId?.let { id ->
-        { onScreenChange(AppScreen.Fiction(FictionSummary(id, playerState.fictionTitle.orEmpty()), reload = true)) }
+    val openPlayingBook: (() -> Unit)? = playerState.fictionId?.takeIf { it > 0 }?.let { id ->
+        { onShowPlayingBook(AppScreen.Fiction(FictionSummary(id, playerState.fictionTitle.orEmpty()), reload = true)) }
     }
+    val openGapBook = openPlayingBook?.takeIf { playerState.offlineGapChapterId != null }
 
     RoadScaffold(
         title = title,
@@ -879,7 +881,7 @@ internal fun MainScaffold(
                     onTogglePlayPause = playbackController::togglePlayPause,
                     onRetry = playbackController::retry,
                     onOpenGapBook = openGapBook
-                        ?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == gapBookId }
+                        ?.takeUnless { screen is AppScreen.Fiction && screen.fiction.id == playerState.fictionId }
                         ?.let { open -> { openDestination(open) } },
                 )
             }
@@ -976,7 +978,7 @@ internal fun MainScaffold(
                     onOpenReader = { onScreenChange(it) },
                     onOpenQueue = { onScreenChange(AppScreen.Queue) },
                     playedAfterJump = playedAfterJump,
-                    onOpenGapBook = openGapBook,
+                    onOpenBook = openPlayingBook,
                     onUnmarkOffer = { playedAfterJump = it },
                 )
 
@@ -2810,6 +2812,7 @@ private fun PlayerTitleBlock(
     textAlign: TextAlign,
     modifier: Modifier = Modifier,
     besideControls: Boolean = false,
+    onOpenBook: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier,
@@ -2831,16 +2834,35 @@ private fun PlayerTitleBlock(
             overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
         )
-        fictionTitle?.takeIf { it.isNotBlank() && it != title }?.let {
-            Spacer(modifier = Modifier.height(5.dp))
-            Text(
-                text = it,
-                style = if (besideControls) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                color = AarisColor.Muted,
-                maxLines = if (besideControls) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = textAlign,
-            )
+        val label = fictionTitle?.takeIf { it.isNotBlank() && it != title }
+        if (label != null || onOpenBook != null) {
+            val text = label ?: "Open book"
+            val link = if (onOpenBook == null) Modifier.padding(top = 5.dp) else Modifier
+                .sizeIn(minWidth = MinTouchTargetSize, minHeight = MinTouchTargetSize)
+                .clickable(onClickLabel = "Open book", role = Role.Button, onClick = onOpenBook)
+            Row(
+                modifier = link,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = text,
+                    style = if (besideControls) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                    color = if (onOpenBook != null) AarisColor.Accent else AarisColor.Muted,
+                    maxLines = if (besideControls) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = textAlign,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (onOpenBook != null) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_chevron),
+                        contentDescription = null,
+                        tint = AarisColor.Accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -2975,6 +2997,7 @@ internal fun PlayerScreenBody(
      * decoration it always was rather than a control that opens nothing.
      */
     onOpenCover: (() -> Unit)? = null,
+    onOpenBook: (() -> Unit)? = null,
 ) {
     // A drag previews locally. Only release seeks, and switching chapters drops a stale preview.
     val itemId = playerState.queue.getOrNull(playerState.currentIndex)?.mediaId
@@ -3057,6 +3080,7 @@ internal fun PlayerScreenBody(
                     if (!titleBelow) {
                         PlayerTitleBlock(
                             title = playerState.title,
+                            onOpenBook = onOpenBook,
                             fictionTitle = playerState.fictionTitle,
                             textAlign = TextAlign.Start,
                             modifier = Modifier.weight(1f),
@@ -3099,7 +3123,13 @@ internal fun PlayerScreenBody(
                     }
                 }
             }
-            if (landscape) thumbnail() else navigation()
+            // The compact player scrolls. Put the transport ahead of any wrapped titles or
+            // error details so Play and both skips are fully visible on first entry.
+            when {
+                landscape -> thumbnail()
+                compact -> transport(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                else -> navigation()
+            }
             playerState.error?.let { message ->
                 PlaybackErrorBanner(
                     message = message,
@@ -3118,7 +3148,10 @@ internal fun PlayerScreenBody(
                 )
             }
             if (compact) {
-                if (!landscape) thumbnail()
+                if (!landscape) {
+                    thumbnail()
+                    navigation()
+                }
             } else {
                 BoxWithConstraints(
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp, bottom = 20.dp),
@@ -3134,6 +3167,7 @@ internal fun PlayerScreenBody(
                 }
                 PlayerTitleBlock(
                     title = playerState.title,
+                    onOpenBook = onOpenBook,
                     fictionTitle = playerState.fictionTitle,
                     textAlign = TextAlign.Center,
                 )
@@ -3189,6 +3223,7 @@ internal fun PlayerScreenBody(
                     skipIntervalMs = skipIntervalMs,
                     onSkipBack = onSkipBack,
                     onSkipForward = onSkipForward,
+                    onSeek = onSeek,
                     bufferedPercentage = playerState.bufferedPercentage,
                 ),
             )
@@ -3222,6 +3257,7 @@ internal fun PlayerScreenBody(
                 if (titleBelow) {
                     PlayerTitleBlock(
                         title = playerState.title,
+                        onOpenBook = onOpenBook,
                         fictionTitle = playerState.fictionTitle,
                         textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -3229,7 +3265,7 @@ internal fun PlayerScreenBody(
                 }
                 navigation()
                 momentActions()
-            } else {
+            } else if (!compact) {
                 transport(Modifier.fillMaxWidth().padding(vertical = 16.dp))
             }
             FlowRow(
@@ -3272,7 +3308,7 @@ private fun PlayerScreen(
     skipIntervalMs: Long,
     onOpenReader: (AppScreen.Reader) -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenGapBook: (() -> Unit)?,
+    onOpenBook: (() -> Unit)?,
     playedAfterJump: Map<Int, Set<Int>>,
     onUnmarkOffer: (Map<Int, Set<Int>>) -> Unit,
 ) {
@@ -3390,7 +3426,8 @@ private fun PlayerScreen(
         } else {
             null
         },
-        onRetry = onOpenGapBook ?: playbackController::retry,
+        onOpenBook = onOpenBook,
+        onRetry = onOpenBook?.takeIf { playerState.offlineGapChapterId != null } ?: playbackController::retry,
         onSeek = playbackController::seekTo,
         onPreviousChapter = playbackController::skipToPreviousChapter,
         onSkipBack = { playbackController.skipBy(-skipIntervalMs) },
@@ -4092,7 +4129,7 @@ private fun DestinationDivider() {
 /** Account, listening preferences and app controls have separate surfaces. */
 private val settingsGroups = listOf(
     listOf(SettingsCategory.Profile),
-    listOf(SettingsCategory.Playback, SettingsCategory.Storage, SettingsCategory.Library),
+    listOf(SettingsCategory.Playback, SettingsCategory.Appearance, SettingsCategory.Storage, SettingsCategory.Library),
     listOf(SettingsCategory.Notifications, SettingsCategory.About),
 )
 
@@ -4127,6 +4164,7 @@ private fun SettingsDestination(category: SettingsCategory, onClick: () -> Unit)
     val icon = when (category) {
         SettingsCategory.Profile -> R.drawable.ic_profile
         SettingsCategory.Playback -> R.drawable.ic_headphones
+        SettingsCategory.Appearance -> R.drawable.ic_tune
         SettingsCategory.Storage -> R.drawable.ic_download
         SettingsCategory.Library -> R.drawable.ic_books
         SettingsCategory.Notifications -> R.drawable.ic_notifications_none_outlined
@@ -4134,7 +4172,7 @@ private fun SettingsDestination(category: SettingsCategory, onClick: () -> Unit)
     }
     val tint = when (category) {
         SettingsCategory.Profile -> AarisColor.Accent
-        SettingsCategory.Playback, SettingsCategory.Storage, SettingsCategory.Library -> MaterialTheme.colorScheme.secondary
+        SettingsCategory.Playback, SettingsCategory.Appearance, SettingsCategory.Storage, SettingsCategory.Library -> MaterialTheme.colorScheme.secondary
         SettingsCategory.Notifications, SettingsCategory.About -> AarisColor.Muted
     }
     DestinationRow(category.title, category.description, icon, tint, onClick = onClick)
@@ -4413,6 +4451,55 @@ internal fun SettingsScreen(
             }
         }
 
+        if (category == SettingsCategory.Appearance) {
+            AarisCard {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val titleStyle = MaterialTheme.typography.titleMedium
+                    MetaText(
+                        text = "These settings apply across the app on this phone. Use Appearance in Read along to change the reading page.",
+                        color = AarisColor.Dim,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = MinTouchTargetSize)
+                            .toggleable(
+                                value = prefs.nightMode,
+                                role = Role.Switch,
+                                onValueChange = { scope.launch { preferences.setNightMode(it) } },
+                            )
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Night mode", style = titleStyle)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            MetaText(
+                                text = "Use dimmer text on a black background.",
+                                color = AarisColor.Dim,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = prefs.nightMode,
+                            onCheckedChange = null,
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
+
+                    ReadableTextSetting(
+                        enabled = LocalReadableText.current,
+                        onEnabledChange = { scope.launch { preferences.setReadableText(it) } },
+                    )
+                }
+            }
+        }
+
         // One band, not two. Skip silence and volume boost were their own card under their own
         // caption, which read as a second subject; they are the same one -- how a chapter sounds
         // once it is playing -- and splitting them meant the reader had to know which of two
@@ -4594,43 +4681,6 @@ internal fun SettingsScreen(
                         onCheckedChange = null,
                     )
                 }
-
-                HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = MinTouchTargetSize)
-                        .toggleable(
-                            value = prefs.nightMode,
-                            role = Role.Switch,
-                            onValueChange = { scope.launch { preferences.setNightMode(it) } },
-                        )
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Night mode", style = titleStyle)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        MetaText(
-                            text = "Use dimmer text on a black background. " + PreferenceScope.DevicePlayer,
-                            color = AarisColor.Dim,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = prefs.nightMode,
-                        onCheckedChange = null,
-                    )
-                }
-
-                HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
-
-                ReadableTextSetting(
-                    enabled = LocalReadableText.current,
-                    onEnabledChange = { scope.launch { preferences.setReadableText(it) } },
-                )
 
                 HorizontalDivider(thickness = 1.dp, color = AarisColor.Line)
 
@@ -9502,9 +9552,8 @@ internal fun SettingsItem(label: String, value: String) {
  * What TalkBack says for the scrubber (#351). Without it the slider was read as a bare "37
  * percent", and a swipe moved it by Compose's default 5% — two minutes of a forty-minute chapter.
  *
- * The name and a time-based state replace the percentage; the range info's step count makes one
- * swipe equal one skip interval, the same distance the transport buttons move; and the custom
- * actions offer those two buttons from the slider itself, so they are a menu away without leaving it.
+ * The named actions and directional changes both call the transport controls. Android derives
+ * the increment from the range, so convert that increment to an actual skip when necessary.
  * Applied outside the slider's own semantics so these values are the ones that win.
  */
 internal fun Modifier.seekSliderSemantics(
@@ -9513,6 +9562,7 @@ internal fun Modifier.seekSliderSemantics(
     skipIntervalMs: Long,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
+    onSeek: (Long) -> Unit,
     bufferedPercentage: Int = 0,
 ): Modifier = semantics {
     contentDescription = "Position"
@@ -9526,6 +9576,32 @@ internal fun Modifier.seekSliderSemantics(
         range = 0f..durationMs.toFloat(),
         steps = steps,
     )
+    // Android adjusts by an equal fraction of the full range. That fraction cannot express
+    // an exact skip on a 59- or 89-second recording. Route those gestures through the same
+    // clamped controls as the buttons. The slider's pointer drag stays continuous.
+    if (skipIntervalMs > 0) setProgress { requested ->
+        val current = position.toFloat()
+        val limit = durationMs.toFloat()
+        val target = requested.coerceIn(0f, limit)
+        val increment = if (steps == 0) limit / 20f else limit / (steps + 1f)
+        // Accept an endpoint Android has already clamped. A distinct absolute seek, e.g.
+        // an accessibility service explicitly setting 75%, should still reach that point.
+        when {
+            !requested.isFinite() || target == current -> false
+            kotlin.math.abs(target - (current + increment).coerceAtMost(limit)) < 1f -> {
+                onSkipForward()
+                true
+            }
+            kotlin.math.abs(target - (current - increment).coerceAtLeast(0f)) < 1f -> {
+                onSkipBack()
+                true
+            }
+            else -> {
+                onSeek(target.toLong().coerceIn(0, durationMs))
+                true
+            }
+        }
+    }
     val interval = formatSkipInterval(skipIntervalMs)
     customActions = listOf(
         CustomAccessibilityAction("Back $interval") { onSkipBack(); true },
