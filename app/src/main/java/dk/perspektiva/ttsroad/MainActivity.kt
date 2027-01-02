@@ -532,6 +532,7 @@ private fun TtsRoadApp(
             // pulling first would always see it false and skip. Adopts only what the account holds
             // and this phone does not, and answers null rather than throwing on an older server.
             accountPreferenceSync.pull()
+            if (!repository.currentSession().isLoggedIn) return@resolvedSession
             playbackController.connect()
             // Offer once playback becomes possible, with the app's own explanation in front of the
             // system prompt rather than the bare prompt on its own.

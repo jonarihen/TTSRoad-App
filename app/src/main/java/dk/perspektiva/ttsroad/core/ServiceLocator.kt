@@ -212,7 +212,7 @@ object ServiceLocator {
     fun fictionSpeedPreferences(context: Context): FictionSpeedPreferences =
         fictionSpeedPreferences ?: synchronized(this) {
             fictionSpeedPreferences
-                ?: FictionSpeedPreferences(context.applicationContext)
+                ?: FictionSpeedPreferences(context.applicationContext, tokenStore(context).session)
                     .also { fictionSpeedPreferences = it }
         }
 
