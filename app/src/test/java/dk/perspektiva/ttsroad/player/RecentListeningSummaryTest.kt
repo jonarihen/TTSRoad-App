@@ -70,6 +70,35 @@ class RecentListeningSummaryTest {
     ) = recentListeningSummary(history, now = now, zone = zone)
 
     @Test
+    fun `ten elapsed minutes stay ten at every speed and across rate changes`() {
+        val start = at(today, 8, 0)
+        val speeds = listOf(0.5, 0.75, 1.0, 1.5, 2.0)
+        for (rate in speeds + listOf(null)) {
+            var position = 0L
+            val rows = (0..40).map { tick ->
+                if (tick != 0) position += (15_000 * (rate ?: speeds[tick % speeds.size])).toLong()
+                snap(start + tick * 15_000, position).copy(playing = tick < 40, startsSession = tick == 0)
+            }
+            val result = summarise(rows)
+            assertEquals("rate $rate", 600_000L, result.todayMs)
+            assertEquals(600_000L, result.retainedMs)
+        }
+    }
+
+    @Test
+    fun `a short pause or paused seek contributes no listening time`() {
+        val start = at(today, 8, 0)
+        val rows = listOf(
+            snap(start, 0L).copy(playing = true, startsSession = true),
+            snap(start + 5_000, 2_500).copy(playing = false),
+            snap(start + 10_000, 500_000).copy(playing = false),
+            snap(start + 25_000, 501_000).copy(playing = true, startsSession = true),
+            snap(start + 32_000, 505_000).copy(playing = false),
+        )
+        assertEquals(12_000L, summarise(rows).todayMs)
+    }
+
+    @Test
     fun `an empty history says nothing rather than zero hours`() {
         val summary = summarise(emptyList())
 
@@ -363,5 +392,27 @@ class RecentListeningSummaryTest {
         assertEquals((HistorySnapshotCapacity - 1) * 15_000L, summary.retainedMs)
         assertEquals(everything[400].timestamp, summary.oldestAt)
         assertEquals(everything.last().timestamp, summary.newestAt)
+    }
+
+    @Test
+    fun `skips and short stalls stay in one sitting while a pause starts another`() {
+        val start = at(today, 8, 0)
+        val skipped = listOf(
+            snap(start, 0L).copy(playing = true, startsSession = true),
+            snap(start + 15_000, 45_000).copy(playing = false),
+            snap(start + 15_000, 45_000).copy(playing = true),
+            snap(start + 30_000, 90_000).copy(playing = false),
+            snap(start + 32_000, 90_000).copy(playing = true),
+            snap(start + 47_000, 105_000).copy(playing = false),
+        )
+        assertEquals(1, summarise(skipped).todaySittings)
+        assertEquals(45_000L, summarise(skipped).todayMs)
+
+        val resumed = skipped + listOf(
+            snap(start + 50_000, 105_000).copy(playing = true, startsSession = true),
+            snap(start + 65_000, 120_000).copy(playing = true),
+        )
+        assertEquals(2, summarise(resumed).todaySittings)
+        assertEquals(60_000L, summarise(resumed).todayMs)
     }
 }

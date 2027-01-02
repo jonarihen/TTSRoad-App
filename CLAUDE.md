@@ -197,7 +197,7 @@ on pause, and at `STATE_ENDED`. `is_played` is set when past 96% or within the l
 never posts progress itself.
 
 **Jump back** (`player/PlaybackHistoryStore`): the same `saveCurrentProgress` call records a
-wall-clock → chapter+position snapshot, capped at 2000 entries (~8h) and persisted to
+wall-clock → chapter+position snapshot, kept for up to 72 hours or 8,000 entries and persisted to
 `filesDir/playback_history.json`. The player's jump-back sheet either seeks inside the loaded queue
 or, if the queue was cleared overnight, reloads the fiction from `fiction_id`/`chapter_id` and
 resumes at the historical position.

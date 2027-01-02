@@ -1731,15 +1731,53 @@ class TtsRoadRepository(
         return restored
     }
 
-    suspend fun markPlayed(chapterIds: List<Int>, played: Boolean): PlaybackMarkResponse =
-        withAuthorizedApi {
-            it.markPlayback(
-                PlaybackMarkRequest(
-                    chapterIds = chapterIds,
-                    played = played,
-                ),
-            )
+    private val markMutex = Mutex()
+
+    /**
+     * The mark endpoint replaces listening dates even on a repeated "played" and clears partial
+     * positions on "unplayed". Re-read the affected books before a bulk edit, in the same session
+     * as the write. Never expand the set the listener reviewed. Serialize repeated submissions and
+     * respect any changes made while the action sheet was open.
+     *
+     * Jump back also requires evidence that a mark belongs to the interrupted session. Missing or
+     * newer server dates are left alone. Return just the IDs the server says it changed.
+     */
+    internal suspend fun markPlayedChanges(
+        byFiction: Map<Int, Collection<Int>>,
+        played: Boolean,
+        asSession: SessionState? = null,
+        eligible: (ChapterSummary) -> Boolean = { true },
+    ): List<Int> = withContext(Dispatchers.IO) {
+        authorizedWithSession(asSession) { api, session ->
+            markMutex.withLock {
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                val changes = byFiction.flatMap { (fictionId, ids) ->
+                    val rows = api.chapters(fictionId).chapters.filter(eligible)
+                    rows.idsNeedingMark(ids, played)
+                }.distinct()
+                if (changes.isEmpty()) return@withLock emptyList()
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                val result = api.markPlayback(PlaybackMarkRequest(changes, played))
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                changes.intersect(result.chapterIds.toSet()).toList()
+            }
         }
+    }
+
+    suspend fun markPlayed(
+        chapterIds: List<Int>,
+        played: Boolean,
+        asSession: SessionState? = null,
+    ): PlaybackMarkResponse = withContext(Dispatchers.IO) {
+        authorizedWithSession(asSession) { api, session ->
+            markMutex.withLock {
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                val result = api.markPlayback(PlaybackMarkRequest(chapterIds, played))
+                check(session.isSameSession(tokenStore.current())) { "Sign-in changed. Open the book again." }
+                result
+            }
+        }
+    }
 
     /**
      * The shared Up Next queue, or null on a server without one.

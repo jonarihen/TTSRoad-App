@@ -57,9 +57,11 @@ internal fun RecentListeningSettings(historyStore: PlaybackHistoryStore) {
         now = System.currentTimeMillis()
         onPauseOrDispose { }
     }
-    val summary = remember(history, now) { recentListeningSummary(history, now = now) }
+    // A long listen can cross midnight with this screen continuously visible.
+    val observed = remember(history, now) { maxOf(now, System.currentTimeMillis()) }
+    val summary = remember(history, observed) { recentListeningSummary(history, now = observed) }
 
-    RecentListeningCard(summary = summary, now = now)
+    RecentListeningCard(summary = summary, now = observed)
 }
 
 /**

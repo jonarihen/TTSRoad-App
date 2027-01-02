@@ -85,9 +85,11 @@ import dk.perspektiva.ttsroad.player.BreadcrumbPruneIntervalMs
 import dk.perspektiva.ttsroad.player.InProcessPlayer
 import dk.perspektiva.ttsroad.player.historyAccountKey
 import dk.perspektiva.ttsroad.player.historyAccountKeys
+import dk.perspektiva.ttsroad.player.ListeningSessionStarts
 import dk.perspektiva.ttsroad.player.NetworkReturnWatcher
 import dk.perspektiva.ttsroad.player.TransientPlaybackRetry
 import dk.perspektiva.ttsroad.player.PendingProgress
+import dk.perspektiva.ttsroad.player.waitingForAudio
 import dk.perspektiva.ttsroad.player.PendingProgressStore
 import dk.perspektiva.ttsroad.player.OwnerProgressFlush
 import dk.perspektiva.ttsroad.player.adSkipTarget
@@ -147,10 +149,10 @@ private const val SpeechMinBufferMs = 120_000
 private const val SpeechMaxBufferMs = 300_000
 
 // How long an offline resume waits for the download index to load (#327).
-private const val DownloadIndexWaitMs = 2_000L
+internal const val DownloadIndexWaitMs = 2_000L
 
 /** How long a cold-start resume waits on the network before serving the saved library (#483). */
-private const val ResumeDeadlineMs = 12_000L
+internal const val ResumeDeadlineMs = 12_000L
 
 @OptIn(UnstableApi::class)
 class TtsRoadMediaService : MediaLibraryService() {
@@ -218,6 +220,8 @@ class TtsRoadMediaService : MediaLibraryService() {
     // Throttles for the server-side jump-back trail; see player/PlaybackBreadcrumbs.kt.
     private var lastBreadcrumbAt: Long? = null
     private var lastBreadcrumbPruneAt: Long? = null
+
+    private val sessionStarts = ListeningSessionStarts()
 
     // What the launcher was last asked to draw; see widgetRedrawKey (#338).
     private var lastWidgetRedraw: WidgetRedrawKey? = null
@@ -434,6 +438,20 @@ class TtsRoadMediaService : MediaLibraryService() {
                         otherDeviceWatch.reset()
                         yieldedToOtherDevice = false
                         autoArmSleepTimer()
+                        // Anchor local elapsed time at the start of actual playback. A pause,
+                        // buffering or a new process must never add time between two ticks.
+                        val startsSession = sessionStarts.onPlaying()
+                        player.currentMediaItem?.let { item ->
+                            val position = player.currentPosition
+                            val observedAt = System.currentTimeMillis()
+                            serviceScope.launch {
+                                recording.withLock {
+                                    if (ownsProgress(item, tokenStore.current())) {
+                                        recordHistory(item, position, observedAt, playing = true, startsSession = startsSession)
+                                    }
+                                }
+                            }
+                        }
                         // Do not wait for the first 15-second progress tick to turn Play into Pause.
                         serviceScope.launch { publishNowPlaying(forcePlaying = true) }
                     }
@@ -468,6 +486,12 @@ class TtsRoadMediaService : MediaLibraryService() {
                     serviceScope.launch { publishNowPlaying(forcePlaying = null) }
                 }
 
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    sessionStarts.onPlayWhenReadyChanged(playWhenReady)
+                    // A cancelled pending start changes neither isPlaying nor the playback state.
+                    serviceScope.launch { publishNowPlaying(forcePlaying = null) }
+                }
+
                 override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
                     // Extrapolation uses speed, so changing it invalidates the stored baseline.
                     serviceScope.launch { publishNowPlaying(forcePlaying = null) }
@@ -489,14 +513,14 @@ class TtsRoadMediaService : MediaLibraryService() {
                 response.chapters.mapNotNull { TtsRoadMediaItems.chapter(it, response.fiction, url) }
                     .map { withAudioAccount(it, account) }
             },
-            advance = advance@{
+            advance = advance@{ canAdvance ->
                 val origin = audioAuth
                 val account = origin.account
                 val owner = tokenStore.current()
                 if (!owner.isLoggedIn || owner.audioAuthSnapshot() != origin) return@advance null
                 // A short book can finish before the first discovery after a car-only start.
                 withTimeoutOrNull(ResumeDeadlineMs) { repository.ensureCurrentCapabilities() }
-                if (audioAuth != origin) return@advance null
+                if (audioAuth != origin || !canAdvance()) return@advance null
                 val response = repository.advanceQueue(owner)
                 when (response?.status) {
                     null, "empty" -> null
@@ -605,7 +629,10 @@ class TtsRoadMediaService : MediaLibraryService() {
                 sleepTimerProgress::deferPlayedMark,
             ) { observation, entry ->
                 applyRecordedProgress(observation, entry, paused = false)
-                recordHistory(observation.item, observation.position, entry.pending.recordedAtMillis)
+                recordHistory(
+                    observation.item, observation.position, entry.pending.recordedAtMillis, observation.playing,
+                    newlyPlayed = entry.newlyPlayed,
+                )
             }
         }
         shakeDetector?.stop()
@@ -745,7 +772,7 @@ class TtsRoadMediaService : MediaLibraryService() {
             .firstOrNull()
 
         val failure = classifyPlaybackError(error.errorCode, httpFailure?.responseCode)
-        transientRetry.onFailure(error, failure is PlaybackFailure.Transient)
+        transientRetry.onFailure(error, failure)
         when (failure) {
             PlaybackFailure.Unauthorized -> {
                 // Same conclusion as a 401 on an API call: the stored token cannot be used again,
@@ -775,7 +802,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 }
             }
 
-            // Retried by transientRetry, above; the backoff here is only for a rotated credential.
+            // Stream recovery owns these. The backoff here is only for a rotated credential.
             is PlaybackFailure.Transient, is PlaybackFailure.Permanent -> {
                 retryJob?.cancel()
                 retryAttempt = 0
@@ -802,6 +829,10 @@ class TtsRoadMediaService : MediaLibraryService() {
             while (isActive) {
                 delay(15_000)
                 if (player.isPlaying) saveCurrentProgress(queueEnded = false)
+                else if (player.waitingForAudio) {
+                    // A long recovery still needs a live Pause action, without saving progress.
+                    publishNowPlaying(forcePlaying = false)
+                }
             }
         }
     }
@@ -971,6 +1002,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 nowMs = android.os.SystemClock.elapsedRealtime(),
                 isPlaying = player.isPlaying,
                 chapterRemainingMs = chapterRemainingMs(),
+                waitingForAudio = player.waitingForAudio,
             ),
         )
     }
@@ -1156,7 +1188,14 @@ class TtsRoadMediaService : MediaLibraryService() {
         if (visibleChange) runCatching { NowPlayingWidget().updateAll(this) }
     }
 
-    private fun recordHistory(mediaItem: MediaItem, position: Long, timestamp: Long = System.currentTimeMillis()) {
+    private fun recordHistory(
+        mediaItem: MediaItem,
+        position: Long,
+        timestamp: Long = System.currentTimeMillis(),
+        playing: Boolean = player.isPlaying,
+        startsSession: Boolean = false,
+        newlyPlayed: Boolean = false,
+    ) {
         val extras = mediaItem.mediaMetadata.extras
         ServiceLocator.playbackHistory(this).record(
             timestamp = timestamp,
@@ -1166,6 +1205,9 @@ class TtsRoadMediaService : MediaLibraryService() {
             title = mediaItem.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() } ?: "Chapter",
             fictionTitle = mediaItem.mediaMetadata.albumTitle?.toString(),
             positionMs = position,
+            playing = playing,
+            startsSession = startsSession,
+            newlyPlayed = newlyPlayed,
         )
     }
 
@@ -1188,8 +1230,9 @@ class TtsRoadMediaService : MediaLibraryService() {
         flushHistory: Boolean = queueEnded,
     ) {
         val observedAt = System.currentTimeMillis()
+        val playing = player.isPlaying
         val deferPlayedMark = sleepTimerProgress.deferPlayedMark(mediaItem)
-        val observation = ProgressObservation(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt, player.isPlaying)
+        val observation = ProgressObservation(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt, playing)
         suspend fun ownsProgress(): Boolean = ownsProgress(mediaItem, tokenStore.current())
         val extras = mediaItem.mediaMetadata.extras
         val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 }
@@ -1203,7 +1246,10 @@ class TtsRoadMediaService : MediaLibraryService() {
             if (!owned) return@withLock null
             // Equal-clock writes can be separated by one millisecond in the pending store.
             // Jump back must match the exact observation that reached the server.
-            recordHistory(mediaItem, position, entry?.pending?.recordedAtMillis ?: observedAt)
+            recordHistory(
+                mediaItem, position, entry?.pending?.recordedAtMillis ?: observedAt, playing,
+                newlyPlayed = entry?.newlyPlayed == true,
+            )
             if (flushHistory) ServiceLocator.playbackHistory(this).flush()
             entry?.pending
         }
@@ -1663,12 +1709,12 @@ class TtsRoadMediaService : MediaLibraryService() {
     }
 
     /** The queue to resume when the car (or a media button) asks to play with nothing loaded. */
-    private suspend fun resumeQueue(): MediaSession.MediaItemsWithStartPosition? {
+    private suspend fun resumeQueue(deadlineMs: Long): MediaSession.MediaItemsWithStartPosition? {
         val session = librarySessionGeneration
         // On weak signal each network call waits up to its own connect/read timeout, one after the
         // other; the car would show a spinner for a minute. Past the deadline, serve what is on disk (#483).
         return withinResumeDeadline(
-            deadlineMs = ResumeDeadlineMs,
+            deadlineMs = deadlineMs,
             online = {
                 val library = afterPendingProgress(
                     flush = { progressSync.flush() },
@@ -1786,6 +1832,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 return service.serviceScope.future {
                     SessionBoundQueue.install(args.getString("ticket"), session.player, service.tokenStore) { owner ->
                         ++selectionGeneration
+                        service.sessionStarts.onQueueChosen()
                         service.boundQueueSession = owner
                         service.audioAuth = owner.audioAuthSnapshot()
                     }
@@ -1827,7 +1874,11 @@ class TtsRoadMediaService : MediaLibraryService() {
                 // The timer is the same one the app's sheets drive, so the player screen shows a
                 // timer armed from the lockscreen and vice versa.
                 service.sleepTimer.cyclePreset(service.sleepTimerDefaultMinutes)
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                val label = SleepTimerController.buttonLabel(service.sleepTimer.state.value)
+                service.publishPlaybackFeedback(label)
+                return Futures.immediateFuture(
+                    SessionResult(SessionResult.RESULT_SUCCESS, Bundle().apply { putString(PlaybackFeedbackMessage, label) }),
+                )
             }
             val delta = when (customCommand.customAction) {
                 TtsRoadSessionCommands.SkipBack -> -service.skipIntervalMs
@@ -1932,6 +1983,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                 val result = resolve(origin, generation)
                     ?: throw selectionFailure("This book is unavailable. Reconnect or choose a downloaded chapter.")
                 if (!current()) throw UnsupportedOperationException("The listener or selection changed")
+                service.sessionStarts.onQueueChosen()
                 result.forAudioAccount(origin.account)
             } catch (failure: PlaybackRequestFailure) {
                 if (current()) runCatching { session.sendError(failure.sessionError) }
@@ -1981,7 +2033,7 @@ class TtsRoadMediaService : MediaLibraryService() {
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
             playbackRequest(mediaSession) { _, _ ->
-                service.resumeQueue() ?: throw selectionFailure("Nothing to resume")
+                service.resumeQueue(controller.resumeDeadlineMs()) ?: throw selectionFailure("Nothing to resume")
             }
 
         // Media3 splits searching in two: onSearch does the work and reports how many results

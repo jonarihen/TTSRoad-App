@@ -169,6 +169,19 @@ fun List<ChapterSummary>.chapterRowKeys(): List<String> {
     }
 }
 
+/**
+ * Keep reading order and change only rows which need it. Re-marking a finished chapter replaces
+ * its original listening date. Unmarking a partly heard, already unplayed chapter erases its place.
+ */
+internal fun List<ChapterSummary>.idsNeedingMark(ids: Collection<Int>, played: Boolean): List<Int> {
+    val eligible = asSequence()
+        .filter { it.resolvedIsPlayed != played && !it.excluded }
+        .map { it.resolvedChapterId }
+        .filter { it > 0 }
+        .toSet()
+    return ids.distinct().filter { it in eligible }
+}
+
 /** Every markable chapter id in the list. */
 fun List<ChapterSummary>.allChapterIds(): List<Int> =
     mapNotNull { it.resolvedChapterId.takeIf { id -> id > 0 } }

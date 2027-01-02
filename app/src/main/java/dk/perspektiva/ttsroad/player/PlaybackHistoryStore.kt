@@ -56,6 +56,12 @@ data class HistorySnapshot(
      * happens to share the id there (#368). Null on snapshots written before the key existed.
      */
     val account: String? = null,
+    /** Whether audio was playing immediately after this observation. Null on legacy entries. */
+    val playing: Boolean? = null,
+    /** The first audio after a pause or in a new process. A seek or a stall continues its session. */
+    val startsSession: Boolean = false,
+    /** Only an automatic transition from unplayed to played can be undone by Jump back. */
+    val newlyPlayed: Boolean = false,
 )
 
 /**
@@ -146,6 +152,7 @@ private sealed interface PendingPersist {
 class PlaybackHistoryStore internal constructor(
     private val persistence: HistoryPersistence,
     private val scope: CoroutineScope,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     constructor(context: Context) : this(
         FileHistoryPersistence(File(context.applicationContext.filesDir, "playback_history.json")),
@@ -174,6 +181,23 @@ class PlaybackHistoryStore internal constructor(
     private val _snapshots = MutableStateFlow(load())
     val snapshots: StateFlow<List<HistorySnapshot>> = _snapshots.asStateFlow()
 
+    init {
+        trimExpired()
+    }
+
+    /** Also called when the app returns to the foreground after days without playback. */
+    fun trimExpired() {
+        synchronized(lock) {
+            val current = _snapshots.value
+            val fresh = trimHistory(current, now())
+            if (fresh === current) return
+            _snapshots.value = fresh
+            pending = if (fresh.isEmpty()) PendingPersist.Delete(++generation)
+                else PendingPersist.Write(++generation, fresh)
+        }
+        scope.launch { persistPending() }
+    }
+
     fun record(
         timestamp: Long,
         mediaId: String,
@@ -182,15 +206,25 @@ class PlaybackHistoryStore internal constructor(
         title: String,
         fictionTitle: String?,
         positionMs: Long,
+        playing: Boolean? = null,
+        startsSession: Boolean = false,
+        newlyPlayed: Boolean = false,
     ) {
         if (mediaId.isBlank()) return
-        val snap = HistorySnapshot(
-            timestamp, mediaId, fictionId, chapterId, title, fictionTitle, positionMs.coerceAtLeast(0L), account,
-        )
         synchronized(lock) {
+            val snap = HistorySnapshot(
+                timestamp, mediaId, fictionId, chapterId, title, fictionTitle, positionMs.coerceAtLeast(0L), account,
+                playing, startsSession, newlyPlayed,
+            )
             val current = _snapshots.value
             val last = current.lastOrNull()
-            val updated = if (last != null && last.mediaId == mediaId && timestamp - last.timestamp < 5_000L) {
+            // The row that ends a stall is where counting resumes, so a tick must not replace it.
+            val endsStall = last?.playing == true && current.getOrNull(current.lastIndex - 1)?.playing == false
+            // Coalesce duplicate ticks, never a play/pause boundary or the one sample that
+            // proves this phone marked the chapter during the interrupted session.
+            val updated = if (last != null && last.mediaId == mediaId && timestamp - last.timestamp in 0L..4_999L &&
+                last.playing == playing && !endsStall && !last.startsSession && !startsSession && !last.newlyPlayed && !newlyPlayed
+            ) {
                 current.dropLast(1) + snap
             } else {
                 current + snap

@@ -296,6 +296,7 @@ import dk.perspektiva.ttsroad.data.ReaderScreenOnGraceMs
 import dk.perspektiva.ttsroad.data.shouldKeepReaderScreenOn
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.allChapterIds
+import dk.perspektiva.ttsroad.data.idsNeedingMark
 import dk.perspektiva.ttsroad.data.audiobookExportEncoderNote
 import dk.perspektiva.ttsroad.data.audiobookExportRows
 import dk.perspektiva.ttsroad.data.canReadServerLogs
@@ -332,6 +333,7 @@ import dk.perspektiva.ttsroad.nav.openPlayingBook
 import dk.perspektiva.ttsroad.nav.popScreen
 import dk.perspektiva.ttsroad.nav.readerFollowTarget
 import dk.perspektiva.ttsroad.nav.replaceTop
+import dk.perspektiva.ttsroad.nav.navigationAccount
 import dk.perspektiva.ttsroad.nav.rememberNavigationStack
 import dk.perspektiva.ttsroad.nav.rootBackStack
 import dk.perspektiva.ttsroad.nav.saveKey
@@ -339,6 +341,7 @@ import dk.perspektiva.ttsroad.nav.switchToRoot
 import dk.perspektiva.ttsroad.nav.withFiction
 import dk.perspektiva.ttsroad.player.fictionListeningSummary
 import dk.perspektiva.ttsroad.player.jumpBackAndOffer
+import dk.perspektiva.ttsroad.player.SleepCompletion
 import dk.perspektiva.ttsroad.player.jumpBackOptions
 import dk.perspektiva.ttsroad.player.excerptAt
 import dk.perspektiva.ttsroad.player.HistorySnapshot
@@ -458,6 +461,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        ServiceLocator.playbackHistory(this).trimExpired()
         val downloads = ServiceLocator.offlineDownloads(this)
         downloads.retryPendingKeepAheadRelease()
         downloads.retryPendingIdentityMigration()
@@ -791,12 +795,14 @@ internal fun MainScaffold(
     // Held here rather than by the player so it outlives a trip away from the player and back:
     // the jump-back sheet raises it and the player answers it whenever it is next on screen
     // (#484). Sign-out leaves the scaffold, so no other account inherits it.
-    var playedAfterJump by remember { mutableStateOf<Map<Int, Set<Int>>>(emptyMap()) }
+    var playedAfterJump by remember(session.navigationAccount) {
+        mutableStateOf<List<SleepCompletion>>(emptyList())
+    }
     // Saved UI state (scroll offsets, search text) is kept per stack entry, so returning to a
     // screen lands where it was left. Dropping an entry drops its state with it.
     // The launcher keys and editor drafts belong to this login. Keep the current scaffold
     // through a password rotation, but reject another login's saved registry after recreation.
-    val owner = remember(session.username, session.serverInstanceId) { notificationSessionKey(session) }
+    val owner = remember(session.navigationAccount) { notificationSessionKey(session) }
     val stateHolder = androidx.compose.runtime.key(owner) { rememberSaveableStateHolder() }
     // Back from a book returns to its list. Leaving Browse ends the opt-in for this visit.
     var stoppedBrowse by remember(owner) { mutableStateOf(StoppedBrowseState()) }
@@ -995,6 +1001,7 @@ internal fun MainScaffold(
 
                 AppScreen.Player -> PlayerScreen(
                     padding = padding,
+                    session = session,
                     playerState = playerState,
                     playbackController = playbackController,
                     skipIntervalMs = skipIntervalMs,
@@ -1424,6 +1431,8 @@ private fun FictionScreen(
     // about the book in front of you, and carrying the text to the next one would only hide it.
     var chapterQuery by remember(fiction.id) { mutableStateOf("") }
     var bulkTarget by remember(fiction.id) { mutableStateOf<ChapterSummary?>(null) }
+    var markingIds by remember(fiction.id) { mutableStateOf<Set<Int>>(emptySet()) }
+    var resetChapters by remember(fiction.id) { mutableStateOf<List<Int>>(emptyList()) }
     var rangeTarget by remember(fiction.id) { mutableStateOf<ChapterSummary?>(null) }
     var confirmDelete by remember(fiction.id) { mutableStateOf(false) }
     var isDeleting by remember(fiction.id) { mutableStateOf(false) }
@@ -1752,23 +1761,35 @@ private fun FictionScreen(
         }
     }
 
-    /**
-     * Mark [ids] played/unplayed in one request and patch the loaded rows in place — bulk marking a
-     * few hundred chapters should not cost a reload of the whole list. The patch goes through the
-     * shared cache, so the rows stay updated after navigating away and back.
-     */
-    fun mark(ids: List<Int>, played: Boolean) {
-        if (ids.isEmpty()) return
+    fun mark(requested: List<Int>, played: Boolean, bulk: Boolean = false) {
+        if (requested.isEmpty() || requested.any { it in markingIds }) return
+        val writing = requested.toSet()
+        markingIds += writing
         scope.launch {
             error = null
-            runCatching { repository.markPlayed(ids, played) }
-                .onSuccess {
+            try {
+                val ids = if (bulk) {
+                    repository.markPlayedChanges(mapOf(fiction.id to requested), played, asSession = session)
+                } else {
+                    repository.markPlayed(requested, played, asSession = session).chapterIds
+                }
+                if (ids.isNotEmpty()) {
                     cache.applyPlayed(fiction.id, ids, played)
-                    // The playing item's extras still carry the old flag; this is what the service
-                    // believes over them on its next progress tick (#325).
+                    // The playing item's extras still carry the old flag. The service must
+                    // honor the new one on the next progress tick (#325).
                     ServiceLocator.playedMarks.remember(ids, played)
                 }
-                .onFailure { error = it.userMessage("Could not update chapter") }
+                if (ids.size != requested.size) {
+                    cache.refreshChapters(fiction.id, quiet = true)
+                    maintenanceNote = "Kept chapters that had already changed."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.userMessage("Could not update chapters")
+            } finally {
+                markingIds -= writing
+            }
         }
     }
 
@@ -2126,20 +2147,21 @@ private fun FictionScreen(
                 ChapterBulkSheet(
                     chapter = target,
                     previousIds = remember(chapters, target) {
-                        chapters.chapterIdsBefore(target.resolvedChapterId)
+                        chapters.idsNeedingMark(chapters.chapterIdsBefore(target.resolvedChapterId), played = true)
                     },
-                    allIds = remember(chapters) { chapters.allChapterIds() },
+                    allIds = remember(chapters) { chapters.idsNeedingMark(chapters.allChapterIds(), played = true) },
+                    playedIds = remember(chapters) { chapters.idsNeedingMark(chapters.allChapterIds(), played = false) },
                     onDismiss = { bulkTarget = null },
                     onMark = { ids ->
                         bulkTarget = null
-                        mark(ids, played = true)
+                        mark(ids, played = true, bulk = true)
                     },
                     fromHereIds = remember(chapters, target) {
-                        chapters.chapterIdsFrom(target.resolvedChapterId)
+                        chapters.idsNeedingMark(chapters.chapterIdsFrom(target.resolvedChapterId), played = false)
                     },
                     onMarkUnplayed = { ids ->
                         bulkTarget = null
-                        mark(ids, played = false)
+                        resetChapters = ids
                     },
                     onMarkRange = {
                         rangeTarget = target
@@ -2171,7 +2193,7 @@ private fun FictionScreen(
                     } else {
                         null
                     },
-                    isBusy = isMaintaining,
+                    isBusy = isMaintaining || markingIds.isNotEmpty(),
                     onRetry = repair?.let { action ->
                         {
                             bulkTarget = null
@@ -2246,7 +2268,22 @@ private fun FictionScreen(
                     onDismiss = { rangeTarget = null },
                     onMark = { ids, played ->
                         rangeTarget = null
-                        mark(ids, played)
+                        if (played) mark(ids, played = true, bulk = true) else resetChapters = ids
+                    },
+                )
+            }
+
+            if (resetChapters.isNotEmpty()) {
+                ConfirmDialog(
+                    title = "Mark as unplayed?",
+                    body = "This clears saved positions and listening dates for " +
+                        listeningPlural(resetChapters.size, "finished chapter") +
+                        " on your account. Unfinished chapters keep their positions.",
+                    confirmLabel = "Mark unplayed",
+                    onDismiss = { resetChapters = emptyList() },
+                    onConfirm = {
+                        mark(resetChapters, played = false, bulk = true)
+                        resetChapters = emptyList()
                     },
                 )
             }
@@ -2678,6 +2715,7 @@ internal fun ChapterBulkSheet(
     allIds: List<Int>,
     onDismiss: () -> Unit,
     onMark: (List<Int>) -> Unit,
+    playedIds: List<Int>,
     /** This chapter and every one after it in reading order — the undo for sleeping through them. */
     fromHereIds: List<Int> = emptyList(),
     onMarkUnplayed: ((List<Int>) -> Unit)? = null,
@@ -2727,17 +2765,13 @@ internal fun ChapterBulkSheet(
         }
         AarisActionRow(
             title = "Mark all previous as played",
-            subtitle = if (previousIds.isEmpty()) {
-                "Nothing before this chapter"
-            } else {
-                "${previousIds.size} chapters"
-            },
+            subtitle = listeningPlural(previousIds.size, "unplayed chapter"),
             enabled = !isBusy && previousIds.isNotEmpty(),
             onClick = { onMark(previousIds) },
         )
         AarisActionRow(
             title = "Mark all as played",
-            subtitle = "${allIds.size} chapters",
+            subtitle = listeningPlural(allIds.size, "unplayed chapter"),
             enabled = !isBusy && allIds.isNotEmpty(),
             onClick = { onMark(allIds) },
         )
@@ -2746,22 +2780,22 @@ internal fun ChapterBulkSheet(
         onMarkUnplayed?.let { markUnplayed ->
             AarisActionRow(
                 title = "Mark this and later as unplayed",
-                subtitle = "${fromHereIds.size} chapters",
+                subtitle = listeningPlural(fromHereIds.size, "finished chapter"),
                 enabled = !isBusy && fromHereIds.isNotEmpty(),
                 onClick = { markUnplayed(fromHereIds) },
             )
             AarisActionRow(
                 title = "Mark all as unplayed",
-                subtitle = "${allIds.size} chapters",
-                enabled = !isBusy && allIds.isNotEmpty(),
-                onClick = { markUnplayed(allIds) },
+                subtitle = listeningPlural(playedIds.size, "finished chapter"),
+                enabled = !isBusy && playedIds.isNotEmpty(),
+                onClick = { markUnplayed(playedIds) },
             )
         }
         onMarkRange?.let { openRange ->
             AarisActionRow(
                 title = "Mark a range of chapters…",
                 subtitle = "From one chapter number to another, as played or unplayed",
-                enabled = !isBusy && allIds.isNotEmpty(),
+                enabled = !isBusy && (allIds.isNotEmpty() || playedIds.isNotEmpty()),
                 onClick = openRange,
             )
         }
@@ -2809,7 +2843,7 @@ internal fun ChapterBulkSheet(
  * 400 to 650. The count is shown before anything is sent, so a typo is visible, not applied.
  */
 @Composable
-private fun ChapterRangeDialog(
+internal fun ChapterRangeDialog(
     chapters: List<ChapterSummary>,
     initial: String,
     onDismiss: () -> Unit,
@@ -2826,12 +2860,14 @@ private fun ChapterRangeDialog(
             chapters.chapterIdsInRange(fromNumber, toNumber)
         }
     }
+    val markPlayed = remember(chapters, ids) { chapters.idsNeedingMark(ids, played = true) }
+    val markUnplayed = remember(chapters, ids) { chapters.idsNeedingMark(ids, played = false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = AarisColor.BgRaise,
         title = { Text("Mark a range", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = from,
@@ -2851,19 +2887,20 @@ private fun ChapterRangeDialog(
                     )
                 }
                 MetaText(
-                    text = if (ids.isEmpty()) "No chapters in that range" else "${ids.size} chapters",
+                    text = if (ids.isEmpty()) "No chapters in that range" else
+                        "${markPlayed.size} to mark played · ${markUnplayed.size} to mark unplayed",
                     color = AarisColor.Muted,
                 )
             }
         },
         confirmButton = {
             Row {
-                TextButton(enabled = ids.isNotEmpty(), onClick = { onMark(ids, false) }) {
+                TextButton(enabled = markUnplayed.isNotEmpty(), onClick = { onMark(markUnplayed, false) }) {
                     Text("Unplayed")
                 }
                 Button(
-                    enabled = ids.isNotEmpty(),
-                    onClick = { onMark(ids, true) },
+                    enabled = markPlayed.isNotEmpty(),
+                    onClick = { onMark(markPlayed, true) },
                 ) { Text("Played") }
             }
         },
@@ -3316,7 +3353,7 @@ internal fun PlayerScreenBody(
                     modifier = Modifier.semantics { contentDescription = "${spokenDuration(positionMs)} played" },
                 )
                 if (playerState.waitingForAudio) {
-                    Text("Buffering", style = MaterialTheme.typography.labelLarge, color = AarisColor.Accent)
+                    Text(playerState.waitingDescription, style = MaterialTheme.typography.labelLarge, color = AarisColor.Accent)
                 } else if (durationMs > 0) {
                     val remaining = remainingMs(positionMs, durationMs)
                     val atSpeed = remainingMsAtSpeed(positionMs, durationMs, playerState.speed)
@@ -3380,6 +3417,7 @@ internal fun PlayerScreenBody(
 @Composable
 private fun PlayerScreen(
     padding: PaddingValues,
+    session: SessionState,
     playerState: PlayerUiState,
     playbackController: PlaybackController,
     skipIntervalMs: Long,
@@ -3388,8 +3426,8 @@ private fun PlayerScreen(
     onOpenBook: (() -> Unit)?,
     onOpenFiction: (FictionSummary) -> Unit,
     onOpenHome: () -> Unit,
-    playedAfterJump: Map<Int, Set<Int>>,
-    onUnmarkOffer: (Map<Int, Set<Int>>) -> Unit,
+    playedAfterJump: List<SleepCompletion>,
+    onUnmarkOffer: (List<SleepCompletion>) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -3711,7 +3749,7 @@ private fun PlayerScreen(
                         title = row.item.title,
                         status = when {
                             row.index != playerState.currentIndex -> null
-                            playerState.waitingForAudio -> "Buffering"
+                            playerState.waitingForAudio -> playerState.waitingDescription
                             playerState.isPlaying -> "Playing"
                             playerState.error != null -> "Stopped"
                             else -> "Paused"
@@ -3788,37 +3826,14 @@ private fun PlayerScreen(
     }
 
     if (playedAfterJump.isNotEmpty()) {
-        val count = playedAfterJump.values.sumOf { it.size }
-        val dismiss = { onUnmarkOffer(emptyMap()) }
-        AlertDialog(
-            onDismissRequest = dismiss,
-            containerColor = AarisColor.BgRaise,
-            title = { Text("Mark as unplayed?", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Text(
-                    text = "Playback carried on through $count " +
-                        (if (count == 1) "chapter" else "chapters") +
-                        " after this point, marking the ones it finished as played. Mark them " +
-                        "unplayed so they show up as unheard?",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AarisColor.Muted,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val marked = playedAfterJump
-                        onUnmarkOffer(emptyMap())
-                        scope.launch {
-                            actionFeedback = unmarkPlayedAfterJump(marked, repository, context)
-                        }
-                    },
-                ) {
-                    Text("Mark unplayed")
+        SleepCompletionDialog(
+            completions = playedAfterJump,
+            onDismiss = { onUnmarkOffer(emptyList()) },
+            onConfirm = { marked ->
+                onUnmarkOffer(emptyList())
+                scope.launch {
+                    actionFeedback = unmarkPlayedAfterJump(marked, repository, context, session)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = dismiss) { Text("Keep") }
             },
         )
     }
@@ -3829,11 +3844,8 @@ private fun PlayerScreen(
         var sleepTimeError by remember { mutableStateOf<String?>(null) }
         var confirmClearHistory by remember { mutableStateOf(false) }
         if (confirmClearHistory) {
-            ConfirmDialog(
-                title = "Clear jump-back history?",
-                body = "The listening trail this phone recorded — up to the last eight hours — is " +
-                    "deleted, and cannot be brought back. Your progress on the server is not affected.",
-                confirmLabel = "Clear",
+            ClearHistoryDialog(
+                count = history.size,
                 onDismiss = { confirmClearHistory = false },
                 onConfirm = {
                     confirmClearHistory = false
@@ -3884,6 +3896,7 @@ private fun PlayerScreen(
                         PlayerSheetHeading("Jump back") {
                             TextButton(
                                 onClick = { confirmClearHistory = true },
+                                enabled = history.isNotEmpty(),
                                 colors = ButtonDefaults.textButtonColors(contentColor = AarisColor.Danger),
                             ) { Text("Clear history") }
                         }
@@ -4049,27 +4062,35 @@ private suspend fun jumpToSnapshot(
  * with its old flag, and without this the next progress tick would mark it played again.
  */
 private suspend fun unmarkPlayedAfterJump(
-    chaptersByFiction: Map<Int, Set<Int>>,
+    selected: List<SleepCompletion>,
     repository: TtsRoadRepository,
     context: Context,
+    session: SessionState,
 ): PlayerActionFeedback {
-    val ids = chaptersByFiction.values.flatten().distinct()
-    return runCatching { repository.markPlayed(ids, played = false) }
-        .fold(
-            onSuccess = {
-                ServiceLocator.playedMarks.remember(ids, played = false)
-                val cache = ServiceLocator.libraryCache(context)
-                chaptersByFiction.forEach { (fictionId, chapterIds) ->
-                    cache.applyPlayed(fictionId, chapterIds, played = false)
-                }
-                PlayerActionFeedback(
-                    "Marked ${ids.size} " + (if (ids.size == 1) "chapter" else "chapters") + " unplayed",
-                )
-            },
-            onFailure = {
-                PlayerActionFeedback(it.message ?: "Could not mark chapters unplayed", danger = true)
-            },
+    val byId = selected.associateBy { it.chapterId }
+    val chaptersByFiction = selected.groupBy({ it.fictionId }, { it.chapterId })
+    val history = ServiceLocator.playbackHistory(context).snapshots
+    return try {
+        val ids = repository.markPlayedChanges(chaptersByFiction, played = false, asSession = session) { chapter ->
+            byId[chapter.resolvedChapterId]?.observedSince(history.value)?.stillAppliesTo(chapter) == true
+        }
+        ServiceLocator.playedMarks.remember(ids, played = false)
+        val cache = ServiceLocator.libraryCache(context)
+        val affected = ids.toSet()
+        chaptersByFiction.forEach { (fictionId, chapterIds) ->
+            val changed = chapterIds.filter { it in affected }
+            if (changed.isNotEmpty()) cache.applyPlayed(fictionId, changed, played = false)
+        }
+        val kept = selected.size - ids.size
+        PlayerActionFeedback(
+            "Marked ${listeningPlural(ids.size, "chapter")} unplayed." +
+                if (kept == 0) "" else " Kept ${listeningPlural(kept, "chapter")} with other progress.",
         )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        PlayerActionFeedback(e.userMessage("Could not mark chapters unplayed"), danger = true)
+    }
 }
 
 /** Headings for groups of preferences within each category. */

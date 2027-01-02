@@ -213,6 +213,7 @@ class ChapterRowActionsTest {
                     chapter = chapter,
                     previousIds = emptyList(),
                     allIds = listOf(1, 2),
+                    playedIds = listOf(3, 4),
                     onDismiss = {},
                     onMark = {},
                     fromHereIds = listOf(1, 2),

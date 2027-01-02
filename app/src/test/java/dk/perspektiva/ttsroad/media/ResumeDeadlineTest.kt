@@ -1,5 +1,6 @@
 package dk.perspektiva.ttsroad.media
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
@@ -8,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** #483: a cold-start resume on weak signal falls back to what is on disk after a short deadline. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ResumeDeadlineTest {
     @Test
     fun `a slow network is abandoned at the deadline and the saved copy is served`() = runTest {

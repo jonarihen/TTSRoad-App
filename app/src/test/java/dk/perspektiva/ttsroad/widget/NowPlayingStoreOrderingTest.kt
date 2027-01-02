@@ -3,6 +3,9 @@ package dk.perspektiva.ttsroad.widget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -216,6 +219,27 @@ class NowPlayingStoreOrderingTest {
     }
 
     @Test
+    fun `a long retry keeps Pause fresh without making the position newer than a server reset`() = runTest {
+        val store = NowPlayingStore(RecordingSnapshotPersistence())
+        val paused = playing.copy(isPlaying = false)
+        val pending = paused.copy(waitingForAudio = true, updatedAt = 120_000L)
+        store.publish(store.nextGeneration(), paused, stoppedAt = paused.updatedAt)
+        store.publish(store.nextGeneration(), pending, stoppedAt = pending.updatedAt)
+        val waiting = requireNotNull(store.read())
+        assertTrue((widgetView(waiting, true, pending.updatedAt) as WidgetView.Playback).canPause)
+        assertEquals(paused.updatedAt, waiting.positionRecordedAt)
+        val cancelled = paused.copy(updatedAt = 125_000L)
+        store.publish(store.nextGeneration(), cancelled, stoppedAt = cancelled.updatedAt)
+        assertFalse(requireNotNull(store.read()).waitingForAudio)
+        assertEquals(paused.updatedAt, store.read()?.positionRecordedAt)
+        // A different chapter has never played, so its cold wait cannot supply progress.
+        store.publish(store.nextGeneration(), pending.copy(mediaId = "chapter:11", chapterId = 11), stoppedAt = 0L)
+        assertEquals(0L, store.read()?.positionRecordedAt)
+        store.publish(store.nextGeneration(), playing, stoppedAt = playing.updatedAt)
+        assertEquals(playing, store.read())
+    }
+
+    @Test
     fun `an empty-queue publish that arrives after a sign-out does not resurrect the record`() = runTest {
         val persistence = RecordingSnapshotPersistence()
         val store = NowPlayingStore(persistence)
@@ -261,5 +285,28 @@ class NowPlayingStoreOrderingTest {
         val store = NowPlayingStore(RecordingSnapshotPersistence("{ this is not json"))
 
         assertNull(store.read())
+    }
+
+    @Test
+    fun `an open widget sees applied notes only and a fresh store starts from disk`() = runTest {
+        val persistence = RecordingSnapshotPersistence()
+        val store = NowPlayingStore(persistence)
+        val seen = Channel<NowPlayingSnapshot?>(Channel.UNLIMITED)
+        backgroundScope.launch { store.notes.collect { seen.send(it) } }
+        assertNull(seen.receive())
+
+        store.publish(store.nextGeneration(), playing, stoppedAt = 1_000L)
+        assertEquals(playing, seen.receive())
+
+        val late = store.nextGeneration()
+        val paused = playing.copy(isPlaying = false, positionRecordedAt = 2_000L, updatedAt = 2_000L)
+        store.publish(store.nextGeneration(), paused, stoppedAt = 2_000L)
+        assertEquals(paused, seen.receive())
+        assertEquals(paused, NowPlayingStore(persistence).notes.first())
+
+        // A tick captured before the pause is refused, so the next thing seen is the sign-out.
+        store.publish(late, playing, stoppedAt = 1_500L)
+        store.clearAt(store.nextGeneration())
+        assertNull(seen.receive())
     }
 }

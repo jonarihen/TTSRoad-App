@@ -1,5 +1,15 @@
 package dk.perspektiva.ttsroad.widget
 
+import dk.perspektiva.ttsroad.data.SessionState
+import dk.perspektiva.ttsroad.player.historyAccountKey
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -29,6 +39,41 @@ class WidgetPresentationTest {
         speed = 1f,
         updatedAt = 1_000_000L,
     )
+
+    @Test
+    fun `time left follows speed while progress stays in audiobook time`() {
+        val paused = base.copy(isPlaying = false, positionMs = 120_000L)
+        val slow = paused.copy(speed = 0.5f)
+        val fast = paused.copy(speed = 2f)
+        fun view(note: NowPlayingSnapshot) =
+            widgetView(note, signedIn = true, now = base.updatedAt) as WidgetView.Playback
+
+        assertEquals("16m left", view(slow).remainingLabel)
+        assertEquals("4m left", view(fast).remainingLabel)
+        assertEquals(20, view(slow).progressPercent)
+        assertEquals(20, view(fast).progressPercent)
+        assertFalse(widgetRedrawKey(slow) == widgetRedrawKey(fast))
+    }
+
+    @Test
+    fun `launcher rechecks the note owner even on direct account switches and missing ownership`() {
+        val owner = SessionState("https://reading.test", "local", "one")
+        val note = base.copy(ownerKey = historyAccountKey(owner))
+        assertTrue(widgetView(note, owner, base.updatedAt) is WidgetView.Playback)
+        assertEquals(WidgetView.NothingPlayed, widgetView(base, owner, base.updatedAt))
+        assertEquals(WidgetView.NothingPlayed, widgetView(note, owner.copy(username = "two"), base.updatedAt))
+        assertEquals(WidgetView.NothingPlayed, widgetView(note, owner.copy(serverUrl = "https://other.test"), base.updatedAt))
+        assertEquals(WidgetView.SignedOut, widgetView(note, owner.copy(token = null), base.updatedAt))
+        assertEquals(WidgetView.SignedOut, widgetView(note, null, base.updatedAt))
+    }
+
+    @Test
+    fun `a listener who switched to another known address keeps their own note`() {
+        val owner = SessionState("https://reading.test", "local", "one")
+        val note = base.copy(ownerKey = historyAccountKey(owner))
+        val moved = owner.copy(serverUrl = "https://second.test", alternateUrls = listOf(owner.serverUrl))
+        assertTrue(widgetView(note, moved, base.updatedAt) is WidgetView.Playback)
+    }
 
     @Test
     fun `signed out never shows the previous account's book`() {
@@ -134,6 +179,25 @@ class WidgetPresentationTest {
     }
 
     // --- estimatedPositionMs ---
+
+    @Test
+    fun `pending playback offers Pause without advancing the clock and then ages out`() {
+        val pending = base.copy(isPlaying = false, waitingForAudio = true)
+        val live = widgetView(pending, signedIn = true, now = pending.updatedAt + 5_000L) as WidgetView.Playback
+        assertTrue(live.canPause)
+        assertFalse(live.isPlaying)
+        assertEquals(pending.positionMs, estimatedPositionMs(pending, pending.updatedAt + 5_000L))
+        val stale = widgetView(pending, true, pending.updatedAt + StalePlayingThresholdMs + 1L) as WidgetView.Playback
+        assertFalse(stale.canPause)
+        assertTrue(stale.wentQuiet)
+        assertFalse(widgetRedrawKey(pending) == widgetRedrawKey(pending.copy(waitingForAudio = false)))
+    }
+
+    @Test
+    fun `remaining time follows the current listening speed`() {
+        val note = base.copy(positionMs = 120_000L, speed = 2f)
+        assertEquals("4m left", (widgetView(note, true, note.updatedAt) as WidgetView.Playback).remainingLabel)
+    }
 
     @Test
     fun `a paused snapshot does not advance`() {
@@ -263,5 +327,43 @@ class WidgetPresentationTest {
         // Glance cannot be rendered on the JVM, so the shared constant every transport button's
         // height modifier uses is what is guarded (#501).
         assertTrue(WidgetMinTouchTarget >= androidx.compose.ui.unit.Dp(48f))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an open widget follows a pause and a direct account switch`() = runTest {
+        val one = SessionState("https://reading.test", "local", "one")
+        val two = SessionState("https://reading.test", "other", "two")
+        val note = base.copy(ownerKey = historyAccountKey(one))
+        val notes = MutableStateFlow<NowPlayingSnapshot?>(note)
+        val sessions = MutableStateFlow(one)
+        val seen = mutableListOf<WidgetView>()
+        backgroundScope.launch { widgetViews(notes, sessions) { base.updatedAt }.collect { seen += it } }
+        runCurrent()
+        assertTrue((seen.single() as WidgetView.Playback).canPause)
+
+        notes.value = note.copy(isPlaying = false)
+        runCurrent()
+        assertFalse((seen.last() as WidgetView.Playback).canPause)
+
+        // The old note is still on disk when the next listener signs in over this one.
+        sessions.value = two
+        runCurrent()
+        assertEquals(WidgetView.NothingPlayed, seen.last())
+
+        notes.value = note.copy(ownerKey = historyAccountKey(two), chapterTitle = "Another book")
+        runCurrent()
+        assertEquals("Another book", (seen.last() as WidgetView.Playback).chapterTitle)
+
+        sessions.value = two.copy(token = null)
+        runCurrent()
+        assertEquals(WidgetView.SignedOut, seen.last())
+        assertEquals(5, seen.size)
+    }
+
+    @Test
+    fun `an unreadable sign-in is signed out`() = runTest {
+        val broken = flow<SessionState?> { error("keystore") }
+        assertEquals(WidgetView.SignedOut, widgetViews(flowOf(base), broken) { base.updatedAt }.first())
     }
 }

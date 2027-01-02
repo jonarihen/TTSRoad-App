@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -258,6 +259,12 @@ internal fun WrappedContent(
                 if (recap.hasData) {
                     val cards = remember(recap, username) { wrappedCards(recap, username) }
                     WrappedStory(cards = cards, year = recap.year, onOpenFiction = onOpenFiction)
+                    val context = LocalContext.current
+                    WrappedSharePreview(
+                        recap = recap,
+                        enabled = !isLoading,
+                        onShare = { shareText(context, it, "TTSRoad Wrapped") },
+                    )
                 } else {
                     EmptyCard(wrappedEmptyMessage(recap))
                 }

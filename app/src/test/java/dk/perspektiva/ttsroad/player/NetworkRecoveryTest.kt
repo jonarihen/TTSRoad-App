@@ -11,6 +11,8 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import dk.perspektiva.ttsroad.widget.nowPlayingSnapshotOf
+import dk.perspektiva.ttsroad.widget.toggleWidgetPlayback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -184,7 +186,8 @@ class NetworkRecoveryTest {
 
     /** Fails [player] the way the service would see it and hands the error to [retry]. */
     private fun TestScope.fail(player: TimingOutPlayer, retry: TransientPlaybackRetry) {
-        retry.onFailure(player.timeOut(), retryable = true)
+        val error = player.timeOut()
+        retry.onFailure(error, classifyPlaybackError(error.errorCode))
         testScheduler.runCurrent()
     }
 
@@ -258,10 +261,58 @@ class NetworkRecoveryTest {
         val player = TimingOutPlayer()
         val retry = TransientPlaybackRetry(player, backgroundScope) { true }
         val error = player.timeOut()
-        repeat(5) { retry.onFailure(error, retryable = true) }
+        repeat(5) { retry.onFailure(error, classifyPlaybackError(error.errorCode)) }
         testScheduler.advanceTimeBy(10 * 60_000L)
         testScheduler.runCurrent()
         assertEquals(1, player.prepares)
+    }
+
+    @Test
+    fun `a widget pause during the first retry cancels the pending start on the phone and after reconnect`() = runTest {
+        val player = TimingOutPlayer()
+        val retry = TransientPlaybackRetry(player, backgroundScope) { true }
+        player.addListener(retry)
+        fail(player, retry)
+        assertTrue(playerUiStateOf(player, buildQueue(player)).canPause)
+        assertTrue(requireNotNull(nowPlayingSnapshotOf(player)).waitingForAudio)
+        player.toggleWidgetPlayback()
+        assertFalse(player.playWhenReady)
+        assertFalse(requireNotNull(nowPlayingSnapshotOf(player)).waitingForAudio)
+        retry.onNetworkReturned()
+        testScheduler.advanceTimeBy(120_000L)
+        testScheduler.runCurrent()
+        assertEquals(0, player.prepares)
+        player.play()
+        assertEquals(1, player.prepares)
+        assertTrue(player.waitingForAudio)
+        player.toggleWidgetPlayback()
+        player.recover()
+        assertFalse(player.isPlaying)
+        player.toggleWidgetPlayback()
+        assertTrue(player.isPlaying)
+    }
+
+    @Test
+    fun `a timed out sleep timer cancels the slow retry and keeps a later deliberate Play usable`() = runTest {
+        val player = TimingOutPlayer()
+        val retry = TransientPlaybackRetry(player, backgroundScope) { true }
+        player.addListener(retry)
+        exhaustFastBackoff(player, retry)
+        val timer = SleepTimerController()
+        timer.armDuration(10 * 60_000L)
+        timer.tick(0L, player.isPlaying, null, player.waitingForAudio)
+        val action = timer.tick(SleepTimerController.PausedExpiryMs, player.isPlaying, null, player.waitingForAudio)
+        assertEquals(SleepTimerAction.Expire, action)
+        player.pause()
+        assertFalse(timer.state.value.isArmed)
+        retry.onNetworkReturned()
+        testScheduler.advanceTimeBy(120_000L)
+        testScheduler.runCurrent()
+        assertEquals(MaxAutomaticRetries, player.prepares)
+        assertFalse(player.playWhenReady)
+        player.play()
+        player.recover()
+        assertTrue(player.isPlaying)
     }
 
     @Test
@@ -339,6 +390,52 @@ class NetworkRecoveryTest {
         }
     }
 
+    @Test
+    fun `a missing recording leaves an actionable error and Play can retry the same position`() = runTest {
+        val player = TimingOutPlayer()
+        val retry = TransientPlaybackRetry(player, backgroundScope) { true }
+        player.addListener(retry)
+        fail(player, retry)
+        assertTrue(player.waitingForAudio)
+        val missing = player.failWith(
+            PlaybackException("404", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS),
+        )
+        retry.onFailure(missing, classifyPlaybackError(missing.errorCode, httpStatus = 404))
+        assertFalse(player.playWhenReady)
+        assertFalse(playerUiStateOf(player, buildQueue(player)).canPause)
+        assertFalse(requireNotNull(nowPlayingSnapshotOf(player)).waitingForAudio)
+        assertEquals(missing, player.playerError)
+        assertEquals(123_000L, player.currentPosition)
+        retry.onNetworkReturned()
+        testScheduler.advanceTimeBy(120_000L)
+        testScheduler.runCurrent()
+        assertEquals(0, player.prepares)
+
+        player.toggleWidgetPlayback()
+        assertEquals(1, player.prepares)
+        assertTrue(player.waitingForAudio)
+        assertEquals(123_000L, player.currentPosition)
+        player.recover()
+        assertTrue(player.isPlaying)
+    }
+
+    @Test
+    fun `a credential error keeps the request for the service and never starts a stream retry`() = runTest {
+        val player = TimingOutPlayer()
+        val retry = TransientPlaybackRetry(player, backgroundScope) { true }
+        player.addListener(retry)
+        fail(player, retry)
+        val rejected = player.failWith(
+            PlaybackException("401", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS),
+        )
+        retry.onFailure(rejected, classifyPlaybackError(rejected.errorCode, httpStatus = 401))
+        assertTrue(player.playWhenReady)
+        retry.onNetworkReturned()
+        testScheduler.advanceTimeBy(120_000L)
+        testScheduler.runCurrent()
+        assertEquals(0, player.prepares)
+    }
+
     /**
      * 401/403 go to the session, 404 and "not downloaded" are permanent: none of them may keep a
      * slow retry from an earlier transient failure alive, or start one of their own.
@@ -353,7 +450,7 @@ class NetworkRecoveryTest {
         val notFound = player.failWith(
             PlaybackException("404", null, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND),
         )
-        retry.onFailure(notFound, retryable = false)
+        retry.onFailure(notFound, classifyPlaybackError(notFound.errorCode))
         testScheduler.advanceTimeBy(10 * 60_000L)
         testScheduler.runCurrent()
         retry.onNetworkReturned()

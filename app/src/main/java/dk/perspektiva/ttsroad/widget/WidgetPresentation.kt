@@ -1,6 +1,13 @@
 package dk.perspektiva.ttsroad.widget
 
+import dk.perspektiva.ttsroad.data.SessionState
+import dk.perspektiva.ttsroad.player.historyAccountKeys
+import dk.perspektiva.ttsroad.player.remainingMsAtSpeed
 import kotlin.math.roundToLong
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * What the home-screen widget should say, worked out from the note the service left behind (#150).
@@ -35,7 +42,10 @@ sealed interface WidgetView {
          * audio that stopped hours ago.
          */
         val wentQuiet: Boolean,
-    ) : WidgetView
+        val waitingForAudio: Boolean = false,
+    ) : WidgetView {
+        val canPause: Boolean get() = isPlaying || waitingForAudio
+    }
 }
 
 /**
@@ -48,6 +58,23 @@ sealed interface WidgetView {
  * nothing, because it invites a tap that does the opposite of what it looks like.
  */
 const val StalePlayingThresholdMs: Long = 90_000L
+
+/** A launcher redraw can race sign-out or a direct account switch while the service is gone. */
+internal fun widgetView(snapshot: NowPlayingSnapshot?, session: SessionState?, now: Long): WidgetView =
+    widgetView(
+        snapshot = snapshot?.takeIf { session != null && it.ownerKey != null && it.ownerKey in historyAccountKeys(session) },
+        signedIn = session?.isLoggedIn == true,
+        now = now,
+    )
+
+/** The view for an open widget session, which has to follow both the note and the sign-in. */
+internal fun widgetViews(
+    notes: Flow<NowPlayingSnapshot?>,
+    sessions: Flow<SessionState?>,
+    now: () -> Long = System::currentTimeMillis,
+): Flow<WidgetView> =
+    combine(notes, sessions.catch { emit(null) }) { note, session -> widgetView(note, session, now()) }
+        .distinctUntilChanged()
 
 /**
  * Turn the stored note into a view.
@@ -76,9 +103,10 @@ fun widgetView(
         progressPercent = duration?.let {
             ((position.toDouble() / it) * 100).roundToLong().coerceIn(0L, 100L).toInt()
         },
-        remainingLabel = duration?.let { remainingLabel(it - position) },
+        remainingLabel = duration?.let { remainingLabel(remainingMsAtSpeed(position, it, snapshot.speed)) },
         coverUrl = snapshot.coverUrl?.takeIf { it.isNotBlank() },
-        wentQuiet = snapshot.isPlaying && age > staleAfterMs,
+        wentQuiet = (snapshot.isPlaying || snapshot.waitingForAudio) && age > staleAfterMs,
+        waitingForAudio = snapshot.waitingForAudio && age <= staleAfterMs,
     )
 }
 
@@ -96,7 +124,7 @@ fun estimatedPositionMs(
 ): Long {
     val elapsed = (now - snapshot.updatedAt).coerceAtLeast(0L)
     val advancing = snapshot.isPlaying && elapsed <= staleAfterMs
-    val speed = snapshot.speed.takeIf { it > 0f } ?: 1f
+    val speed = snapshot.speed.takeIf { it.isFinite() && it > 0f } ?: 1f
     val advanced = if (advancing) {
         snapshot.positionMs + (elapsed * speed).roundToLong()
     } else {
@@ -183,11 +211,12 @@ fun widgetRedrawKey(snapshot: NowPlayingSnapshot?): WidgetRedrawKey? {
         fictionTitle = snapshot.fictionTitle,
         coverUrl = snapshot.coverUrl,
         isPlaying = snapshot.isPlaying,
+        waitingForAudio = snapshot.waitingForAudio,
         speed = snapshot.speed,
         progressStep = duration?.let {
             (position.coerceAtMost(it) * 100 / it).toInt() / ProgressRedrawStepPercent
         },
-        remainingStep = duration?.let { (it - position).coerceAtLeast(0L) / RemainingRedrawStepMs },
+        remainingStep = duration?.let { remainingMsAtSpeed(position, it, snapshot.speed) / RemainingRedrawStepMs },
     )
 }
 
@@ -200,4 +229,5 @@ data class WidgetRedrawKey(
     val speed: Float,
     val progressStep: Int?,
     val remainingStep: Long?,
+    val waitingForAudio: Boolean = false,
 )
