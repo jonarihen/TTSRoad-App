@@ -19,6 +19,7 @@ import dk.perspektiva.ttsroad.ui.TtsRoadTheme
 import java.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -111,6 +112,8 @@ class LibraryChapterNavigationTest {
 
         // A newly attached controller has no evidence its paused position is fresher.
         assertNull(older.liveProgress(paused.copy(pausedPositionAtMs = null)))
+        assertNull(saved.copy(playback = PlaybackInfo()).liveProgress(paused))
+        assertNull(saved.copy(playback = PlaybackInfo()).liveProgress(paused.copy(pausedPositionAtMs = null)))
         assertEquals(LiveChapterProgress(true, 0.36f, "0:32 left"), newer.liveProgress(playing))
         val rewound = paused.copy(positionMs = 0L)
         assertEquals(LiveChapterProgress(false, 0f, "0:50 left"), older.liveProgress(rewound))
@@ -119,6 +122,7 @@ class LibraryChapterNavigationTest {
         val tail = paused.copy(positionMs = 88_000L)
         val echo = newer.copy(playback = requireNotNull(newer.playback).copy(positionSeconds = 88.0))
         assertEquals(LiveChapterProgress(false, 0.88f, "0:06 left"), echo.liveProgress(tail))
+        assertNotNull(echo.liveProgress(tail.copy(positionMs = 88_004L)))
     }
 
     @Test

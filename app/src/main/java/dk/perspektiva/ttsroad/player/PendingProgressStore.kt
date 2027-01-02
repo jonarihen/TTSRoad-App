@@ -182,12 +182,14 @@ class PendingProgressStore(
      * Keyed on the record identity: a tick that landed *while* the flush was in flight has already
      * replaced the entry being acknowledged, even if both share the same millisecond timestamp.
      */
-    fun resolve(resolved: Collection<PendingProgress>) {
-        if (resolved.isEmpty()) return
+    fun resolve(resolved: Collection<PendingProgress>): List<PendingProgress> {
+        if (resolved.isEmpty()) return emptyList()
         val keys = resolved.map { it.recordId }.toSet()
-        synchronized(lock) {
-            val removed = entries.removeAll { it.recordId in keys }
-            if (removed) persist()
+        return synchronized(lock) {
+            // Callers must also avoid updating the shelf for replies that lost this race.
+            val removed = entries.filter { it.recordId in keys }
+            if (entries.removeAll { it.recordId in keys }) persist()
+            removed
         }
     }
 

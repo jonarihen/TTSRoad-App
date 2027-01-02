@@ -5,6 +5,7 @@ import dk.perspektiva.ttsroad.data.MobileUser
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.SessionStore
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
+import dk.perspektiva.ttsroad.data.UnsentPosition
 import dk.perspektiva.ttsroad.data.normalizeBaseUrl
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -154,6 +155,75 @@ class ProgressSyncTest {
         ProgressSync(repository, store) { fiction, ids -> told += fiction to ids.toList() }.flush()
 
         assertEquals(listOf(1 to listOf(7)), told)
+    }
+
+    @Test
+    fun `a web Forget retires its own record while other pending entries and new listening survive`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        val updates = mutableListOf<UnsentPosition>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows -> updates.addAll(rows) })
+        store.record(1, 7, 150.0, true, owner = owner)
+        store.record(2, 8, 30.0, false, owner = owner)
+        server.enqueue(MockResponse().setBody(
+            """{"accepted":[],"rejected":[{"chapter_id":7,"reason":"forgotten"},
+                {"chapter_id":8,"reason":"retry_later"}],
+                "server_state":[{"chapter_id":7,"position_seconds":0,"is_played":false}]}""",
+        ))
+
+        val first = sync.flush()
+        assertFalse(first.drained)
+        assertEquals(7, first.overriddenByServer.single().chapterId)
+        assertEquals(UnsentPosition(7, 0.0, false, null, 1, superseded = true), updates.single())
+        assertEquals(8, store.pendingFor(owner).single().chapterId)
+        server.enqueue(MockResponse().setBody("""{"accepted":[{"chapter_id":8}]}"""))
+        assertEquals(0, sync.flushBeforeSignOut())
+        server.takeRequest() // discovery
+        server.takeRequest() // first flush
+        assertFalse(server.takeRequest().body.readUtf8().contains("\"chapter_id\":7"))
+        assertTrue(sync.flush().drained)
+        assertEquals(3, server.requestCount)
+
+        store.record(1, 7, 4.5, false, owner = owner)
+        server.enqueue(MockResponse().setBody("""{"accepted":[{"chapter_id":7}]}"""))
+        assertEquals(1, sync.flush().accepted)
+        assertEquals(4.5, updates.last().positionSeconds, 0.0)
+        assertFalse(updates.last().superseded)
+    }
+
+    @Test
+    fun `the legacy ignored forgotten response also clears the overlay and sign-out warning`() = runTest {
+        val repository = repository(batchProgress = false)
+        val store = pendingStore()
+        val updates = mutableListOf<UnsentPosition>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows -> updates.addAll(rows) })
+        store.record(1, 7, 150.0, true, owner = owner)
+        server.enqueue(MockResponse().setBody("""{"status":"ignored","chapter_id":7,"reason":"forgotten"}"""))
+
+        val result = sync.flush()
+        assertTrue(result.drained)
+        assertEquals(0, result.accepted)
+        assertEquals(UnsentPosition(7, 0.0, false, null, 1, superseded = true), updates.single())
+        assertEquals(0, sync.flushBeforeSignOut())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a forgotten reply cannot clear a newer seek recorded during its request`() = runTest {
+        val repository = repository(batchProgress = true)
+        val store = pendingStore()
+        val updates = mutableListOf<UnsentPosition>()
+        val sync = ProgressSync(repository, store, onSettled = { _, rows -> updates.addAll(rows) })
+        store.record(1, 7, 150.0, true, owner = owner)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                store.record(1, 7, 13.0, false, owner = owner)
+                return MockResponse().setBody("""{"rejected":[{"chapter_id":7,"reason":"forgotten"}]}""")
+            }
+        }
+        assertFalse(sync.flush().drained)
+        assertTrue(updates.isEmpty())
+        assertEquals(13.0, store.pendingFor(owner).single().positionSeconds, 0.0)
     }
 
     @Test

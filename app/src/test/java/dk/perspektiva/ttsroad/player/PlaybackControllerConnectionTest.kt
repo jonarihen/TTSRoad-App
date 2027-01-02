@@ -596,6 +596,44 @@ class PlaybackControllerConnectionTest {
     }
 
     @Test
+    fun `Book details Resume preserves an exact pause inside the replay tail and opens during buffering`() = runTest {
+        val tokens = ServiceLocator.tokenStore(context)
+        tokens.saveLogin("https://example.test/", LoginResponse(token = "test", user = MobileUser(1, "Listener")))
+        val extras = Bundle().apply {
+            putInt("fiction_id", 7)
+            putInt("chapter_id", 10)
+        }
+        player.entries = listOf(FakePlayer.item("chapter:10", durationMs = 90_000L, extras = extras), player.entries.last())
+        player.ready = false
+        player.position = 81_001L
+        player.publish()
+        val controller = connectedController()
+        try {
+            val chapter = ChapterSummary(
+                id = 10, fictionId = 7, title = "The road", audioDuration = 90.0,
+                audio = AudioInfo(url = "https://example.test/10.mp3"),
+                playback = dk.perspektiva.ttsroad.data.PlaybackInfo(positionSeconds = 81.001, isPlayed = true),
+            )
+            assertEquals(0.0, chapter.startPositionSeconds, 0.0)
+            assertTrue(controller.playQueue(listOf(chapter), 10))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(player.isPlaying)
+            assertEquals(81_001L, player.currentPosition)
+            assertEquals(2, player.mediaItemCount)
+
+            player.playback = Player.STATE_BUFFERING
+            player.publish()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(controller.playQueue(listOf(chapter), 10))
+            assertEquals(81_001L, player.currentPosition)
+            assertEquals(2, player.mediaItemCount)
+        } finally {
+            controller.release()
+            tokens.clearToken()
+        }
+    }
+
+    @Test
     fun `pause while buffering cancels autoplay and play can request it again`() = runTest {
         val controller = connectedController()
         try {

@@ -78,6 +78,17 @@ class LibrarySnapshotStore internal constructor(file: File) {
         }
     }
 
+    /** A progress response only changes playback. Keep the shelf, its cursor and its original age. */
+    internal fun updatePlayback(
+        accountKey: String,
+        formerKeys: Collection<String>,
+        update: (LibraryResponse) -> LibraryResponse,
+    ) = synchronized(lock) {
+        val stored = read(accountKey, formerKeys) ?: return@synchronized
+        val updated = update(stored.library)
+        if (updated != stored.library) write(accountKey, updated, stored.savedAt)
+    }
+
     fun clear() {
         synchronized(lock) {
             runCatching { file.deleteUnderLock() }

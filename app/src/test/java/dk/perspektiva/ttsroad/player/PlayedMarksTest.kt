@@ -1,5 +1,6 @@
 package dk.perspektiva.ttsroad.player
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,6 +40,59 @@ class PlayedMarksTest {
         val marks = PlayedMarks()
         marks.remember(listOf(1, 2), played = true)
         assertTrue(marks.resolve(chapterId = 2, loadedAsPlayed = false, thresholdReached = false))
+    }
+
+    @Test
+    fun `a newer queue can reverse either mark without losing the correction for an old queue`() {
+        for (manual in listOf(true, false)) {
+            val marks = PlayedMarks()
+            val old = marks.revision
+            marks.remember(listOf(10), manual)
+            val fresh = marks.revision
+            marks.remember(listOf(11), !manual)
+
+            assertTrue(marks.resolve(10, !manual, false, old) == manual)
+            assertTrue(marks.resolve(10, !manual, false, fresh) == !manual)
+            assertTrue(marks.resolve(10, !manual, false, old) == manual)
+        }
+    }
+
+    @Test
+    fun `an auto completion only overrides items already in the queue`() {
+        val marks = PlayedMarks()
+        val atStart = marks.revision
+        marks.resolve(7, false, true, atStart)
+        assertTrue(marks.resolve(7, false, false, atStart))
+        assertFalse(marks.resolve(7, false, false, marks.revision))
+    }
+
+    @Test
+    fun `an explicit mark arriving before the save is never attributed to the automatic threshold`() {
+        for (auto in listOf(false, true)) {
+            val marks = PlayedMarks()
+            val oldQueue = marks.revision
+            assertFalse(marks.resolve(7, false, false, oldQueue))
+            // The service was awaiting preferences while a manual mark completed.
+            marks.remember(listOf(7), true)
+            val manualRevision = marks.revision
+            assertEquals(PlayedDecision(true, false), marks.resolveObservation(7, false, auto, oldQueue))
+            assertEquals(manualRevision, marks.revision)
+        }
+    }
+
+    @Test
+    fun `an automatic mark is attributed only once including after an explicit undo and a fresh queue`() {
+        val marks = PlayedMarks()
+        val initial = marks.revision
+        assertEquals(PlayedDecision(true, false), marks.resolveObservation(7, true, true, initial))
+        marks.remember(listOf(7), false)
+        assertEquals(PlayedDecision(false, false), marks.resolveObservation(7, true, false, initial))
+        assertEquals(PlayedDecision(true, true), marks.resolveObservation(7, true, true, initial))
+        assertEquals(PlayedDecision(true, false), marks.resolveObservation(7, true, true, initial))
+        val fresh = marks.revision
+        assertEquals(PlayedDecision(false, false), marks.resolveObservation(7, false, false, fresh))
+        assertEquals(PlayedDecision(true, true), marks.resolveObservation(7, false, true, fresh))
+        assertEquals(PlayedDecision(true, false), marks.resolveObservation(7, false, true, fresh))
     }
 
     @Test

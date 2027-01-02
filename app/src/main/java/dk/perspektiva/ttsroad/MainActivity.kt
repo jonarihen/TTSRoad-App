@@ -1740,12 +1740,22 @@ private fun FictionScreen(
             val rowKeys = remember(visible) { visible.chapterRowKeys() }
             val currentChapterId = playerState.chapterIn(fiction.id)
             val speed = bookSpeed(fiction.id)
-            val startId = playerState.offlineStartIn(fiction.id)
+            val current = remember(chapters, currentChapterId) {
+                chapters.firstOrNull { it.resolvedChapterId == currentChapterId }
+            }
+            val live = current?.liveProgress(playerState)
+            val startId = playerState.offlineStartIn(fiction.id).takeIf {
+                live != null || playerState.offlineGapChapterId != null
+            }
             val offline = remember(chapters, downloadState, startId, staleChapters) {
                 offlineListening(chapters, downloadState, startId, staleChapters)
             }
-            fun playFromBook(chapter: ChapterSummary) {
+            fun playFromBook(chapter: ChapterSummary, startOver: Boolean = false) {
                 val id = chapter.resolvedChapterId
+                if (!startOver && id == currentChapterId && playerState.canPause) {
+                    onOpenPlayer()
+                    return
+                }
                 val connected = context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null
                 val local = if (!connected || chapterState.error != null) {
                     offlineListening(chapters, downloadState, id)
@@ -1760,6 +1770,7 @@ private fun FictionScreen(
                     val installed = playbackController.playQueue(
                         chapters = local?.available ?: chapters,
                         startChapterId = id,
+                        startPositionMsOverride = if (startOver) 0L else null,
                         fiction = fiction,
                         expectedSession = session,
                         offlineGap = local?.gap,
@@ -1816,7 +1827,9 @@ private fun FictionScreen(
                         FictionDetailHeader(
                             fiction = shownFiction,
                             chapters = chapters,
-                            onPlay = ::playFromBook,
+                            onPlay = { playFromBook(it) },
+                            onStartOver = { playFromBook(it, startOver = true) },
+                            openPlayer = live?.openPlayer == true && currentChapterId == offline?.start?.resolvedChapterId,
                             // Nothing to open for a reader when there is no cover; an admin still
                             // gets the door, because that is where one is chosen.
                             onOpenCover = if (
@@ -1891,7 +1904,7 @@ private fun FictionScreen(
                             playbackSpeed = speed,
                             offline = offline,
                             livePositionMs = playerState.positionMs.takeIf {
-                                currentChapterId != null && currentChapterId == offline?.start?.resolvedChapterId
+                                live != null && currentChapterId == offline?.start?.resolvedChapterId
                             },
                             isMaintaining = isMaintaining,
                             // Admin-only, because the server's route is. The count above it is not

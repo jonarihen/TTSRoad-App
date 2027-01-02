@@ -56,6 +56,25 @@ class NowPlayingStoreOrderingTest {
     )
 
     @Test
+    fun `a server correction retires only that account's old chapter note`() = runTest {
+        val store = NowPlayingStore(RecordingSnapshotPersistence())
+        val old = playing.copy(ownerKey = "owner")
+        store.publish(store.nextGeneration(), old, stoppedAt = 1_000L)
+        val delayed = store.nextGeneration()
+        assertFalse(store.clearSuperseded(listOf("other"), 1, setOf(10), 1_000L))
+        assertFalse(store.clearSuperseded(listOf("owner"), 2, setOf(10), 1_000L))
+        assertFalse(store.clearSuperseded(listOf("owner"), 1, setOf(11), 1_000L))
+        assertFalse(store.clearSuperseded(listOf("owner"), 1, setOf(10), 999L))
+        assertEquals(old, store.read())
+        assertTrue(store.clearSuperseded(listOf("owner"), 1, setOf(10), 1_000L))
+        store.publish(delayed, old, stoppedAt = 1_000L)
+        assertNull(store.read())
+        val new = old.copy(updatedAt = 2_000L)
+        store.publish(store.nextGeneration(), new, stoppedAt = 2_000L)
+        assertEquals(new, store.read())
+    }
+
+    @Test
     fun `a publish that reaches the disk late cannot undo a newer one`() = runTest {
         val persistence = RecordingSnapshotPersistence()
         val store = NowPlayingStore(persistence)

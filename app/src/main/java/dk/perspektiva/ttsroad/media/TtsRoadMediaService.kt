@@ -85,6 +85,7 @@ import dk.perspektiva.ttsroad.player.historyAccountKey
 import dk.perspektiva.ttsroad.player.historyAccountKeys
 import dk.perspektiva.ttsroad.player.NetworkReturnWatcher
 import dk.perspektiva.ttsroad.player.TransientPlaybackRetry
+import dk.perspektiva.ttsroad.player.PendingProgress
 import dk.perspektiva.ttsroad.player.PendingProgressStore
 import dk.perspektiva.ttsroad.player.OwnerProgressFlush
 import dk.perspektiva.ttsroad.player.adSkipTarget
@@ -102,6 +103,7 @@ import dk.perspektiva.ttsroad.widget.NowPlayingStore
 import dk.perspektiva.ttsroad.widget.NowPlayingWidget
 import dk.perspektiva.ttsroad.widget.WidgetRedrawKey
 import dk.perspektiva.ttsroad.widget.nowPlayingSnapshotOf
+import dk.perspektiva.ttsroad.widget.observedPositionTime
 import dk.perspektiva.ttsroad.widget.widgetRedrawKey
 import dk.perspektiva.ttsroad.player.ServerBreadcrumbIntervalMs
 import dk.perspektiva.ttsroad.player.breadcrumbsToPrune
@@ -109,7 +111,6 @@ import dk.perspektiva.ttsroad.player.shouldWriteBreadcrumb
 import dk.perspektiva.ttsroad.player.classifyPlaybackError
 import dk.perspektiva.ttsroad.player.retryDelayMs
 import dk.perspektiva.ttsroad.player.skipTargetMs
-import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -129,6 +130,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Media3 marks much of its session and data-source surface @UnstableApi. The whole class works
@@ -186,9 +189,10 @@ class TtsRoadMediaService : MediaLibraryService() {
     // set of attempts rather than giving up immediately.
     private var retryJob: Job? = null
 
-    // The save launched by a pause. Teardown cancels the scope, so if this is still running then,
-    // onDestroy records the position itself (#449).
-    private var pauseSave: Job? = null
+    // A seek can immediately follow a pause. Keep disk writes in observation order, without
+    // holding this lock over a network call. Teardown needs only observations not yet on disk.
+    private val recording = Mutex()
+    private val unrecorded = mutableMapOf<String, ProgressObservation>()
     private val otherDeviceWatch = OtherDeviceWatch()
     /** Set when this device paused because another took over: the save that pause triggers is skipped (#526). */
     private var yieldedToOtherDevice = false
@@ -276,7 +280,7 @@ class TtsRoadMediaService : MediaLibraryService() {
         downloadPreferences = ServiceLocator.downloadPreferences(this)
         pendingProgress = ServiceLocator.pendingProgress(this)
         progressSync = ServiceLocator.progressSync(this)
-        nowPlayingStore = NowPlayingStore(this)
+        nowPlayingStore = ServiceLocator.nowPlayingStore(this)
         librarySnapshots = LibrarySnapshotStore(this)
         chapterLists = ChapterListStore(this)
         // When the app's own discovery for the signed-in server succeeds (after a sign-in, or once
@@ -415,7 +419,13 @@ class TtsRoadMediaService : MediaLibraryService() {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (!isPlaying) {
-                        pauseSave = serviceScope.launch { saveCurrentProgress(queueEnded = false, flushHistory = true) }
+                        if (yieldedToOtherDevice) {
+                            // This pause acknowledges a newer remote position. It is not a new local one.
+                            yieldedToOtherDevice = false
+                            serviceScope.launch { publishNowPlaying(forcePlaying = false) }
+                        } else {
+                            serviceScope.launch { saveCurrentProgress(queueEnded = false, flushHistory = true) }
+                        }
                     } else {
                         otherDeviceWatch.reset()
                         yieldedToOtherDevice = false
@@ -558,13 +568,12 @@ class TtsRoadMediaService : MediaLibraryService() {
     override fun onDestroy() {
         networkWatcher?.stop()
         transientRetry.reset()
-        val pauseSaveInFlight = pauseSave?.isActive == true
         serviceScope.cancel()
         runBlocking {
-            // The cancel above kills any save still in flight. Queue the position locally; the next
-            // start's flush sends it.
-            recordProgressForTeardown(player, pauseSaveInFlight) { item, position, duration ->
-                recordPendingProgress(item, position, duration, queueEnded = false)
+            // A pause might be from hours ago. Keep its original chapter and timestamp even if
+            // the queue was replaced before the write finished.
+            recordProgressForTeardown(player, unrecorded.values, sleepTimerProgress::deferPlayedMark) {
+                recordPendingProgress(it.item, it.position, it.duration, it.completed, it.deferMark, it.observedAt)
             }
             flushHistoryForTeardown(player, ServiceLocator.playbackHistory(this@TtsRoadMediaService), ::recordHistory)
         }
@@ -1089,7 +1098,7 @@ class TtsRoadMediaService : MediaLibraryService() {
      * queue is cleared, retain the last chapter but mark it stopped so the useful "last heard"
      * state does not collapse into "nothing played".
      */
-    private suspend fun publishNowPlaying(forcePlaying: Boolean?) {
+    private suspend fun publishNowPlaying(forcePlaying: Boolean?, saved: PendingProgress? = null) {
         val now = System.currentTimeMillis()
         // Both the player read and the place in the order are taken here, before anything suspends:
         // Media3 requires the application thread, and a generation claimed after the hop would
@@ -1098,7 +1107,12 @@ class TtsRoadMediaService : MediaLibraryService() {
             player = player,
             isPlaying = forcePlaying ?: player.isPlaying,
             updatedAt = now,
-        )?.copy(ownerKey = noteOwner.takeIf { player.currentMediaItem?.let { item -> audioItemBelongsToAuth(item, audioAuth) } == true })
+        )?.let { snapshot ->
+            snapshot.copy(
+                ownerKey = noteOwner.takeIf { player.currentMediaItem?.let { item -> audioItemBelongsToAuth(item, audioAuth) } == true },
+                positionRecordedAt = snapshot.observedPositionTime(saved),
+            )
+        }
         val generation = nowPlayingStore.nextGeneration()
         // The note is cheap and is written every time; a launcher redraw decodes a cover and wakes
         // the home screen, so it only happens when something it would show has changed (#338).
@@ -1111,10 +1125,10 @@ class TtsRoadMediaService : MediaLibraryService() {
         if (visibleChange) runCatching { NowPlayingWidget().updateAll(this) }
     }
 
-    private fun recordHistory(mediaItem: MediaItem, position: Long) {
+    private fun recordHistory(mediaItem: MediaItem, position: Long, timestamp: Long = System.currentTimeMillis()) {
         val extras = mediaItem.mediaMetadata.extras
         ServiceLocator.playbackHistory(this).record(
-            timestamp = System.currentTimeMillis(),
+            timestamp = timestamp,
             mediaId = mediaItem.mediaId,
             fictionId = extras?.getInt("fiction_id") ?: 0,
             chapterId = extras?.getInt("chapter_id") ?: 0,
@@ -1144,33 +1158,32 @@ class TtsRoadMediaService : MediaLibraryService() {
     ) {
         val observedAt = System.currentTimeMillis()
         val deferPlayedMark = sleepTimerProgress.deferPlayedMark(mediaItem)
+        val observation = ProgressObservation(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt)
         suspend fun ownsProgress(): Boolean = ownsProgress(mediaItem, tokenStore.current())
-        if (!ownsProgress()) return
         val extras = mediaItem.mediaMetadata.extras
         val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 }
         val chapterId = extras?.getInt("chapter_id")?.takeIf { it > 0 }
 
-        // Record a wall-clock → position snapshot so the user can jump back to where they fell
-        // asleep. Done here because this runs on the 15s tick, on pause, and at chapter end. The
-        // fiction/chapter ids let "jump back" reload the fiction even after playback has stopped.
-        recordHistory(mediaItem, position)
-        if (flushHistory) ServiceLocator.playbackHistory(this).flush()
-
-        // The home-screen widget reads a note rather than a player, because the launcher draws it
-        // in a process where this one is usually dead (#150). Written from here so it rides the
-        // same 15s tick, pause and chapter-end path that already exists — no second ticker.
-        publishNowPlaying(forcePlaying = null)
-
-        if (fictionId == null || chapterId == null) return
-        // The pause that yielded to another device: this position is the one it superseded (#526).
-        if (yieldedToOtherDevice) {
-            yieldedToOtherDevice = false
-            return
+        unrecorded[mediaItem.mediaId] = observation
+        val recorded = recording.withLock {
+            val entry = if (ownsProgress()) {
+                recordPendingProgress(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt)
+            } else null
+            if (unrecorded[mediaItem.mediaId] === observation) unrecorded.remove(mediaItem.mediaId)
+            if (!ownsProgress()) return@withLock null
+            // Equal-clock writes can be separated by one millisecond in the pending store.
+            // Jump back must match the exact observation that reached the server.
+            recordHistory(mediaItem, position, entry?.pending?.recordedAtMillis ?: observedAt)
+            if (flushHistory) ServiceLocator.playbackHistory(this).flush()
+            entry?.pending
         }
-        if (!recordPendingProgress(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt)) return
         if (!ownsProgress()) return
+        publishNowPlaying(forcePlaying = null, saved = recorded)
+        if (recorded == null || fictionId == null || chapterId == null || !ownsProgress()) return
         val flushed = progressSync.flush()
-        if (fictionId in flushed.otherDevices) {
+        // The response can arrive after a sign-out, a different book or a queue replacement.
+        if (!ownsProgress()) return
+        if (fictionId in flushed.otherDevices && player.currentMediaItem?.mediaMetadata?.extras?.getInt("fiction_id") == fictionId) {
             val other = flushed.otherDevices[fictionId]
             if (otherDeviceWatch.shouldPause(fictionId, other) && player.isPlaying) {
                 yieldedToOtherDevice = true
@@ -1180,7 +1193,9 @@ class TtsRoadMediaService : MediaLibraryService() {
         }
 
         writeBreadcrumb(chapterId = chapterId, positionMs = position)
-        moveKeepAheadWindow(fictionId = fictionId, chapterId = chapterId)
+        if (ownsProgress() && player.currentMediaItem?.mediaId == mediaItem.mediaId) {
+            moveKeepAheadWindow(fictionId = fictionId, chapterId = chapterId)
+        }
     }
 
     /**
@@ -1212,9 +1227,12 @@ class TtsRoadMediaService : MediaLibraryService() {
             (itemSession == null || notificationSessionKey(current) == itemSession)
     }
 
+    /** The stored position and the precise flag transition made by this observation. */
+    private data class RecordedProgress(val pending: PendingProgress, val newlyPlayed: Boolean)
+
     /**
      * Queue [mediaItem]'s position in [pendingProgress] for the current account, if it owns the
-     * item. Returns false when nothing was queued.
+     * item. Return the exact stored observation, or null when nothing was queued.
      */
     private suspend fun recordPendingProgress(
         mediaItem: MediaItem,
@@ -1223,10 +1241,10 @@ class TtsRoadMediaService : MediaLibraryService() {
         queueEnded: Boolean,
         deferPlayedMark: Boolean = sleepTimerProgress.deferPlayedMark(mediaItem),
         observedAt: Long = System.currentTimeMillis(),
-    ): Boolean {
+    ): RecordedProgress? {
         val extras = mediaItem.mediaMetadata.extras
-        val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 } ?: return false
-        val chapterId = extras.getInt("chapter_id").takeIf { it > 0 } ?: return false
+        val fictionId = extras?.getInt("fiction_id")?.takeIf { it > 0 } ?: return null
+        val chapterId = extras.getInt("chapter_id").takeIf { it > 0 } ?: return null
         // The account's `auto_mark_played`. The web player has honoured it since it was introduced
         // and this client did not, marking past 96% regardless — and because the phone writes
         // is_played to the same rows the browser reads, unticking the box in a browser was being
@@ -1234,50 +1252,49 @@ class TtsRoadMediaService : MediaLibraryService() {
         //
         // And sticky, like the web player: the server stores is_played exactly as sent, so replaying
         // a finished chapter would otherwise un-mark it on the first tick (#325).
-        val isPlayed = ServiceLocator.playedMarks.resolve(
-            chapterId = chapterId,
-            loadedAsPlayed = extras?.getInt(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS, -1) ==
-                MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED,
-            thresholdReached = PlayedThreshold.reached(
-                positionMs = position,
-                durationMs = duration,
-                autoMarkEnabled = preferences.current().autoMarkPlayed,
-                queueEnded = queueEnded,
-                deferForSleepTimer = deferPlayedMark,
-            ),
-        )
-
-        // Queue first, then try to send. The write used to be a bare `runCatching` around the post,
-        // so a position recorded with no connection was simply lost — and the next successful write
-        // carried an unstamped position the server could not order against one reached in the
-        // browser meanwhile, and so overwrote it. The queue is what makes the position survive
-        // being offline, and the stamp is what lets the server decide who is actually newer.
+        val autoMark = preferences.current().autoMarkPlayed
         val recorded = withContext(Dispatchers.IO) {
-            // The owner is the session the check passed against, so the entry can only ever be
-            // sent as that account (see PendingProgress.ownedBy).
             val owner = tokenStore.current()
-            if (!ownsProgress(mediaItem, owner)) return@withContext false
-            pendingProgress.record(
-                fictionId = fictionId,
-                chapterId = chapterId,
-                positionSeconds = position / 1000.0,
-                isPlayed = isPlayed,
-                owner = owner,
-                observedAtMillis = observedAt,
-            )
-            true
-        }
+            if (!ownsProgress(mediaItem, owner)) return@withContext null
+            // Reading preferences can span a sign-out. Serialize both the process-wide mark
+            // and its durable observation with session changes so neither crosses accounts.
+            tokenStore.withCurrentSession(owner) {
+                val decision = ServiceLocator.playedMarks.resolveObservation(
+                    chapterId = chapterId,
+                    snapshotRevision = extras.getLong(PlayedRevisionExtra),
+                    loadedAsPlayed = extras.getInt(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS, -1) ==
+                        MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED,
+                    thresholdReached = PlayedThreshold.reached(
+                        positionMs = position,
+                        durationMs = duration,
+                        autoMarkEnabled = autoMark,
+                        queueEnded = queueEnded,
+                        deferForSleepTimer = deferPlayedMark,
+                    ),
+                )
+                val pending = pendingProgress.record(
+                    fictionId = fictionId,
+                    chapterId = chapterId,
+                    positionSeconds = position / 1000.0,
+                    isPlayed = decision.isPlayed,
+                    owner = owner,
+                    observedAtMillis = observedAt,
+                )
+                RecordedProgress(pending, decision.newlyPlayed)
+            }
+        } ?: return null
         // The disk write can outlive a sign-out. Recheck before updating the foreground library.
-        if (recorded && ownsProgress(mediaItem, tokenStore.current())) {
+        if (ownsProgress(mediaItem, tokenStore.current())) {
             // The chapter list a screen has open follows the player as it saves, offline too, rather
             // than keeping the positions it was fetched with until the next pull (#562).
             ServiceLocator.libraryCache(applicationContext).applyProgress(
                 fictionId = fictionId,
                 chapterId = chapterId,
                 positionSeconds = position / 1000.0,
-                played = isPlayed,
-                listenedAt = Instant.ofEpochMilli(observedAt).toString(),
+                played = recorded.pending.isPlayed,
+                listenedAt = recorded.pending.clientUpdatedAt,
                 playingChapter = mediaItem.playingChapter(fictionId, chapterId, duration),
+                paused = !queueEnded && !player.playWhenReady && player.currentMediaItem?.mediaId == mediaItem.mediaId,
             )
         }
         return recorded
@@ -2149,20 +2166,32 @@ internal fun idleHistoryFlushListener(history: PlaybackHistoryStore, scope: Coro
         }
     }
 
-@OptIn(UnstableApi::class)
-/**
- * The last position at teardown, handed to [record] when there is one the scope's cancellation
- * would lose: still playing, or paused with that pause's save not yet finished. A position paused
- * long ago is left alone — re-recording it now would stamp it newer than a browser's later write.
- */
+internal data class ProgressObservation(
+    val item: MediaItem,
+    val position: Long,
+    val duration: Long?,
+    val completed: Boolean,
+    val deferMark: Boolean,
+    val observedAt: Long,
+)
+
+/** Only actual playback earns a new timestamp. A pending pause or seek keeps its original one. */
 internal suspend fun recordProgressForTeardown(
     player: Player,
-    pauseSaveInFlight: Boolean,
-    record: suspend (MediaItem, Long, Long?) -> Unit,
+    unrecorded: Collection<ProgressObservation>,
+    deferMark: (MediaItem) -> Boolean = { false },
+    record: suspend (ProgressObservation) -> Unit,
 ) {
-    if (!player.isPlaying && !pauseSaveInFlight) return
-    val item = player.currentMediaItem ?: return
-    record(item, player.currentPosition.coerceAtLeast(0L), player.duration.takeIf { it != C.TIME_UNSET && it > 0 })
+    val live = player.currentMediaItem?.takeIf { player.isPlaying }?.let {
+        ProgressObservation(
+            it, player.currentPosition.coerceAtLeast(0L), player.duration.takeIf { ms -> ms > 0 },
+            completed = false, deferMark = deferMark(it), observedAt = System.currentTimeMillis(),
+        )
+    }
+    for (saved in unrecorded.sortedBy { it.observedAt }) {
+        if (saved.item.mediaId != live?.item?.mediaId) record(saved)
+    }
+    if (live != null) record(live)
 }
 
 internal suspend fun flushHistoryForTeardown(
@@ -2182,7 +2211,7 @@ internal fun departingChapterProgressListener(
     scope: CoroutineScope,
     save: suspend (MediaItem, Long, Long?, Boolean, Boolean) -> Unit,
 ): DepartingChapterProgressListener = DepartingChapterProgressListener(player) { item, position, duration, completed ->
-    val flushHistory = completed || player.currentMediaItem == null
+    val flushHistory = completed || player.currentMediaItem == null || !player.playWhenReady
     scope.launch { save(item, position, duration, completed, flushHistory) }
 }
 
@@ -2203,12 +2232,21 @@ internal class DepartingChapterProgressListener(
         newPosition: Player.PositionInfo,
         reason: Int,
     ) {
-        val departed = transitionFinishedItem(
-            oldPosition.mediaItem ?: lastProgressItem,
-            newPosition.mediaItem?.mediaId,
-        )
-        lastProgressItem = newPosition.mediaItem
-        if (departed == null) return
+        val previous = oldPosition.mediaItem ?: lastProgressItem
+        val current = newPosition.mediaItem
+        lastProgressItem = current
+        if (!player.playWhenReady && reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+            // Leaving a paused chapter is not listening. A same-entry seek is intentional, including
+            // a rewind to zero. A new queue that happens to contain this chapter has a different uid.
+            if (reason == Player.DISCONTINUITY_REASON_SEEK && current != null &&
+                previous?.mediaId == current.mediaId && oldPosition.windowUid == newPosition.windowUid &&
+                oldPosition.positionMs != newPosition.positionMs
+            ) {
+                save(current, newPosition.positionMs.coerceAtLeast(0L), player.duration.takeIf { it > 0 }, false)
+            }
+            return
+        }
+        val departed = transitionFinishedItem(previous, current?.mediaId) ?: return
         val timeline = player.currentTimeline
         val window = Timeline.Window()
         val duration = (0 until timeline.windowCount).firstNotNullOfOrNull { index ->

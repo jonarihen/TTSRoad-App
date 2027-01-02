@@ -84,6 +84,105 @@ class LibraryCacheOfflineTest {
         )
 
     @Test
+    fun `a cold offline start keeps each settled book and completion including Android Auto copies`() {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        val second = savedRow.copy(id = 52, fictionId = 8)
+        val third = savedRow.copy(id = 62, fictionId = 9)
+        val books = listOf(savedRow, second, third)
+        snapshots.write("account-a", LibraryResponse(
+            followingIds = listOf(7, 8, 9), continueListening = books, recentChapters = books,
+        ), savedAt = 123L)
+        for (row in books) {
+            val id = row.resolvedFictionId
+            val response = ChaptersResponse(fiction = FictionSummary(id, "Book $id"), chapters = listOf(row))
+            for (playableOnly in listOf(false, true)) {
+                chapterLists.write("account-a", id, playableOnly, response, savedAt = 456L)
+            }
+        }
+        val cache = cache()
+        runBlocking {
+            cache.settlePlayback(owner, listOf(UnsentPosition(42, 53.77, false, "2026-12-29T05:30:00Z", 7)))
+            cache.settlePlayback(owner, listOf(
+                UnsentPosition(52, 40.66, false, "2026-12-29T05:40:00Z", 8),
+                UnsentPosition(62, 900.0, true, "2026-12-29T05:50:00Z", 9),
+            ))
+        }
+
+        val offline = cache()
+        server.shutdown()
+        val shelf = offline.refreshAndSettle().value!!
+        assertEquals(listOf(52, 42), shelf.continueListening.map { it.resolvedChapterId })
+        assertEquals(listOf(40.66, 53.77), shelf.continueListening.map { it.resolvedPositionSeconds })
+        assertTrue(shelf.recentChapters.last().resolvedIsPlayed)
+        assertEquals(53.77, offline.refreshChaptersAndSettle().value!!.single().resolvedPositionSeconds, 0.0)
+        assertEquals(123L, snapshots.read("account-a")!!.savedAt)
+        for (playableOnly in listOf(false, true)) {
+            val stored = chapterLists.read("account-a", 7, playableOnly)!!
+            assertEquals(456L, stored.savedAt)
+            assertEquals(53.77, stored.response.chapters.single().resolvedPositionSeconds, 0.0)
+            assertTrue(chapterLists.read("account-a", 9, playableOnly)!!.response.chapters.single().resolvedIsPlayed)
+        }
+    }
+
+    @Test
+    fun `a newer web rewind wins and another session cannot patch the saved chapter or shelf`() {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        val row = savedRow.withRecordedPlayback(13.0, false, "2026-12-29T05:40:00Z")
+        chapterLists.write("account-a", 7, false, ChaptersResponse(fiction = FictionSummary(7, "Book"), chapters = listOf(row)))
+        // The chapters refreshed on the web before Home could. A stale completion must
+        // neither remove the card nor undo the newer rewind on either surface.
+        snapshots.write("account-a", LibraryResponse(continueListening = listOf(savedRow)))
+        val cache = cache()
+        runBlocking {
+            cache.settlePlayback(owner, listOf(UnsentPosition(42, 53.77, true, "2026-12-29T05:30:00Z", 7)))
+            cache.settlePlayback(owner.copy(token = "other"), listOf(UnsentPosition(42, 90.0, true, "2026-12-29T05:50:00Z", 7)))
+        }
+        assertEquals(13.0, snapshots.read("account-a")!!.library.continueListening.single().resolvedPositionSeconds, 0.0)
+        assertEquals(13.0, chapterLists.read("account-a", 7, false)!!.response.chapters.single().resolvedPositionSeconds, 0.0)
+    }
+
+    @Test
+    fun `disk settlement returns the original contribution for shelf math and updates both variants`() {
+        val rows = listOf(savedRow)
+        for (playable in listOf(false, true)) {
+            chapterLists.write("account-a", 7, playable, ChaptersResponse(fiction = FictionSummary(7, "Book"), chapters = rows))
+        }
+        val before = chapterLists.updatePlayback("account-a", emptyList(), 7) {
+            it.withUnsent(listOf(UnsentPosition(42, 80.0, false, "2026-12-29T05:40:00Z", 7)))
+        }
+        assertEquals(60.0, before.single().resolvedPositionSeconds, 0.0)
+        for (playable in listOf(false, true)) {
+            val after = chapterLists.read("account-a", 7, playable)!!.response.chapters.single()
+            assertEquals(80.0, after.resolvedPositionSeconds, 0.0)
+        }
+    }
+
+    @Test
+    fun `a forgotten response clears the open book and shelf as well as both offline copies`() {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        val row = savedRow.withRecordedPlayback(150.0, false, "2026-12-29T05:40:00Z")
+        chapterLists.write("account-a", 7, false, ChaptersResponse(fiction = FictionSummary(7, "Book"), chapters = listOf(row)))
+        snapshots.write("account-a", LibraryResponse(continueListening = listOf(row), recentChapters = listOf(row)))
+        val cache = cache()
+        server.shutdown()
+        cache.refreshAndSettle()
+        cache.refreshChaptersAndSettle()
+        runBlocking {
+            cache.settlePlayback(owner, listOf(
+                UnsentPosition(42, 0.0, false, null, 7, superseded = true),
+                UnsentPosition(43, 0.0, false, null, 7, superseded = true),
+            ))
+        }
+        assertTrue(cache.library.value.value!!.continueListening.isEmpty())
+        val current = cache.chapters(7).value.value!!.single()
+        assertEquals(0.0, current.resolvedPositionSeconds, 0.0)
+        assertNull(current.resolvedLastListenedAt)
+        assertEquals(current, chapterLists.read("account-a", 7, false)!!.response.chapters.single())
+        assertTrue(snapshots.read("account-a")!!.library.continueListening.isEmpty())
+        assertEquals(current, snapshots.read("account-a")!!.library.recentChapters.single())
+    }
+
+    @Test
     fun `a settled sync replaces the pending Home card with the server's newer position`() {
         val pending = mutableListOf(UnsentPosition(42, 75.0, false, "2026-12-29T05:30:00Z", 7))
         val book = FictionSummary(7, "Book")

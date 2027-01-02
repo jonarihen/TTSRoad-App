@@ -1,5 +1,7 @@
 package dk.perspektiva.ttsroad.data
 
+import dk.perspektiva.ttsroad.media.resumeChapterIn
+
 /** A local observation. The timestamp, never the furthest position, orders deliberate rewinds. */
 data class UnsentPosition(
     val chapterId: Int,
@@ -8,8 +10,13 @@ data class UnsentPosition(
     val recordedAt: String?,
     val fictionId: Int = 0,
     val preservePlayed: Boolean = false,
+    /** The server explicitly rejected this device's previous observation. A null date can be a reset. */
+    val superseded: Boolean = false,
+    /** Live only. A paused queue can resume its last seconds even after auto-completion. */
+    val paused: Boolean = false,
 ) {
     internal val time = parseServerInstant(recordedAt)?.toEpochMilli()
+    internal val isReset get() = superseded && recordedAt == null && !played && positionSeconds == 0.0
 }
 
 internal fun List<UnsentPosition>.forBook(id: Int) = filter { it.fictionId == id || it.fictionId == 0 }
@@ -64,9 +71,9 @@ internal fun List<ChapterSummary>.withUnsent(positions: List<UnsentPosition>): L
  * Home, so callers can supply the loaded/saved list or a row from the current media item.
  * Only promote the latest observation per book. Keep newer activity from another device first.
  */
-internal suspend fun LibraryResponse.withLocalListening(
+internal inline fun LibraryResponse.withLocalListening(
     positions: List<UnsentPosition>,
-    chapters: suspend (Int) -> List<ChapterSummary>,
+    chapters: (Int) -> List<ChapterSummary>,
 ): LibraryResponse {
     if (positions.isEmpty()) return this
     val current = continueListening.toMutableList()
@@ -79,13 +86,16 @@ internal suspend fun LibraryResponse.withLocalListening(
     }.sortedBy { it.second.time }
     // Chapter files and progress survive an unfollow or DNF. Only the server's shelf can
     // grant a new Continue row. Older servers sent the full shelf without following_ids.
-    val shelf = if (scope == LibraryScopeFollowed && followingIds.isEmpty()) {
-        fictions.filter { it.following }.mapTo(mutableSetOf()) { it.id }
-    } else followingIds.toSet()
+    val shelf = continueShelf()
     for ((id, local) in latest) {
         val existing = current.find { it.resolvedFictionId == id }
         if (existing == null && id !in shelf) continue
-        if (local.olderThan(existing)) continue
+        // A forgotten batch can contain several chapters from one book, all with null dates.
+        // Check the actual card against every reset, independent of the order of the response.
+        val entries = byBook[id].orEmpty()
+        val reset = existing != null && entries.any { it.isReset && it.chapterId == existing.resolvedChapterId }
+        if (reset) current.remove(existing)
+        if (local.isReset || (!reset && local.olderThan(existing))) continue
         val same = existing?.takeIf { it.resolvedChapterId == local.chapterId }
         val rows = if (same == null || local.played) chapters(id) else emptyList()
         val known = rows.find { it.resolvedChapterId == local.chapterId }
@@ -94,10 +104,10 @@ internal suspend fun LibraryResponse.withLocalListening(
         } ?: continue
         if (local.olderThan(source)) continue
         val observed = source.withPosition(local)
-        val next = if (observed.resolvedIsPlayed) {
+        val next = if (observed.resolvedIsPlayed && !local.paused) {
             // Finishing chapter 42 should offer 43, never replay the last seconds of 42.
             val index = rows.indexOfFirst { it.resolvedChapterId == local.chapterId }
-            if (index < 0) null else rows.asSequence().drop(index + 1)
+            if (index < 0) null else rows.withUnsent(entries).asSequence().drop(index + 1)
                 .firstOrNull { it.audio != null && !it.excluded && !it.resolvedIsPlayed }
         } else observed
         current.removeAll { it.resolvedFictionId == id }
@@ -110,4 +120,84 @@ internal suspend fun LibraryResponse.withLocalListening(
         current.add(if (index < 0) current.size else index, card)
     }
     return copy(continueListening = current, recentChapters = recentChapters.withUnsent(positions))
+}
+
+/** A chapter refresh can carry a newer web rewind than the saved Home card, even before
+ * the library itself refreshes. Use that newer observation on both surfaces. A reset is
+ * an explicit server decision with no listening date, so it still wins. */
+internal fun LibraryResponse.withSettledListening(
+    positions: List<UnsentPosition>,
+    before: Map<Int, List<ChapterSummary>>,
+): LibraryResponse {
+    val latest = positions.map { local ->
+        val row = before[local.fictionId]?.firstOrNull { it.resolvedChapterId == local.chapterId }
+        if (row != null && local.olderThan(row)) {
+            UnsentPosition(
+                local.chapterId, row.resolvedPositionSeconds, row.resolvedIsPlayed,
+                row.resolvedLastListenedAt, local.fictionId, superseded = true,
+            )
+        } else local
+    }
+    return withLocalListening(latest) { before[it].orEmpty() }
+}
+
+private fun LibraryResponse.continueShelf(): Set<Int> =
+    if (scope == LibraryScopeFollowed && followingIds.isEmpty()) {
+        fictions.filter { it.following }.mapTo(mutableSetOf()) { it.id }
+    } else followingIds.toSet()
+
+/** Mirror a successful explicit mark, including the server's removal of all progress on unmark. */
+internal class ChapterMark(
+    val fictionId: Int,
+    val ids: Set<Int>,
+    val played: Boolean,
+    val at: String,
+) {
+    fun applyTo(rows: List<ChapterSummary>): List<ChapterSummary> = rows.map { row ->
+        when {
+            row.resolvedChapterId !in ids || (row.resolvedFictionId != 0 && row.resolvedFictionId != fictionId) -> row
+            played -> row.withRecordedPlayback(
+                positionSeconds = maxOf(row.resolvedPositionSeconds, row.audioDuration ?: 0.0),
+                played = true,
+                lastListenedAt = at,
+            )
+            else -> row.withRecordedPlayback(positionSeconds = 0.0, played = false, lastListenedAt = null)
+        }
+    }
+
+    /** Pick the same next playable row as the book header, including after a bulk undo. */
+    fun applyTo(
+        library: LibraryResponse,
+        before: List<ChapterSummary>,
+        rows: List<ChapterSummary> = applyTo(before),
+    ): LibraryResponse {
+        val recent = applyTo(library.recentChapters)
+        val observations = rows.ifEmpty { recent }.mapNotNull { row ->
+            if (row.resolvedChapterId !in ids || (row.resolvedFictionId != 0 && row.resolvedFictionId != fictionId)) {
+                return@mapNotNull null
+            }
+            UnsentPosition(row.resolvedChapterId, row.resolvedPositionSeconds, played, row.resolvedLastListenedAt, fictionId)
+        }
+        // Keep the catalogue's totals in sync using the same previous contributions as a
+        // progress acknowledgement. A manual mark chooses its Continue row separately below.
+        val updated = library.withLocalListening(observations) { before }.copy(
+            continueListening = library.continueListening,
+            recentChapters = recent,
+        )
+        val current = library.continueListening.toMutableList()
+        val index = current.indexOfFirst { it.resolvedFictionId == fictionId }
+        val previous = current.getOrNull(index)
+        if (previous == null && fictionId !in library.continueShelf()) return updated
+        if (rows.isEmpty() && (previous == null || previous.resolvedChapterId !in ids)) return updated
+        val resume = resumeChapterIn(rows.filter { it.audio != null && !it.excluded })
+        if (previous != null) current.removeAt(index)
+        if (resume != null && !resume.resolvedIsPlayed) {
+            val card = resume.copy(
+                fictionId = fictionId,
+                fiction = resume.fiction ?: previous?.fiction ?: library.fictions.find { it.id == fictionId },
+            )
+            current.add(index.coerceAtLeast(0), card)
+        }
+        return updated.copy(continueListening = current)
+    }
 }

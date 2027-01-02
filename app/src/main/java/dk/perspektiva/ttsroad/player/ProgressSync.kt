@@ -5,7 +5,9 @@ import dk.perspektiva.ttsroad.data.PlaybackSyncItem
 import dk.perspektiva.ttsroad.data.PlaybackSyncState
 import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
+import dk.perspektiva.ttsroad.data.UnsentPosition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -15,16 +17,17 @@ import retrofit2.HttpException
 /**
  * A rejection the client should stop retrying.
  *
- * Only `stale` means "someone else got there first with something newer" — that item lost fairly
- * and the server's state supersedes it. The others mean the server could not use what was sent, so
- * resending it unchanged would fail identically and keep the queue from ever draining.
+ * A stale or forgotten position lost to a newer server decision. The others mean the server
+ * could not use what was sent, so resending it unchanged would keep the queue from draining.
  */
 private val TerminalRejectReasons = setOf(
     "stale",
+    "forgotten",
     "not_found",
     "empty",
     "missing_client_updated_at",
     "invalid_client_updated_at",
+    "invalid_position",
 )
 
 /**
@@ -81,6 +84,8 @@ val CapabilityRetryDelaysMs: List<Long> = listOf(5_000L, 15_000L, 45_000L, 180_0
 class ProgressSync(
     private val repository: TtsRoadRepository,
     private val store: PendingProgressStore,
+    /** Keep offline copies current even when the flush was requested outside the media service. */
+    private val onSettled: suspend (SessionState, List<UnsentPosition>) -> Unit = { _, _ -> },
     /** Told which chapters a flush just got the server to hold as played, so open lists can follow (#526). */
     private val onPlayed: (fictionId: Int, chapterIds: Collection<Int>) -> Unit = { _, _ -> },
 ) {
@@ -184,14 +189,15 @@ class ProgressSync(
                     .filter { it.reason in TerminalRejectReasons }
                     .forEach { rejected -> byChapter[rejected.chapterId]?.let(::add) }
             }
-            withContext(Dispatchers.IO) { store.resolve(settled) }
-            announcePlayed(response.accepted.mapNotNull { byChapter[it.chapterId] })
+            val acceptedIds = response.accepted.mapTo(mutableSetOf()) { it.chapterId }
+            val forgotten = response.rejected.filter { it.reason == "forgotten" }.mapTo(mutableSetOf()) { it.chapterId }
+            settle(session, settled, acceptedIds, response.serverState, forgotten)
 
             // A `stale` rejection is the case this whole mechanism exists for: the phone's write
             // lost to a newer one. Hand back what the server actually holds so the caller can show
             // it, rather than letting the phone keep displaying a position that no longer exists.
             val staleChapters = response.rejected
-                .filter { it.reason == "stale" }
+                .filter { it.reason == "stale" || it.reason == "forgotten" }
                 .map { it.chapterId }
                 .toSet()
             response.serverState
@@ -208,9 +214,49 @@ class ProgressSync(
         )
     }
 
-    private fun announcePlayed(saved: List<PendingProgress>) {
-        saved.filter { it.isPlayed }.groupBy({ it.fictionId }, { it.chapterId })
+    /** An in-flight reply may settle only the exact observations it sent, on their own account. */
+    private suspend fun settle(
+        session: SessionState,
+        records: List<PendingProgress>,
+        accepted: Set<Int>,
+        states: List<PlaybackSyncState>,
+        forgotten: Set<Int>,
+    ) {
+        // Once the server answers, finish reconciling local files even if the service is torn
+        // down. No network request or retry belongs inside this section.
+        withContext(NonCancellable) {
+            val resolved = withContext(Dispatchers.IO) { store.resolve(records) }
+            if (resolved.isEmpty() || !session.isSameSession(repository.currentSession())) return@withContext
+            reconcile(session, resolved, accepted, states, forgotten)
+        }
+    }
+
+    private suspend fun reconcile(
+        session: SessionState,
+        resolved: List<PendingProgress>,
+        accepted: Set<Int>,
+        states: List<PlaybackSyncState>,
+        forgotten: Set<Int>,
+    ) {
+        val byChapter = states.associateBy { it.chapterId }
+        val updates = resolved.mapNotNull { entry ->
+            val id = entry.chapterId
+            val remote = byChapter[id]
+            when {
+                id in accepted -> UnsentPosition(
+                    id, remote?.positionSeconds ?: entry.positionSeconds, remote?.isPlayed ?: entry.isPlayed,
+                    remote?.lastListenedAt ?: entry.clientUpdatedAt, entry.fictionId,
+                )
+                remote != null || id in forgotten -> UnsentPosition(
+                    id, remote?.positionSeconds ?: 0.0, remote?.isPlayed == true, remote?.lastListenedAt,
+                    entry.fictionId, superseded = true,
+                )
+                else -> null
+            }
+        }
+        resolved.filter { it.chapterId in accepted && it.isPlayed }.groupBy({ it.fictionId }, { it.chapterId })
             .forEach { (fictionId, ids) -> onPlayed(fictionId, ids) }
+        if (updates.isNotEmpty()) onSettled(session, updates)
     }
 
     /**
@@ -222,6 +268,7 @@ class ProgressSync(
      */
     private suspend fun flushOneAtATime(queued: List<PendingProgress>, session: SessionState): ProgressFlushResult {
         var accepted = 0
+        var sent = 0
         val overridden = mutableListOf<PlaybackSyncState>()
         val otherDevices = mutableMapOf<Int, OtherDevice?>()
         for (entry in queued) {
@@ -240,18 +287,21 @@ class ProgressSync(
             // Still offline; keep this and everything after it. A refused entry (its chapter was
             // deleted, say) is dropped instead — at the head of the queue it would block the rest.
             if (attempt.isFailure && !refused) break
-            withContext(Dispatchers.IO) { store.resolve(listOf(entry)) }
             val response = attempt.getOrNull()
-            if (response != null) otherDevices[entry.fictionId] = response.otherDevice
-            if (response?.status == "stale") {
-                response.serverState?.let(overridden::add)
-            } else if (!refused) {
-                accepted++
-                announcePlayed(listOf(entry))
+            if (response != null) {
+                sent++
+                otherDevices[entry.fictionId] = response.otherDevice
             }
+            val forgotten = response?.reason == "forgotten"
+            val saved = !refused && !forgotten && response?.status !in setOf("stale", "ignored")
+            if (saved) accepted++ else response?.serverState?.let(overridden::add)
+            settle(
+                session, listOf(entry), if (saved) setOf(entry.chapterId) else emptySet(),
+                listOfNotNull(response?.serverState), if (forgotten) setOf(entry.chapterId) else emptySet(),
+            )
         }
         return ProgressFlushResult(
-            sent = accepted,
+            sent = sent,
             accepted = accepted,
             overriddenByServer = overridden,
             drained = store.pendingFor(session).isEmpty(),

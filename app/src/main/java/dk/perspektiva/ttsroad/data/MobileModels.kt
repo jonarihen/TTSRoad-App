@@ -1414,8 +1414,8 @@ data class PlaybackSyncAccepted(
  * A rejected item, with the reason and the watermark that beat it.
  *
  * `reason` is one of `not_found`, `missing_client_updated_at`, `invalid_client_updated_at`, `empty`
- * or `stale`. Only `stale` means "someone else was newer"; the rest mean this client sent something
- * the server could not use, and retrying it unchanged would fail identically.
+ * or `stale`. A `forgotten` entry predates a deliberate reset of this book on the web. Both it and
+ * a stale position should yield to the server's copy.
  */
 data class PlaybackSyncRejected(
     @param:Json(name = "chapter_id") val chapterId: Int = 0,

@@ -16,6 +16,7 @@ import dk.perspektiva.ttsroad.data.LocalReaderPreferences
 import dk.perspektiva.ttsroad.data.PlaybackPreferences
 import dk.perspektiva.ttsroad.data.ReadAlongFileStore
 import dk.perspektiva.ttsroad.data.ReaderPreferenceStore
+import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.TokenStore
 import dk.perspektiva.ttsroad.download.AudioHashRecord
@@ -102,6 +103,9 @@ object ServiceLocator {
     @Volatile
     private var progressSync: ProgressSync? = null
 
+    @Volatile
+    private var nowPlayingStore: NowPlayingStore? = null
+
     /** What this process knows about chapters' played flags; read by the service, fed by marks. */
     val playedMarks: PlayedMarks = PlayedMarks()
 
@@ -140,7 +144,7 @@ object ServiceLocator {
                     // Signed out from a session this process saw. The media service clears the note
                     // too when it is running; this covers sign-out with the service already gone.
                     if (previous != null && key == null) {
-                        NowPlayingStore(context).clear()
+                        nowPlayingStore(context).run { clearAt(nextGeneration()) }
                         // The offline copy of the library is this account's too (#327).
                         LibrarySnapshotStore(context.applicationContext).clear()
                         ChapterListStore(context.applicationContext).clear()
@@ -260,14 +264,43 @@ object ServiceLocator {
                 ?: PendingProgressStore(context.applicationContext).also { pendingProgress = it }
         }
 
+    /** Playback, sign-out and corrections share the note's write ordering. */
+    fun nowPlayingStore(context: Context): NowPlayingStore =
+        nowPlayingStore ?: synchronized(this) {
+            nowPlayingStore ?: NowPlayingStore(context.applicationContext).also { nowPlayingStore = it }
+        }
+
+    private suspend fun clearSupersededNote(
+        context: Context,
+        session: SessionState,
+        fictionId: Int,
+        ids: Set<Int>,
+        throughMillis: Long,
+    ) {
+        val cleared = withContext(Dispatchers.IO) {
+            nowPlayingStore(context).clearSuperseded(historyAccountKeys(session), fictionId, ids, throughMillis)
+        }
+        if (cleared) runCatching { NowPlayingWidget().updateAll(context.applicationContext) }
+    }
+
     fun progressSync(context: Context): ProgressSync =
         progressSync ?: synchronized(this) {
             progressSync ?: ProgressSync(
                 repository = repository(context),
                 store = pendingProgress(context),
-                // The service shares this process with the UI, so the open chapter list hears of
-                // chapters the service marks played (#526).
-                onPlayed = { fictionId, ids -> libraryCache(context).applyPlayed(fictionId, ids, played = true) },
+                onSettled = { owner, positions ->
+                    val now = System.currentTimeMillis()
+                    val corrections = positions.filter { it.superseded }
+                    if (owner.isSameSession(tokenStore(context).current())) {
+                        for (position in corrections) {
+                            playedMarks.remember(listOf(position.chapterId), position.played)
+                        }
+                        libraryCache(context).settlePlayback(owner, positions)
+                        corrections.groupBy { it.fictionId }.forEach { (fictionId, entries) ->
+                            clearSupersededNote(context, owner, fictionId, entries.map { it.chapterId }.toSet(), now)
+                        }
+                    }
+                },
             ).also { progressSync = it }
         }
 
@@ -279,6 +312,15 @@ object ServiceLocator {
                 chapterLists = ChapterListStore(context.applicationContext),
                 accountKey = { historyAccountKey(tokenStore(context).current()) },
                 formerAccountKeys = { historyAccountKeys(tokenStore(context).current()) },
+                onMarked = { owner, fictionId, ids, now ->
+                    withContext(Dispatchers.IO) {
+                        val store = pendingProgress(context)
+                        store.resolve(store.pendingFor(owner).filter {
+                            it.fictionId == fictionId && it.chapterId in ids && it.recordedAtMillis <= now
+                        })
+                    }
+                    clearSupersededNote(context, owner, fictionId, ids, now)
+                },
                 // This account's own backlog only: another account's chapter ids mean nothing here.
                 unsentPositions = { offline ->
                     val session = tokenStore(context).current()
@@ -286,7 +328,7 @@ object ServiceLocator {
                         localListeningPositions(
                             session,
                             pendingProgress(context).pendingFor(session),
-                            if (offline) NowPlayingStore(context).read() else null,
+                            if (offline) nowPlayingStore(context).read() else null,
                         )
                     }
                 },

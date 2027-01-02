@@ -99,11 +99,17 @@ data class PlayerUiState(
         if (!pausedForResume || fictionId != chapter.resolvedFictionId ||
             currentMediaId != TtsRoadMediaIds.chapter(chapter.resolvedChapterId)
         ) return false
+        // A successful explicit unmark is different from an older server omitting playback.
+        // The server removes the date too, so comparing timestamps alone would revive the pause.
+        if (chapter.playback != null && !chapter.resolvedIsPlayed && chapter.resolvedPositionSeconds == 0.0 &&
+            chapter.resolvedLastListenedAt == null && positionMs > 0L
+        ) return false
         val savedAt = parseListeningInstant(chapter.resolvedLastListenedAt) ?: return true
         if (pausedPositionAtMs != null && savedAt <= Instant.ofEpochMilli(pausedPositionAtMs)) return true
         // The service can stamp the very same pause just after the controller. Keep its exact
         // position (including the end of a chapter) instead of applying the replay threshold.
-        return abs(chapter.resolvedPositionSeconds * 1000 - positionMs) < 0.5
+        // The server rounds playback seconds to two decimal places.
+        return abs(chapter.resolvedPositionSeconds * 1000 - positionMs) <= 5.0
     }
 }
 
@@ -261,19 +267,7 @@ class PlaybackController internal constructor(
         val controller = controllerOrNull() ?: return
         currentCoroutineContext().ensureActive()
         if (!tokenStore.current().isSameSession(owner)) return
-        // A tap can race a new playback event. Check again here before replacing a live queue.
-        val current = controller.currentMediaItem
-        if (current != null && current.mediaId == item.mediaId) {
-            if (controller.isPlaying || controller.waitingForAudio) return
-            if (controller.pausedForResume && chapter.resolvedFictionId > 0 &&
-                current.mediaMetadata.extras?.getInt("fiction_id") == chapter.resolvedFictionId &&
-                _state.value.canResumePaused(chapter)
-            ) {
-                controller.play()
-                publishState(controller)
-                return
-            }
-        }
+        if (resumeInPlace(controller, chapter)) return
         // Continue is a request to resume. The service may already have a newer position
         // than this Home card. A bookmark or a historical jump still passes an explicit seek.
         queueSnapshot.invalidate()
@@ -281,6 +275,20 @@ class PlaybackController internal constructor(
         controller.prepare()
         controller.play()
         publishState(controller)
+    }
+
+    /** Home and Book details have the same Resume contract, even inside the replay threshold. */
+    private fun resumeInPlace(controller: MediaController, chapter: ChapterSummary): Boolean {
+        val current = controller.currentMediaItem ?: return false
+        if (current.mediaId != TtsRoadMediaIds.chapter(chapter.resolvedChapterId)) return false
+        if (controller.isPlaying || controller.waitingForAudio) return true
+        if (!controller.pausedForResume || chapter.resolvedFictionId <= 0 ||
+            current.mediaMetadata.extras?.getInt("fiction_id") != chapter.resolvedFictionId ||
+            !_state.value.canResumePaused(chapter)
+        ) return false
+        controller.play()
+        publishState(controller)
+        return true
     }
 
     /**
@@ -310,12 +318,7 @@ class PlaybackController internal constructor(
 
         val startIndex = built.indexOfFirst { it.first.resolvedChapterId == startChapterId }
         if (startIndex < 0) return false
-        // A "jump back" passes the exact historical position; otherwise resume where the server says.
-        val startPositionMs = startPositionMsOverride
-            ?: built[startIndex].first.startPositionSeconds
-                .takeIf { it > 0.0 }
-                ?.let { (it * 1000).roundToLong() }
-            ?: 0L
+        val target = built[startIndex].first
 
         val controller = withTimeoutOrNull(10_000) { controllerOrNull() } ?: return false
         if (!controller.isConnected || !controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) ||
@@ -324,9 +327,15 @@ class PlaybackController internal constructor(
         currentCoroutineContext().ensureActive()
         val live = tokenStore.current()
         if (!live.isLoggedIn || !live.isSameSession(owner)) return false
-        if (startPositionMsOverride == null && controller.isPlaying &&
-            controller.currentMediaItem?.mediaId == built[startIndex].second.mediaId
+        // A pause inside the last twenty seconds is still a pause. When offline we may need to
+        // install a shorter queue to stop at a gap, but it should start at that same exact place.
+        if (startPositionMsOverride == null &&
+            (offlineGap == null || controller.isPlaying || controller.waitingForAudio) &&
+            resumeInPlace(controller, target)
         ) return true
+        val startPositionMs = startPositionMsOverride
+            ?: controller.currentPosition.takeIf { offlineGap != null && _state.value.canResumePaused(target) }
+            ?: (target.startPositionSeconds * 1000).roundToLong()
         val items = built.mapIndexed { index, (_, item) ->
             if (index == built.lastIndex) item.withOfflineGap(offlineGap) else item
         }
