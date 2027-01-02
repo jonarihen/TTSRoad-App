@@ -346,6 +346,45 @@ class FictionBrowseTest {
         assertEquals(listOf(1, 2), rows.map { it.id })
     }
 
+    @Test
+    fun `endings precede counts sources tags filtering and sorting even when a following flag is stale`() {
+        val books = listOf(
+            fiction(1, "Zed", tags = listOf("Travel"), sourceType = "epub"),
+            fiction(2, "Atlas", tags = listOf("Travel"), sourceType = "epub", following = false),
+            fiction(3, "Atlas", tags = listOf("Hidden"), sourceType = "ao3", following = false),
+            fiction(4, "Zed", tags = listOf("Hidden"), sourceType = "ao3"),
+        )
+        val catalogue = BrowseCatalogue(books, mapOf(3 to BookEnding.Dnf, 4 to BookEnding.NeverAgain))
+        val regular = catalogue.books(null)
+        assertEquals(mapOf(BrowseScope.Following to 1, BrowseScope.All to 2), catalogue.counts)
+        assertEquals(mapOf(BookEnding.Dnf to 1, BookEnding.NeverAgain to 1), catalogue.stoppedCounts)
+        assertEquals(setOf("travel"), regular.availableTags().keys)
+        assertEquals(listOf("epub"), regular.availableSources().map { it.key })
+        assertEquals(listOf(2, 1), regular.browseView(sort = FictionSort.Title).map { it.id })
+        assertEquals(1, regular.browseView(BrowseScope.Following, query = "Zed").single().id)
+        assertEquals(2, regular.browseView(query = "atlas").single().id)
+        assertTrue(regular.browseView(tags = setOf("hidden")).isEmpty())
+        assertEquals(3, catalogue.books(BookEnding.Dnf).single().id)
+        assertEquals(4, catalogue.books(BookEnding.NeverAgain).single().id)
+        assertEquals(books, BrowseCatalogue(books, null).books(null))
+    }
+
+    @Test
+    fun `a server page full of hidden books is empty even with snippets and a capped count`() {
+        val page = SearchGroup(
+            items = listOf(SearchHit(fictionId = 2), SearchHit(chapterId = 44, snippet = "Unknown owner")),
+            total = 500, capped = true, hasMore = true,
+        )
+        val hits = SearchResponse("words", page, page, page, indexed = true, total = 1500)
+        val visible = hits.forBrowse(listOf(fiction(1)))
+        assertEquals(SearchResponse(query = "words", indexed = true), visible)
+        val explicit = hits.forBrowse(listOf(fiction(2)))
+        assertEquals(3, explicit.total)
+        assertEquals(1, explicit.text.total)
+        assertFalse(explicit.chapters.capped)
+        assertEquals(2, explicit.fictions.items.single().fictionId)
+    }
+
     // ── the empty state ───────────────────────────────────────────────────────
 
     @Test

@@ -96,6 +96,8 @@ data class LibraryResponse(
     val deleted: List<Int> = emptyList(),
     /** The server's own description, including its `instance_id` on 1.5.7 and later. */
     val server: ServerInfo? = null,
+    /** Only the in-memory Browse catalogue carries the signed-in listener's stopped books. */
+    @Transient val browseEndings: Map<Int, BookEnding>? = null,
 )
 
 data class ChaptersResponse(
@@ -311,6 +313,7 @@ data class FictionSummary(
      * not know the field), `"pending"`, or `"done"`. Read it through [isReadingBeforeNarrating].
      */
     @param:Json(name = "import_scan") val importScan: String? = null,
+    @param:Json(name = "fiction_id") val sourceId: String? = null,
 ) {
     /**
      * The server is still downloading this book and has not let any of it convert yet.

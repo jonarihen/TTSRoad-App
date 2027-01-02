@@ -215,7 +215,10 @@ import dk.perspektiva.ttsroad.data.retainingKnownSources
 import dk.perspektiva.ttsroad.data.retainingKnownTags
 import dk.perspektiva.ttsroad.data.browseView
 import dk.perspektiva.ttsroad.data.browseEmptyMessage
-import dk.perspektiva.ttsroad.data.browseScopeCount
+import dk.perspektiva.ttsroad.data.BrowseCatalogue
+import dk.perspektiva.ttsroad.data.browseCandidates
+import dk.perspektiva.ttsroad.data.forBrowse
+import dk.perspektiva.ttsroad.data.hasBrowseEndings
 import dk.perspektiva.ttsroad.data.SourceOption
 import dk.perspektiva.ttsroad.data.availableSources
 import dk.perspektiva.ttsroad.data.availableTags
@@ -770,6 +773,8 @@ internal fun MainScaffold(
     // through a password rotation, but reject another login's saved registry after recreation.
     val owner = remember(session.username, session.serverInstanceId) { notificationSessionKey(session) }
     val stateHolder = androidx.compose.runtime.key(owner) { rememberSaveableStateHolder() }
+    // Back from a book returns to its list. Leaving Browse ends the opt-in for this visit.
+    var stoppedBrowse by remember(owner) { mutableStateOf(StoppedBrowseState()) }
     val popBackStack = {
         // During restoration, the editor has not mounted yet and its saved draft may be the
         // only copy. Keep it for this account if the listener leaves while the book is loading.
@@ -839,7 +844,12 @@ internal fun MainScaffold(
         canGoBack = canGoBack,
         onBack = requestBack,
         selected = selectedRoot,
-        onSelect = { root -> openDestination { onRootChange(root) } },
+        onSelect = { root ->
+            openDestination {
+                if (root != AppRoot.Browse) stoppedBrowse = StoppedBrowseState()
+                onRootChange(root)
+            }
+        },
         // Only playable chapters, across all pages.
         readyChapters = newChapters.ready,
         onOpenNewChapters = if (screen == AppScreen.Library &&
@@ -890,6 +900,7 @@ internal fun MainScaffold(
                 AppScreen.Fictions -> FictionsScreen(
                     padding = padding,
                     repository = repository,
+                    stoppedBrowse = stoppedBrowse,
                     // Presentation only. The server enforces admin on every one of these routes;
                     // hiding the control just stops offering a button that would 403.
                     isAdmin = session.isAdmin,
@@ -1421,7 +1432,9 @@ private fun FictionScreen(
             // Unknown is not "not stopped": leave the last answer on screen.
         }
     }
-    val stopped = if (canStopBooks) stoppedEnding(huntMemory, isFollowing) else null
+    // Browse already knows the ending. Keep Pick back up available while the note loads.
+    val stopped = browseState.value?.browseEndings?.get(fiction.id)
+        ?: if (canStopBooks) stoppedEnding(huntMemory, isFollowing) else null
     var didAutoScroll by remember(fiction.id) { mutableStateOf(false) }
     // Held here so an in-place row update cannot scroll a 500-row list back to the top.
     val listState = rememberLazyListState()
@@ -1638,11 +1651,8 @@ private fun FictionScreen(
                     StoppedPlayback.Clear -> playbackController.stop()
                     StoppedPlayback.Untouched -> Unit
                 }
+                cache.applyFollowing(fiction.id, response.following, choice.ending, removed = response.removed)
                 if (response.removed) {
-                    // Gone for everyone: both lists held it, and neither can be patched in place to
-                    // represent something that no longer exists.
-                    cache.refreshLibrary()
-                    cache.refreshBrowseAll()
                     onDeleted()
                     return@launch
                 }
@@ -1655,7 +1665,6 @@ private fun FictionScreen(
                     ),
                     updatedAt = java.time.Instant.now().toString(),
                 )
-                cache.applyFollowing(fiction.id, response.following)
                 huntMemoryRefresh++
                 // A stop for everyone changed the book itself: pull it so its pause shows.
                 if (choice.request.stopForEveryone) cache.refreshChapters(fiction.id, quiet = true)
@@ -6526,15 +6535,14 @@ internal fun FictionsScreen(
     isAdmin: Boolean = false,
     onOpenFiction: (FictionSummary) -> Unit,
     onOpenReader: (AppScreen.Reader) -> Unit,
+    stoppedBrowse: StoppedBrowseState = remember { StoppedBrowseState() },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val cache = remember { ServiceLocator.libraryCache(context) }
     val capabilities by repository.currentCapabilities.collectAsStateWithLifecycle()
     val capabilitiesResolved by repository.currentCapabilitiesResolved.collectAsStateWithLifecycle()
-    // Browse means *everything on the server* once the server has per-user libraries — that is what
-    // makes this the screen a fiction gets followed from. Without them there is only one list, and
-    // browsing the shelf is browsing the server.
+    // The full catalogue includes books the listener can follow as well as their stopped books.
     val browseAll = capabilities.follows
     val state by (if (browseAll) cache.browseAll else cache.library)
         .collectAsStateWithLifecycle()
@@ -6554,7 +6562,10 @@ internal fun FictionsScreen(
     // Saveable so the browse position and filter survive a trip into a fiction and back. The text
     // stays session state, unlike the three settings below it: a search is a question being asked
     // now, and restoring last week's would open browse onto a near-empty grid with no visible cause.
-    var query by rememberSaveable { mutableStateOf("") }
+    val hasEndings = capabilities.hasBrowseEndings
+    val stopped = stoppedBrowse.ending.takeIf { hasEndings }
+    val normalQuery = rememberSaveable { mutableStateOf("") }
+    var query by (if (stopped == null) normalQuery else stoppedBrowse.query)
     // Order, tags and scope are *stored* rather than remembered, which is what the web console has
     // always done with the same three (localStorage, `ttsroadInitLibraryControls`). See
     // BrowsePreferences for why rememberSaveable was not enough.
@@ -6563,13 +6574,22 @@ internal fun FictionsScreen(
     // a book, so the grid is never laid out in the default order first (#560).
     val loadedSettings by browsePrefs.loaded.collectAsStateWithLifecycle()
     val settings = loadedSettings ?: BrowseSettings()
+    val tags = if (stopped == null) settings.tags else stoppedBrowse.tags
+    val sources = if (stopped == null) settings.sources else stoppedBrowse.sources
+    suspend fun setTags(next: Set<String>) {
+        if (stopped == null) browsePrefs.setTags(next) else stoppedBrowse.tags = next
+    }
+    suspend fun setSources(next: Set<String>) {
+        if (stopped == null) browsePrefs.setSources(next) else stoppedBrowse.sources = next
+    }
     var sortSheetOpen by rememberSaveable { mutableStateOf(false) }
     var tagSheetOpen by rememberSaveable { mutableStateOf(false) }
     var sourceSheetOpen by rememberSaveable { mutableStateOf(false) }
     // Hoisted so the browse position survives the round trip into a fiction, alongside the
     // SaveableStateProvider keyed per back-stack entry. `appliedBrowseSort` makes a real shared
     // preference change reset it without treating that round trip as one.
-    val gridState = rememberLazyGridState()
+    val normalGrid = rememberLazyGridState()
+    val gridState = if (stopped == null) normalGrid else stoppedBrowse.grid
     var appliedBrowseSort by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(loadedSettings?.sort) {
@@ -6585,15 +6605,25 @@ internal fun FictionsScreen(
         if (sharedLinkWaiting != null && gridState.firstVisibleItemIndex > 0) gridState.scrollToItem(0)
     }
 
-    LaunchedEffect(browseAll) {
+    LaunchedEffect(browseAll, hasEndings) {
         if (browseAll) cache.ensureBrowseAll() else cache.ensureLibrary()
     }
     val refresh: () -> Unit = if (browseAll) cache::refreshBrowseAll else cache::refreshLibrary
-
-    val fictions = state.value?.fictions
+    val library = state.value
+    val catalogue = remember(library?.fictions, library?.browseEndings, hasEndings) {
+        // Discovery can finish after the shared library loads. Wait for the listener's own list.
+        library?.takeIf { !hasEndings || it.browseEndings != null }
+            ?.let { BrowseCatalogue(it.fictions, it.browseEndings) }
+    }
+    fun showShelf(ending: BookEnding?) {
+        if ((stopped == null) != (ending == null)) clearSearch()
+        stoppedBrowse.ending = ending
+        if (ending != null) scope.launch { stoppedBrowse.grid.scrollToItem(0) }
+    }
+    BackHandler(enabled = stopped != null) { showShelf(null) }
     when {
-        fictions == null && state.isInitialLoad -> LoadingPane(padding)
-        fictions == null -> ErrorPane(
+        catalogue == null && state.error == null -> LoadingPane(padding)
+        catalogue == null -> ErrorPane(
             padding = padding,
             message = state.error ?: "Could not load books",
             details = state.errorDetails,
@@ -6606,12 +6636,13 @@ internal fun FictionsScreen(
         loadedSettings == null -> LoadingPane(padding)
 
         else -> {
+            val fictions = catalogue.books(stopped)
             val tagChoices = remember(fictions) { fictions.availableTags() }
             val showProgress = remember(fictions) { fictions.any { it.progress != null } }
             // A stored tag that nothing on the shelf carries any more would narrow the grid to
             // nothing with no box on screen to un-tick; see `retainingKnownTags`.
-            val activeTags = remember(settings.tags, tagChoices) {
-                settings.tags.retainingKnownTags(tagChoices.keys)
+            val activeTags = remember(tags, tagChoices) {
+                tags.retainingKnownTags(tagChoices.keys)
             }
             val activeTagLabels = remember(activeTags, tagChoices) {
                 activeTags.mapTo(mutableSetOf(), tagChoices::getValue)
@@ -6619,13 +6650,13 @@ internal fun FictionsScreen(
             // Scope only means something where the server has per-user libraries. Without them the
             // list *is* the shelf, both tabs would hold it, and the tabs are not drawn — so pinning
             // the scope to ALL here keeps a value stored on a previous server from hiding rows.
-            val browseScope = if (browseAll) settings.scope else BrowseScope.All
+            val browseScope = if (browseAll && stopped == null) settings.scope else BrowseScope.All
             val sourceChoices = remember(fictions) { fictions.availableSources() }
             val sourceKeys = remember(sourceChoices) { sourceChoices.map { it.key } }
             // Same guard as the tags, and needed more sharply: a stored source survives signing
             // into a different server, where "Patreon" may name nothing at all.
-            val activeSources = remember(settings.sources, sourceKeys) {
-                settings.sources.retainingKnownSources(sourceKeys)
+            val activeSources = remember(sources, sourceKeys) {
+                sources.retainingKnownSources(sourceKeys)
             }
             // Masking the stale value is not enough — it has to be forgotten. Left in the store it
             // is dormant rather than gone, and the day this shelf gains its first EPUB a filter
@@ -6636,8 +6667,8 @@ internal fun FictionsScreen(
             // all-catalogue support simply has not arrived yet. Once resolved, either browse-all is
             // selected or Baseline definitively means an old shared-library server; both lists are
             // complete enough to prune, including a successfully loaded empty one.
-            LaunchedEffect(settings.sources, sourceKeys, capabilitiesResolved) {
-                if (capabilitiesResolved && activeSources != settings.sources) {
+            LaunchedEffect(settings.sources, sourceKeys, capabilitiesResolved, stopped) {
+                if (stopped == null && capabilitiesResolved && activeSources != settings.sources) {
                     browsePrefs.setSources(activeSources)
                 }
             }
@@ -6647,14 +6678,14 @@ internal fun FictionsScreen(
             val activeSourceLabels = remember(activeSources, sourceChoices) {
                 sourceChoices.filter { it.key in activeSources }.mapTo(mutableSetOf()) { it.label }
             }
-            val filtered = remember(fictions, query, activeTags, activeSources, browseScope, settings.sort) {
-                fictions.browseView(
-                    scope = browseScope,
-                    tags = activeTags,
-                    sourceKeys = activeSources,
-                    query = query,
-                    sort = settings.sort,
-                )
+            val candidates = remember(fictions, activeTags, activeSources, browseScope) {
+                fictions.browseCandidates(browseScope, activeTags, activeSources)
+            }
+            val filtered = remember(candidates, query, settings.sort) {
+                candidates.browseView(query = query, sort = settings.sort)
+            }
+            val visibleResults = remember(serverResults, candidates, browseAll) {
+                if (browseAll) serverResults?.forBrowse(candidates) else serverResults
             }
             RefreshablePane(
                 padding = padding,
@@ -6710,26 +6741,22 @@ internal fun FictionsScreen(
                             search()
                         }
                     }
-                    // Following is a shelf, not a permission: on a server with per-user libraries
-                    // every account can see every fiction, and this tab pair is the only place on
-                    // the phone where "mine" and "everything" are visible as a choice rather than
-                    // inferred from which screen you happened to open (the web has had it as
-                    // `?scope=` on the library page all along).
                     if (browseAll) {
                         fullWidthItem(key = "scope") {
                             BrowseScopeTabs(
-                                selected = browseScope,
-                                counts = remember(fictions) {
-                                    BrowseScope.entries.associateWith(fictions::browseScopeCount)
-                                },
+                                selected = settings.scope,
+                                counts = catalogue.counts,
+                                stoppedCounts = catalogue.stoppedCounts,
+                                stopped = stopped,
+                                onStopped = { if (it != stopped) showShelf(it) },
                                 onSelect = { chosen ->
-                                    if (chosen != browseScope) {
+                                    if (chosen != settings.scope || stopped != null) {
                                         scope.launch {
-                                            browsePrefs.setScope(chosen)
-                                            // The offset that was saved points into the other
-                                            // list; keeping it would land the user halfway down a
-                                            // grid they have just changed the contents of.
-                                            gridState.scrollToItem(0)
+                                            showShelf(null)
+                                            if (chosen != settings.scope) {
+                                                browsePrefs.setScope(chosen)
+                                                normalGrid.scrollToItem(0)
+                                            }
                                         }
                                     }
                                 },
@@ -6739,7 +6766,7 @@ internal fun FictionsScreen(
                     if (capabilities.search && query.isNotBlank()) {
                         serverSearchSection(
                             query = query,
-                            results = serverResults,
+                            results = visibleResults,
                             isSearching = isSearching,
                             error = searchError,
                             onSearch = {
@@ -6794,16 +6821,21 @@ internal fun FictionsScreen(
                             onSort = { sortSheetOpen = true },
                             tags = activeTagLabels.takeIf { tagChoices.isNotEmpty() },
                             onTags = { tagSheetOpen = true },
-                            onClearTags = { scope.launch { browsePrefs.setTags(emptySet()) } },
+                            onClearTags = { scope.launch { setTags(emptySet()) } },
                             sources = activeSourceLabels.takeIf { sourceChoices.size > 1 || activeSources.isNotEmpty() },
                             onSources = { sourceSheetOpen = true },
-                            onClearSources = { scope.launch { browsePrefs.setSources(emptySet()) } },
+                            onClearSources = { scope.launch { setSources(emptySet()) } },
                             onReset = if (activeFilters.count { it } > 1) {
                                 {
                                     query = ""
                                     clearSearch()
                                     scope.launch {
-                                        browsePrefs.clearFilters()
+                                        if (stopped == null) {
+                                            browsePrefs.clearFilters()
+                                        } else {
+                                            stoppedBrowse.tags = emptySet()
+                                            stoppedBrowse.sources = emptySet()
+                                        }
                                         gridState.scrollToItem(0)
                                     }
                                 }
@@ -6811,8 +6843,9 @@ internal fun FictionsScreen(
                         )
                     }
                     if (filtered.isEmpty()) {
-                        fullWidthItem(key = "empty") {
-                            EmptyCard(browseEmptyMessage(query, activeTagLabels, browseScope, activeSourceLabels))
+                        // A matching chapter or passage can have no matching title in the local grid.
+                        if (visibleResults == null && !isSearching) fullWidthItem(key = "empty") {
+                            EmptyCard(browseEmptyMessage(query, activeTagLabels, browseScope, activeSourceLabels, stopped))
                         }
                     } else {
                         items(filtered, key = { it.id }) { fiction ->
@@ -6825,7 +6858,7 @@ internal fun FictionsScreen(
                                 // whatever was already ticked would usually answer with nothing.
                                 onTagClick = if (tagChoices.isEmpty()) null else { tag ->
                                     scope.launch {
-                                        browsePrefs.setTags(setOf(tag))
+                                        setTags(setOf(tag))
                                         gridState.scrollToItem(0)
                                     }
                                 },
@@ -6851,9 +6884,9 @@ internal fun FictionsScreen(
                     selected = activeTags,
                     onToggle = { tag ->
                         val next = if (tag in activeTags) activeTags - tag else activeTags + tag
-                        scope.launch { browsePrefs.setTags(next) }
+                        scope.launch { setTags(next) }
                     },
-                    onClear = { scope.launch { browsePrefs.setTags(emptySet()) } },
+                    onClear = { scope.launch { setTags(emptySet()) } },
                     onDismiss = { tagSheetOpen = false },
                 )
             }
@@ -6861,8 +6894,13 @@ internal fun FictionsScreen(
                 SourceFilterSheet(
                     sources = sourceChoices,
                     selected = activeSources,
-                    onToggle = { option -> scope.launch { browsePrefs.toggleSource(option.key) } },
-                    onClear = { scope.launch { browsePrefs.setSources(emptySet()) } },
+                    onToggle = { option ->
+                        scope.launch {
+                            if (stopped == null) browsePrefs.toggleSource(option.key)
+                            else setSources(if (option.key in sources) sources - option.key else sources + option.key)
+                        }
+                    },
+                    onClear = { scope.launch { setSources(emptySet()) } },
                     onDismiss = { sourceSheetOpen = false },
                 )
             }
@@ -7826,7 +7864,7 @@ internal fun LazyGridScope.serverSearchSection(
     if (found.total == 0) {
         fullWidthItem(key = "server-search-empty") {
             MetaText(
-                text = "No server matches for \"${found.query}\"",
+                text = "No server matches for \"${found.query}\" in this view",
                 color = AarisColor.Muted,
             )
         }

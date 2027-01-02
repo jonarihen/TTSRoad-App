@@ -21,7 +21,7 @@ enum class BrowseScope(val label: String) {
     /** The caller's own shelf: the fictions they follow. */
     Following("FOLLOWING"),
 
-    /** Every fiction on the server, followed or not — where a book gets followed *from*. */
+    /** Every book still in circulation for this listener, including ordinary unfollowed books. */
     All("ALL"),
     ;
 
@@ -38,6 +38,40 @@ enum class BrowseScope(val label: String) {
          */
         val Default: BrowseScope = All
     }
+}
+
+/**
+ * Split the complete live catalogue before deriving counts, filter choices or hits. A book can
+ * belong to just one list. A null ending means the usual catalogue, even for an unfollowed book.
+ * A null map means the server has no stopped-book feature.
+ */
+internal class BrowseCatalogue(fictions: List<FictionSummary>, endings: Map<Int, BookEnding>?) {
+    private val byEnding = fictions.groupBy { endings?.get(it.id) }
+
+    fun books(ending: BookEnding?): List<FictionSummary> = byEnding[ending].orEmpty()
+
+    val counts = BrowseScope.entries.associateWith(books(null)::browseScopeCount)
+    val stoppedCounts = endings?.let { BookEnding.entries.associateWith { ending -> books(ending).size } }
+}
+
+/**
+ * The server searches the whole installation. Match its hits to eligible books by ID, without
+ * requiring that a passage search also match the book's title. Totals for unseen pages include
+ * other shelves, so count only the results shown here.
+ */
+internal fun SearchResponse.forBrowse(books: List<FictionSummary>): SearchResponse {
+    val allowed = books.mapTo(hashSetOf()) { it.id }
+    fun SearchGroup.visible(): SearchGroup {
+        val hits = items.filter { it.fictionId in allowed }
+        return SearchGroup(items = hits, total = hits.size)
+    }
+    val booksFound = fictions.visible()
+    val titlesFound = chapters.visible()
+    val passagesFound = text.visible()
+    return copy(
+        fictions = booksFound, chapters = titlesFound, text = passagesFound,
+        total = booksFound.total + titlesFound.total + passagesFound.total,
+    )
 }
 
 /**
@@ -192,12 +226,19 @@ fun List<FictionSummary>.browseView(
     sourceKeys: Set<String> = emptySet(),
     query: String = "",
     sort: FictionSort = FictionSort.Default,
-): List<FictionSummary> = filter { fiction ->
-    fiction.inScope(scope) &&
-        fiction.hasAllTags(tags) &&
-        fiction.hasAnySource(sourceKeys) &&
-        fiction.matchesBrowseQuery(query)
-}.sortedForBrowsing(sort)
+): List<FictionSummary> = browseCandidates(scope, tags, sourceKeys)
+    .filter { it.matchesBrowseQuery(query) }
+    .sortedForBrowsing(sort)
+
+/** Local title matching and server passage matching start with exactly the same shelf. */
+internal fun List<FictionSummary>.browseCandidates(
+    scope: BrowseScope,
+    tags: Set<String>,
+    sourceKeys: Set<String>,
+): List<FictionSummary> {
+    if (scope == BrowseScope.All && tags.isEmpty() && sourceKeys.isEmpty()) return this
+    return filter { it.inScope(scope) && it.hasAllTags(tags) && it.hasAnySource(sourceKeys) }
+}
 
 /**
  * How many fictions each scope tab would show, for the counts on the tabs themselves.
@@ -238,6 +279,7 @@ fun browseEmptyMessage(
     tags: Set<String>,
     scope: BrowseScope,
     sources: Set<String> = emptySet(),
+    stopped: BookEnding? = null,
 ): String {
     val trimmed = query.trim()
     // Most specific cause first: with both a search and a tag on, the search is the one just
@@ -251,6 +293,7 @@ fun browseEmptyMessage(
         // standing condition of the shelf.
         sources.size == 1 -> "Nothing from ${sources.first()}"
         sources.size > 1 -> "Nothing from the ${sources.size} selected sources"
+        stopped != null -> "No books in ${stopped.title}"
         scope == BrowseScope.Following -> "You are not following anything yet"
         else -> "No books found"
     }

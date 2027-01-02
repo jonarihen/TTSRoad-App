@@ -25,7 +25,10 @@ fun mergeLibraryDelta(current: LibraryResponse, update: LibraryResponse): Librar
     val merged = buildList {
         current.fictions.forEach { fiction ->
             if (fiction.id in removed || (isShelf && fiction.id !in followed)) return@forEach
-            add(changed[fiction.id] ?: fiction)
+            // A stop or pickup changes membership even when the fiction itself did not move.
+            val row = changed[fiction.id] ?: fiction
+            val following = row.id in followed
+            add(if (row.following == following) row else row.copy(following = following))
         }
         val existingIds = current.fictions.mapTo(mutableSetOf(), FictionSummary::id)
         update.fictions.forEach { fiction ->

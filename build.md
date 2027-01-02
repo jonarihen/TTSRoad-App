@@ -944,13 +944,29 @@ carries on, as on the web.
 
 ### Stopped-book lists (server 1.15.1+)
 
-Only show the two lists when discovery advertises `library_endings`.
+Home shows these two lists when discovery advertises `library_endings`.
 `GET /api/mobile/library/endings` uses bearer authentication. It returns `api_version`,
 `totals` keyed by `dnf` and `never_again`, and the two arrays of the same names.
 Each includes the latest 100 matches in descending order. An entry contains `memory_id`,
 nullable `fiction_id`, `title`, nullable `author`, `cover_image_url` and `note`,
 `updated_at`, `on_server` and nullable `enabled`. Only live entries with a fiction ID
 can be opened or picked back up. The full Hunt report is never needed for either list.
+
+### Stopped books in Browse
+
+`GET /api/mobile/library?scope=all` includes stopped books. An unfollow by itself leaves a
+book in All. Pair each full catalogue or merged delta with the listener's current endings
+before showing counts, filters, books or search hits. `following_ids` is complete even
+when `fictions` is sparse. Browse → Stopped shows only live books in the chosen category.
+
+On a Hunt server that supports stopping books but predates `library_endings`, or if the
+shelf totals exceed the returned rows and unfollowed books remain unclassified, the app
+reads `GET /api/me/hunt/fictions` with the same bearer token. This is a JSON array of the
+listener's memories. Stream it one record at a time and keep only live IDs and endings.
+Apply the feedback rule above to unfollowed books. For a memory with no linked
+`fiction_id`, resolve `identity` and its `aliases` by `(source_type, source_id)` against
+the catalogue's `(source_type, fiction_id)`. Only a unique match counts. Never match titles.
+Keep this lookup in memory for the current account and clear it on sign-out.
 
 ### A book met before (server 1.8.0+)
 

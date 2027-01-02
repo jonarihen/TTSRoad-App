@@ -83,6 +83,9 @@ class DeltaSyncTest {
 
         assertEquals(listOf(1, 2), merged.fictions.map(FictionSummary::id))
         assertTrue(merged.followingIds.isEmpty())
+        assertTrue(merged.fictions.none { it.following })
+        val pickedUp = mergeLibraryDelta(merged, update.copy(followingIds = listOf(2)))
+        assertEquals(listOf(2), pickedUp.fictions.filter { it.following }.map { it.id })
     }
 
     @Test
