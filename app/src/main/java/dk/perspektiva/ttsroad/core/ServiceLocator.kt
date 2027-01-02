@@ -16,11 +16,14 @@ import dk.perspektiva.ttsroad.data.LocalReaderPreferences
 import dk.perspektiva.ttsroad.data.PlaybackPreferences
 import dk.perspektiva.ttsroad.data.ReadAlongFileStore
 import dk.perspektiva.ttsroad.data.ReaderPreferenceStore
+import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.data.TtsRoadRepository
 import dk.perspektiva.ttsroad.data.TokenStore
 import dk.perspektiva.ttsroad.download.AudioHashRecord
 import dk.perspektiva.ttsroad.download.OfflineDownloads
 import dk.perspektiva.ttsroad.download.StaleDownloadScanner
+import dk.perspektiva.ttsroad.player.BackupGap
+import dk.perspektiva.ttsroad.player.InProcessPlayer
 import dk.perspektiva.ttsroad.player.PendingProgressStore
 import dk.perspektiva.ttsroad.player.PlayedMarks
 import dk.perspektiva.ttsroad.player.PlaybackController
@@ -259,6 +262,12 @@ object ServiceLocator {
             pendingProgress
                 ?: PendingProgressStore(context.applicationContext).also { pendingProgress = it }
         }
+
+    internal suspend fun prepareListeningBackup(context: Context, owner: SessionState): BackupGap {
+        val controller = playbackController(context)
+        val active = InProcessPlayer.isAttached() || controller.state.value.hasMedia
+        return progressSync(context).checkBackup(owner, active, controller::requestBackupFlush)
+    }
 
     fun progressSync(context: Context): ProgressSync =
         progressSync ?: synchronized(this) {

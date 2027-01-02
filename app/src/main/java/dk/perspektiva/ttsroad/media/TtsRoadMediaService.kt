@@ -93,6 +93,7 @@ import dk.perspektiva.ttsroad.player.PlaybackFailure
 import dk.perspektiva.ttsroad.player.PlaybackHistoryStore
 import dk.perspektiva.ttsroad.player.PlayedThreshold
 import dk.perspektiva.ttsroad.player.OtherDeviceWatch
+import dk.perspektiva.ttsroad.player.ProgressFlushResult
 import dk.perspektiva.ttsroad.player.ProgressSync
 import dk.perspektiva.ttsroad.player.ShakeDetector
 import dk.perspektiva.ttsroad.player.vibrateExtended
@@ -1193,8 +1194,20 @@ class TtsRoadMediaService : MediaLibraryService() {
             return
         }
         if (!recordPendingProgress(mediaItem, position, duration, queueEnded, deferPlayedMark, observedAt)) return
-        if (!ownsProgress()) return
+        val owner = tokenStore.current()
+        if (!this.ownsProgress(mediaItem, owner)) return
         val flushed = progressSync.flush()
+        handleOtherDevice(flushed, owner)
+        if (!ownsProgress()) return
+        writeBreadcrumb(chapterId = chapterId, positionMs = position)
+        moveKeepAheadWindow(fictionId = fictionId, chapterId = chapterId)
+    }
+
+    private suspend fun handleOtherDevice(flushed: ProgressFlushResult, owner: SessionState) {
+        if (flushed.otherDevices.isEmpty() || !owner.isSameSession(tokenStore.current())) return
+        val item = player.currentMediaItem ?: return
+        if (!ownsProgress(item, owner)) return
+        val fictionId = item.mediaMetadata.extras?.getInt("fiction_id")?.takeIf { it > 0 } ?: return
         if (fictionId in flushed.otherDevices) {
             val other = flushed.otherDevices[fictionId]
             if (otherDeviceWatch.shouldPause(fictionId, other) && player.isPlaying) {
@@ -1203,9 +1216,23 @@ class TtsRoadMediaService : MediaLibraryService() {
                 publishPlaybackFeedback("Paused: now playing on ${other?.device?.ifBlank { null } ?: "another device"}.")
             }
         }
+    }
 
-        writeBreadcrumb(chapterId = chapterId, positionMs = position)
-        moveKeepAheadWindow(fictionId = fictionId, chapterId = chapterId)
+    private suspend fun prepareBackup(ticket: String?): SessionResult {
+        val owner = progressSync.backupOwner(ticket) ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        if (!owner.isSameSession(tokenStore.current())) return SessionResult(SessionError.ERROR_INVALID_STATE)
+        val current = player.currentMediaItem
+        // Capture live audio between progress ticks. Reposting a settled pause could undo a
+        // newer remote seek, so an idle player only drains what the service already recorded.
+        if (current != null && player.isPlaying && ownsProgress(current, owner)) {
+            saveCurrentProgress(queueEnded = false)
+        } else {
+            // A just-paused chapter may still be writing its final observation to disk.
+            pauseSave?.join()
+            val result = progressSync.flushForBackup(owner)
+            handleOtherDevice(result, owner)
+        }
+        return SessionResult(SessionResult.RESULT_SUCCESS)
     }
 
     /**
@@ -1708,6 +1735,7 @@ class TtsRoadMediaService : MediaLibraryService() {
                             if (controller.uid == android.os.Process.myUid()) {
                                 add(TtsRoadSessionCommands.verifyQueueCommand)
                                 add(TtsRoadSessionCommands.installQueueCommand)
+                                add(TtsRoadSessionCommands.backupProgressCommand)
                                 add(TtsRoadSessionCommands.adoptFictionEditCommand)
                             }
                         }
@@ -1749,6 +1777,12 @@ class TtsRoadMediaService : MediaLibraryService() {
                         service.audioAuth = owner.audioAuthSnapshot()
                     }
                 }
+            }
+            if (customCommand.customAction == TtsRoadSessionCommands.backupProgressCommand.customAction) {
+                if (controller.uid != android.os.Process.myUid()) {
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+                }
+                return service.serviceScope.future { service.prepareBackup(args.getString("ticket")) }
             }
             if (customCommand.customAction == TtsRoadSessionCommands.verifyQueueCommand.customAction) {
                 if (controller.uid != android.os.Process.myUid()) {

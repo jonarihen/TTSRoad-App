@@ -254,6 +254,13 @@ class PlaybackController internal constructor(
         return result
     }
 
+    internal suspend fun requestBackupFlush(ticket: String): Boolean {
+        val connected = withTimeoutOrNull(10_000) { controllerOrNull() } ?: return false
+        val args = Bundle().apply { putString("ticket", ticket) }
+        return connected.sendCustomCommand(TtsRoadSessionCommands.backupProgressCommand, args).await().resultCode ==
+            SessionResult.RESULT_SUCCESS
+    }
+
     suspend fun play(chapter: ChapterSummary, fiction: FictionSummary? = chapter.fiction) {
         val owner = tokenStore.current()
         if (!owner.isLoggedIn) return

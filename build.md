@@ -869,6 +869,11 @@ response's `document` as a standalone JSON file. The document has
 array. Preserve the numeric types, explicit nulls, the optional `hunt` object and
 unknown keys. The version is independent of the mobile API version.
 
+Before export the app flushes the signed-in listener's queued positions. A retryable sync
+failure or refused update requires an explicit choice to save the server's copy without it.
+The optional nested `report.hunt` object reports `fictions_added`, `changes_added` and
+the boolean `profile_restored`. The app shows these counts without copying profile text.
+
 Import accepts both a standalone file and the mobile envelope. The app posts
 `{"document": …}` and displays counts from the returned `report`. The server merges
 positions by recency and deduplicates bookmarks. The server's request limit is 256 MiB.

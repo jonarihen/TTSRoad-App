@@ -30,6 +30,7 @@ object TtsRoadSessionCommands {
     const val SleepTimer = "dk.perspektiva.ttsroad.SLEEP_TIMER"
 
     internal val installQueueCommand = SessionCommand("dk.perspektiva.ttsroad.INSTALL_QUEUE", Bundle.EMPTY)
+    internal val backupProgressCommand = SessionCommand("dk.perspektiva.ttsroad.BACKUP_PROGRESS", Bundle.EMPTY)
     internal val verifyQueueCommand = SessionCommand("dk.perspektiva.ttsroad.VERIFY_QUEUE", Bundle.EMPTY)
 
     /**
