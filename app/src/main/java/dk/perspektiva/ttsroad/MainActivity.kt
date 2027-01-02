@@ -9160,7 +9160,9 @@ private fun ReaderScreen(
             playingChapterId = playingChapterId,
         )
         previousPlayingChapterId = playingChapterId
-        if (followPlayback && target != null) {
+        // A drag only pauses scrolling within this chapter. An opened search passage stays put
+        // until the listener chooses to follow.
+        if ((screen.searchOffset == null || followPlayback) && target != null) {
             // The queue row is where the id came from, so its title describes the same chapter.
             // Keep it as a fallback for documents without a title.
             onFollowChapter(

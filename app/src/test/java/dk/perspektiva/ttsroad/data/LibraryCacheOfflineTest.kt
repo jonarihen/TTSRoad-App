@@ -282,6 +282,40 @@ class LibraryCacheOfflineTest {
     }
 
     @Test
+    fun `settling a completion already in the saved totals does not count it twice`() = runBlocking {
+        val owner = savedOwner()
+        val finished = UnsentPosition(42, 900.0, true, "2026-12-29T05:30:00Z", 7)
+        chapterLists.write("account-a", 7, false, ChaptersResponse(
+            fiction = FictionSummary(7, "Book"), chapters = listOf(savedRow),
+        ))
+        val repository = TtsRoadRepository(FakeSessionStore(owner))
+        server.enqueue(MockResponse().setBody("""{"capabilities":{"delta_sync":true}}"""))
+        repository.refreshCurrentCapabilities()
+        val cache = LibraryCache(
+            repository, snapshots = snapshots, chapterLists = chapterLists, accountKey = { "account-a" },
+            unsentPositions = { listOf(finished) },
+        )
+        server.enqueue(MockResponse().setBody(
+            """{"scope":"followed","following_ids":[7],"server_time":"2026-12-29T05:20:00Z",
+                "fictions":[{"id":7,"title":"Book","following":true,"progress":{"chapters_ready":2,
+                "chapters_unplayed":2,"duration_seconds":1800,"remaining_seconds":1740}}]}""",
+        ))
+        assertNull(cache.refreshAndSettle().error)
+        // Nothing moved on the server, so the shelf on screen is saved with the unsent completion.
+        server.enqueue(MockResponse().setBody(
+            """{"server_time":"2026-12-29T05:31:00Z","delta":true,"changed":{"library":false,"fictions":[]}}""",
+        ))
+        assertNull(cache.refreshAndSettle().error)
+        fun saved() = requireNotNull(snapshots.read("account-a")!!.library.fictions.single().progress)
+        assertEquals(900.0, saved().remainingSeconds, 0.0)
+
+        cache.settlePlayback(owner, listOf(finished))
+        assertEquals(900.0, saved().remainingSeconds, 0.0)
+        assertEquals(1, saved().chaptersPlayed)
+        assertTrue(chapterLists.read("account-a", 7, false)!!.response.chapters.single().resolvedIsPlayed)
+    }
+
+    @Test
     fun `a forgotten response clears the open book and shelf as well as both offline copies`() {
         val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
         val row = savedRow.withRecordedPlayback(150.0, false, "2026-12-29T05:40:00Z")

@@ -188,8 +188,12 @@ data class LibraryProgress(
      * grouped query as the totals, so ordering a shelf by it does not fetch every chapter list.
      */
     @param:Json(name = "last_listened_at") val lastListenedAt: String? = null,
-    /** Chapter contributions already reflected in this local copy. A fresh aggregate replaces them. */
-    @Transient internal val appliedPlayback: Map<Int, PlaybackInfo> = emptyMap(),
+    /**
+     * Chapter contributions already reflected in this local copy. A fresh aggregate replaces them.
+     * Never sent by the server. Saved with the offline shelf, whose totals can already include a
+     * position that is still waiting to sync, or settling it would subtract the same time twice.
+     */
+    @param:Json(name = "applied_playback") val appliedPlayback: Map<Int, PlaybackInfo> = emptyMap(),
 ) {
     /**
      * The share of known listening time still unheard, or null when there is no duration to divide.
