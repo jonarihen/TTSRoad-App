@@ -1,6 +1,17 @@
 package dk.perspektiva.ttsroad
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.Text
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -104,6 +115,66 @@ class QueueUiTest {
 
         compose.onNodeWithText("Keep going").assertIsEnabled().performClick()
         assertEquals(QueueWhenEmptyContinue, selected)
+    }
+
+    @Test
+    fun `the drag handle arrows and talkback reorder but only explicit play starts audio`() {
+        val actions = mutableListOf<List<Int>>()
+        val played = mutableListOf<Int>()
+        val first = QueueItem(
+            id = 1, fictionId = 2, chapterId = 10, chapterTitle = "One",
+            positionSeconds = 120.0, audioDuration = 600.0,
+        )
+        compose.setContent {
+            TtsRoadTheme {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    QueueRows(
+                        items = listOf(first, first.copy(id = 2, chapterId = 11, chapterTitle = "Two", positionSeconds = 0.0)),
+                        isBusy = false, onReorder = { actions.add(it) }, onRemove = {},
+                        onPlay = { played.add(it.chapterId) },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Resume at 2:00 of 10:00", ignoreCase = true).assertIsDisplayed()
+        val handle = compose.onAllNodesWithContentDescription("Drag to reorder")[0]
+        handle.assertHasNoClickAction()
+        handle.performTouchInput { click() }
+        handle.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, height * 3f))
+            cancel()
+        }
+        compose.waitForIdle()
+        assertEquals(emptyList<List<Int>>(), actions)
+        handle.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, height * 3f))
+            moveBy(Offset(0f, height.toFloat()))
+            up()
+        }
+        compose.waitForIdle()
+        assertEquals(listOf(listOf(2, 1)), actions)
+        compose.onAllNodesWithContentDescription("Move down")[0].performClick()
+        val moveDown = handle.fetchSemanticsNode().config[SemanticsActions.CustomActions].single()
+        compose.runOnIdle { moveDown.action() }
+        assertEquals(List(3) { listOf(2, 1) }, actions)
+        assertEquals(emptyList<Int>(), played)
+        compose.onNodeWithContentDescription("Play One").performClick()
+        assertEquals(listOf(10), played)
+    }
+
+    @Test
+    fun `a failed action stays visible after scrolling to the last row`() {
+        compose.setContent {
+            TtsRoadTheme {
+                FeedbackColumn(PaddingValues(), "Could not remove the chapter", {}) {
+                    repeat(100) { Text("Chapter $it") }
+                }
+            }
+        }
+        compose.onNodeWithText("Chapter 99").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Could not remove the chapter", ignoreCase = true).assertIsDisplayed()
     }
 
     @Test

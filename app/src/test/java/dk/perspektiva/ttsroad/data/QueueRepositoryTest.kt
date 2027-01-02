@@ -181,6 +181,13 @@ class QueueRepositoryTest {
     }
 
     @Test
+    fun `a different saved end choice is not presented as success`() = runTest {
+        val repository = repository(queue = true)
+        server.enqueue(json("""{"preferences": {"queue_when_empty": "stop"}}"""))
+        assertFalse(repository.setQueueWhenEmpty(QueueWhenEmptyContinue))
+    }
+
+    @Test
     fun `an unknown queue_when_empty value is never written back`() = runTest {
         // A newer server could grow a third option. Guessing at it here would overwrite that
         // account setting with "stop" the moment someone opened the screen and touched the chips.

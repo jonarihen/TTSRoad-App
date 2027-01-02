@@ -1739,7 +1739,10 @@ class TtsRoadRepository(
     suspend fun setQueueWhenEmpty(value: String): Boolean {
         if (!_currentCapabilities.value.queue) return false
         val patch = queueWhenEmptyPatch(value)
-        return runCatching { withAuthorizedApi { it.updateAccountPreferences(patch) } }.isSuccess
+        return runCatching {
+            val result = withAuthorizedApi { it.updateAccountPreferences(patch) }
+            result.preferences[AccountPreferenceKeys.QueueWhenEmpty] == patch[AccountPreferenceKeys.QueueWhenEmpty]
+        }.getOrDefault(false)
     }
 
     // Account security (#118).
