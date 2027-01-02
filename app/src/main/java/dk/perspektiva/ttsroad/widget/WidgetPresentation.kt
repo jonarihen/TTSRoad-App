@@ -4,6 +4,10 @@ import dk.perspektiva.ttsroad.data.SessionState
 import dk.perspektiva.ttsroad.player.historyAccountKeys
 import dk.perspektiva.ttsroad.player.remainingMsAtSpeed
 import kotlin.math.roundToLong
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * What the home-screen widget should say, worked out from the note the service left behind (#150).
@@ -62,6 +66,15 @@ internal fun widgetView(snapshot: NowPlayingSnapshot?, session: SessionState?, n
         signedIn = session?.isLoggedIn == true,
         now = now,
     )
+
+/** The view for an open widget session, which has to follow both the note and the sign-in. */
+internal fun widgetViews(
+    notes: Flow<NowPlayingSnapshot?>,
+    sessions: Flow<SessionState?>,
+    now: () -> Long = System::currentTimeMillis,
+): Flow<WidgetView> =
+    combine(notes, sessions.catch { emit(null) }) { note, session -> widgetView(note, session, now()) }
+        .distinctUntilChanged()
 
 /**
  * Turn the stored note into a view.

@@ -457,6 +457,10 @@ class LibraryCache(
     }
 
     fun refreshBrowseAll() {
+        startBrowseRefresh(retryMissing = true)
+    }
+
+    private fun startBrowseRefresh(retryMissing: Boolean) {
         browseAllJob?.cancel()
         loadingBrowseEndings = repository.currentCapabilities.value.hasBrowseEndings
         browseAllJob = scope.launch {
@@ -473,6 +477,14 @@ class LibraryCache(
             if (next.error == null && fresh != null && home != null && fresh.scope == LibraryScopeAll) {
                 if (_library.value.error == null && fresh.olderShelfThan(home)) {
                     _browseAll.value = next.copy(value = fresh.withNewerHome(home))
+                    if (fresh.missingFrom(home).isNotEmpty()) {
+                        // A delta carries no row for an unfollow, so only a full list can bring a
+                        // held book back. Ask once more. If that answer is also older than Home,
+                        // leave the cursor clear for the next pull instead of polling in a loop.
+                        // The last step: the new request cancels this job after it has published.
+                        browseAllCursor = null
+                        if (retryMissing) startBrowseRefresh(retryMissing = false)
+                    }
                 } else {
                     _browseAll.value = next
                     _library.value = _library.value.copy(value = home.withCatalogueMembership(fresh))
@@ -506,10 +518,12 @@ class LibraryCache(
         }
     }
 
-    private fun LibraryResponse.withNewerHome(home: LibraryResponse): LibraryResponse {
-        val lost = if (browseEndings == null) emptySet() else followedBooks() - home.followedBooks()
-        return withHomeMembership(home, lost)
-    }
+    /** Followed here but gone from a newer Home: unfollowed or stopped, and not yet known which. */
+    private fun LibraryResponse.missingFrom(home: LibraryResponse): Set<Int> =
+        if (browseEndings == null) emptySet() else followedBooks() - home.followedBooks()
+
+    private fun LibraryResponse.withNewerHome(home: LibraryResponse): LibraryResponse =
+        withHomeMembership(home, missingFrom(home))
 
     private suspend fun refreshedBrowseAll(): LibraryResponse = browseAllMutex.withLock {
         val owner = repository.currentSession()

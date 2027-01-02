@@ -58,7 +58,7 @@ data class HistorySnapshot(
     val account: String? = null,
     /** Whether audio was playing immediately after this observation. Null on legacy entries. */
     val playing: Boolean? = null,
-    /** An explicit start or restart. Never bridge two sessions just because they were close. */
+    /** The first audio after a pause or in a new process. A seek or a stall continues its session. */
     val startsSession: Boolean = false,
     /** Only an automatic transition from unplayed to played can be undone by Jump back. */
     val newlyPlayed: Boolean = false,
@@ -218,10 +218,12 @@ class PlaybackHistoryStore internal constructor(
             )
             val current = _snapshots.value
             val last = current.lastOrNull()
+            // The row that ends a stall is where counting resumes, so a tick must not replace it.
+            val endsStall = last?.playing == true && current.getOrNull(current.lastIndex - 1)?.playing == false
             // Coalesce duplicate ticks, never a play/pause boundary or the one sample that
             // proves this phone marked the chapter during the interrupted session.
             val updated = if (last != null && last.mediaId == mediaId && timestamp - last.timestamp in 0L..4_999L &&
-                last.playing == playing && !last.startsSession && !startsSession && !last.newlyPlayed && !newlyPlayed
+                last.playing == playing && !endsStall && !last.startsSession && !startsSession && !last.newlyPlayed && !newlyPlayed
             ) {
                 current.dropLast(1) + snap
             } else {
