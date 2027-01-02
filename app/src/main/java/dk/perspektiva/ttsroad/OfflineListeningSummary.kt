@@ -54,7 +54,8 @@ internal fun OfflineListening.description(speed: Float, positionMs: Long? = null
     if (through != null) {
         secondsAt(speed, offset)?.let { append("${formatListeningSpan(it)} offline at ${formatSpeed(speed)} · ") }
             ?: append("Offline · ")
-        append("through chapter ${through.offlineLabel}")
+        val number = through.displayNumber ?: through.chapterNumber
+        append(if (number != null) "through chapter ${through.offlineLabel}" else "through ${through.resolvedTitle}")
         if (stale) append(" · older audio")
     } else {
         append("No offline audio ahead")

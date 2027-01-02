@@ -46,6 +46,16 @@ class NotificationRoutingTest {
             }
         }
 
+    /** The saved sign-in is read on another thread, so idling the main looper alone can miss it. */
+    private fun awaitFinish(activity: android.app.Activity) {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10)
+        do {
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (activity.isFinishing) return
+            Thread.sleep(5)
+        } while (System.nanoTime() < deadline)
+    }
+
     @Test
     fun `notification body opens list and explicit Play has separate immutable pending intent`() {
         val notifier = NewChapterNotifier(context)
@@ -136,7 +146,7 @@ class NotificationRoutingTest {
                 val delivered = shadowOf(context).nextStartedActivity
                 val trampoline = Robolectric.buildActivity(NotificationPlayActivity::class.java, delivered).create()
                 try {
-                    repeat(50) { shadowOf(android.os.Looper.getMainLooper()).idle() }
+                    awaitFinish(trampoline.get())
                     assertTrue(trampoline.get().isFinishing)
                     assertEquals(0, manager.allNotifications.size)
                     val forwarded = shadowOf(trampoline.get()).nextStartedActivity
@@ -178,7 +188,7 @@ class NotificationRoutingTest {
         val delivered = shadowOf(context).nextStartedActivity
         val trampoline = Robolectric.buildActivity(NotificationPlayActivity::class.java, delivered).create()
         try {
-            repeat(50) { shadowOf(android.os.Looper.getMainLooper()).idle() }
+            awaitFinish(trampoline.get())
             assertTrue(trampoline.get().isFinishing)
             assertNull(shadowOf(trampoline.get()).nextStartedActivity)
             assertEquals(0, manager.allNotifications.size)

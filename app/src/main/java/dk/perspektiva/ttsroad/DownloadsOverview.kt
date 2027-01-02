@@ -22,6 +22,7 @@ import dk.perspektiva.ttsroad.download.OfflineDownloads
 import dk.perspektiva.ttsroad.download.downloadsByFiction
 import dk.perspektiva.ttsroad.download.formatStorageSize
 import dk.perspektiva.ttsroad.download.playedAmong
+import dk.perspektiva.ttsroad.download.savedChapterCount
 import dk.perspektiva.ttsroad.ui.AarisColor
 import dk.perspektiva.ttsroad.ui.MetaText
 import kotlinx.coroutines.flow.combine
@@ -66,16 +67,20 @@ internal fun DownloadsOverview(
     val played = groups.associate { it.fictionId to playedAmong(it.chapterIds, chapters[it.fictionId]) }
     val allPlayed = played.values.flatten()
     val titles = library.value?.fictions.orEmpty().associate { it.id to it.title }
+    val savedTitles by remember(fictionIds) {
+        if (fictionIds.isEmpty()) flowOf(emptyMap<Int, String?>())
+        else combine(fictionIds.map { id -> cache.chapterFiction(id).map { id to it?.title } }) { it.toMap() }
+    }.collectAsStateWithLifecycle(emptyMap())
 
     MetaText(text = "Downloaded books")
     for (group in groups) {
-        val name = titles[group.fictionId]
+        val name = savedTitles[group.fictionId] ?: titles[group.fictionId]
             ?: if (group.fictionId == 0) "Other downloads" else "Book ${group.fictionId}"
         val playedIds = played[group.fictionId].orEmpty()
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SettingsItem(
                 label = name,
-                value = "${group.chapterIds.size} chapters · ${formatStorageSize(group.bytes)}",
+                value = "${savedChapterCount(group.chapterIds.size)} · ${formatStorageSize(group.bytes)}",
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
@@ -97,14 +102,14 @@ internal fun DownloadsOverview(
     pending?.let { cleanup ->
         ConfirmDialog(
             title = cleanup.title,
-            body = "${cleanup.chapterIds.size} downloaded chapters are removed from this phone. " +
-                "Nothing is lost on the server, and they stream again if you play them.",
+            body = "Remove ${savedChapterCount(cleanup.chapterIds.size)} from this phone? " +
+                "You can stream the audio from the server again.",
             confirmLabel = "Delete",
             destructive = true,
             onConfirm = {
                 pending = null
                 val failed = cleanup.chapterIds.count { !downloads.remove(it) }
-                onError(if (failed == 0) null else "Could not delete $failed chapters. They were left in place.")
+                onError(if (failed == 0) null else "Could not delete ${savedChapterCount(failed)}.")
             },
             onDismiss = { pending = null },
         )

@@ -396,6 +396,83 @@ class LibraryCacheOfflineTest {
     }
 
     @Test
+    fun `recent stopped choices survive a restart and an unrelated listener cannot replace them`() {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        val response = ChaptersResponse(fiction = FictionSummary(7, "Wild Orchard"), chapters = listOf(savedRow))
+        chapterLists.write("account-a", 7, false, response)
+        val stopped = StoppedBook("memory", 7, "Wild Orchard")
+        val first = cache()
+        val second = cache()
+        runBlocking {
+            first.rememberStoppedBooks(owner, LibraryEndings(dnf = listOf(stopped)))
+            first.rememberStoppedBooks(owner.copy(token = "other"), LibraryEndings(neverAgain = listOf(stopped)))
+            assertEquals(BookEnding.Dnf, second.savedBooks(owner, listOf(7)).single().ending)
+            first.rememberStoppedBooks(owner, LibraryEndings(neverAgain = listOf(stopped)))
+            assertEquals(BookEnding.NeverAgain, second.savedBooks(owner, listOf(7)).single().ending)
+        }
+    }
+
+    @Test
+    fun `removing a Never again book from the server keeps its download under Stopped`() = runBlocking<Unit> {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        val response = ChaptersResponse(fiction = FictionSummary(7, "Wild Orchard"), chapters = listOf(savedRow))
+        chapterLists.write("account-a", 7, false, response)
+        server.enqueue(MockResponse().setResponseCode(503))
+        val current = cache()
+        current.removeFiction(7, owner, BookEnding.NeverAgain)
+        val reopened = cache()
+        withTimeout(10_000) {
+            while (reopened.savedBooks(owner, listOf(7)).single().ending != BookEnding.NeverAgain) {
+                kotlinx.coroutines.delay(10)
+            }
+            // The removal also refreshes Home. Let it finish before Main is reset.
+            current.library.first { !it.isRefreshing }
+        }
+    }
+
+    @Test
+    fun `a switch during metadata lookup cannot overwrite another listener's saved title`() = runBlocking {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        val session = FakeSessionStore(owner)
+        val downloaded = ChaptersResponse(fiction = FictionSummary(7, "Wild Orchard"), chapters = listOf(savedRow))
+        val replacement = downloaded.copy(fiction = FictionSummary(7, "Summer Tide"))
+        chapterLists.write("account-b", 7, true, replacement)
+        val cache = LibraryCache(
+            repository = TtsRoadRepository(session),
+            chapterLists = chapterLists,
+            accountKey = {
+                session.saveLogin(owner.serverUrl, LoginResponse(token = "other", user = MobileUser(2, "other", false)))
+                "account-b"
+            },
+        )
+        cache.rememberDownloadedChapters(owner, downloaded)
+        assertEquals(replacement, chapterLists.read("account-b", 7, true)!!.response)
+        assertNull(chapterLists.read("account-a", 7, true))
+    }
+
+    @Test
+    fun `an unfollowed book and a newly auto saved chapter are available on a cold offline phone`() {
+        val owner = SessionState(serverUrl = server.url("/").toString(), token = "token")
+        val book = FictionSummary(7, "Wild Orchard", following = false)
+        val previous = ChaptersResponse(fiction = book, chapters = listOf(savedRow))
+        chapterLists.write("account-a", 7, false, previous, savedAt = 1L)
+        val next = savedRow.copy(id = 43, title = "The new chapter", playback = null)
+        val online = cache()
+        val offline = cache()
+        runBlocking {
+            online.rememberDownloadedChapters(owner, previous.copy(chapters = listOf(savedRow, next)))
+            online.rememberDownloadedChapters(owner.copy(token = "other"), previous)
+        }
+        server.shutdown()
+        val saved = runBlocking { offline.savedBooks(owner, listOf(7)) }.single()
+        assertEquals("Wild Orchard", saved.fiction.title)
+        assertEquals(listOf(42, 43), saved.chapters.map { it.resolvedChapterId })
+        assertTrue(runBlocking { offline.savedBooks(owner.copy(token = "other"), listOf(7)) }.isEmpty())
+        assertEquals(0, server.requestCount)
+        assertEquals(saved.chapters, offline.refreshChaptersAndSettle().value)
+    }
+
+    @Test
     fun `a car-only download can resume from the phone after a cold start`() {
         val book = FictionSummary(7, "Example")
         snapshots.write("account-a", LibraryResponse(fictions = listOf(book), continueListening = listOf(savedRow)))
