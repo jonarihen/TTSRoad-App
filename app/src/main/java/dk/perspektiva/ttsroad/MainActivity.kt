@@ -178,6 +178,7 @@ import dk.perspektiva.ttsroad.data.ChapterStatus
 import dk.perspektiva.ttsroad.data.Bookmark
 import dk.perspektiva.ttsroad.data.CapabilityCatalog
 import dk.perspektiva.ttsroad.data.ChapterNotificationFiction
+import dk.perspektiva.ttsroad.data.ChapterNotificationsResponse
 import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.DefaultMaxEpubBytes
 import dk.perspektiva.ttsroad.data.DeviceSession
@@ -193,6 +194,10 @@ import dk.perspektiva.ttsroad.data.BookEnding
 import dk.perspektiva.ttsroad.data.EndingChoice
 import dk.perspektiva.ttsroad.data.HuntFeedback
 import dk.perspektiva.ttsroad.data.HuntMemory
+import dk.perspektiva.ttsroad.data.FictionEndingResponse
+import dk.perspektiva.ttsroad.data.displayedEnding
+import dk.perspektiva.ttsroad.data.followedBooks
+import dk.perspektiva.ttsroad.data.huntReviewUrl
 import dk.perspektiva.ttsroad.data.HuntNotes
 import dk.perspektiva.ttsroad.data.KnownBook
 import dk.perspektiva.ttsroad.data.StoppedPlayback
@@ -219,10 +224,8 @@ import dk.perspektiva.ttsroad.data.AddFictionOptions
 import dk.perspektiva.ttsroad.data.retainingKnownSources
 import dk.perspektiva.ttsroad.data.retainingKnownTags
 import dk.perspektiva.ttsroad.data.browseView
-import dk.perspektiva.ttsroad.data.browseEmptyMessage
 import dk.perspektiva.ttsroad.data.BrowseCatalogue
 import dk.perspektiva.ttsroad.data.browseCandidates
-import dk.perspektiva.ttsroad.data.forBrowse
 import dk.perspektiva.ttsroad.data.hasBrowseEndings
 import dk.perspektiva.ttsroad.data.SourceOption
 import dk.perspektiva.ttsroad.data.availableSources
@@ -598,18 +601,34 @@ private fun TtsRoadApp(
         capabilities = notificationCapabilities,
         capabilitiesResolved = notificationCapabilitiesResolved,
         currentSession = tokenStore::current,
-        play = { route, owner ->
+        play = play@{ route, owner ->
+            suspend fun allowed(): Boolean {
+                val current = tokenStore.current()
+                return current.isSameSession(owner) && canUseChapterNotifications(
+                    repository.currentCapabilities.value, current, repository.currentCapabilitiesResolved.value,
+                )
+            }
+            val live = currentAlertTargets(
+                route, { repository.chapterNotifications(it, owner = owner) }, ::allowed,
+            ) ?: return@play false
+            val notifier = NewChapterNotifier(context.applicationContext)
+            notifier.removeNotices(owner, (route.targets - live.toSet()).mapTo(mutableSetOf()) { it.noticeId })
+            if (live.isEmpty()) return@play false
             playNotificationChapter(
-                route = route,
+                route = route.copy(targets = live),
                 session = owner,
-                load = { repository.chapters(it, playableOnly = true) },
-                stillAllowed = {
-                    val current = tokenStore.current()
-                    current.isSameSession(owner) &&
-                        canUseChapterNotifications(repository.currentCapabilities.value, current, repository.currentCapabilitiesResolved.value)
-                },
+                load = { repository.chapters(it, playableOnly = true, asSession = owner) },
+                stillAllowed = ::allowed,
                 playQueue = { response, chapterId ->
-                    playbackController.playQueue(response.chapters, chapterId, response.fiction, expectedSession = owner)
+                    val played = playbackController.playQueue(
+                        response.chapters, chapterId, response.fiction, expectedSession = owner,
+                    )
+                    if (played && allowed()) {
+                        notifier.removeNotices(
+                            owner, live.filter { it.chapterId == chapterId }.mapTo(mutableSetOf()) { it.noticeId },
+                        )
+                    }
+                    played
                 },
             )
         },
@@ -805,8 +824,11 @@ internal fun MainScaffold(
     val owner = remember(session.navigationAccount) { notificationSessionKey(session) }
     val stateHolder = androidx.compose.runtime.key(owner) { rememberSaveableStateHolder() }
     // Back from a book returns to its list. Leaving Browse ends the opt-in for this visit.
-    var stoppedBrowse by remember(owner) { mutableStateOf(StoppedBrowseState()) }
+    var stoppedBrowse by rememberSaveable(owner, stateSaver = StoppedBrowseState.saver(owner)) {
+        mutableStateOf(StoppedBrowseState())
+    }
     val popBackStack = {
+        if (screen == AppScreen.Fictions) stoppedBrowse = StoppedBrowseState()
         // During restoration, the editor has not mounted yet and its saved draft may be the
         // only copy. Keep it for this account if the listener leaves while the book is loading.
         if (screen !is AppScreen.FictionEdit || !screen.reload) stateHolder.removeState(screen.saveKey)
@@ -875,8 +897,15 @@ internal fun MainScaffold(
         selected = selectedRoot,
         onSelect = { root ->
             openDestination {
-                if (root != AppRoot.Browse) stoppedBrowse = StoppedBrowseState()
-                onRootChange(root)
+                if (root != AppRoot.Browse) {
+                    // The regular grid keeps its anchor across tabs. Keep its matching query too.
+                    stoppedBrowse = StoppedBrowseState(regular = stoppedBrowse.regular)
+                }
+                if (root == AppRoot.Browse && screen == AppScreen.Fictions) {
+                    stoppedBrowse.returnToTop.tryEmit(Unit)
+                } else {
+                    onRootChange(root)
+                }
             }
         },
         pendingShare = {
@@ -972,7 +1001,12 @@ internal fun MainScaffold(
                     padding = padding,
                     fiction = screen.fiction,
                     session = session,
-                    onNotificationSettingsSaved = { newChapters.refreshRequest++ },
+                    onBookNoticesChanged = {
+                        val ids = newChapters.rows.filter { it.fiction.id == screen.fiction.id }.mapTo(mutableSetOf()) { it.id }
+                        newChapters.removeNotices(ids)
+                        NewChapterNotifier(context).removeNotices(session, ids, fictionId = screen.fiction.id)
+                        newChapters.refreshRequest++
+                    },
                     repository = repository,
                     playbackController = playbackController,
                     isAdmin = session.isAdmin,
@@ -1036,6 +1070,11 @@ internal fun MainScaffold(
                     repository = repository,
                     category = screen.category,
                     onOpenDevices = { onScreenChange(AppScreen.Devices) },
+                    onShelfCleared = {
+                        newChapters.acceptPage(ChapterNotificationsResponse())
+                        newChapters.refreshRequest++
+                        NewChapterNotifier(context).clear()
+                    },
                 )
 
                 AppScreen.Devices -> DevicesScreen(
@@ -1092,14 +1131,16 @@ internal fun MainScaffold(
                     padding = padding,
                     state = newChapters,
                     repository = repository,
+                    owner = session,
                     selectedKey = (screen as? AppScreen.NewChapterBook)?.groupKey,
                     onSelectBook = { onScreenChange(AppScreen.NewChapterBook(it)) },
+                    onOpenQueue = { onScreenChange(AppScreen.Queue) },
                     onPlay = { entries ->
                         val played = playNotificationChapters(
                             fictionId = entries.first().fiction.id,
                             chapterIds = entries.mapTo(mutableSetOf()) { it.chapter.id },
                             session = session,
-                            load = { repository.chapters(it, playableOnly = true) },
+                            load = { repository.chapters(it, playableOnly = true, asSession = session) },
                             stillAllowed = {
                                 val current = ServiceLocator.tokenStore(context).current()
                                 current.isSameSession(session) &&
@@ -1119,7 +1160,8 @@ internal fun MainScaffold(
                         // Fetched rather than synthesised from the notice: the payload carries
                         // enough to draw a row, deliberately not enough to be the FictionSummary
                         // every screen downstream expects.
-                        val resp = repository.chapters(entry.fiction.id, playableOnly = false)
+                        val resp = repository.chapters(entry.fiction.id, playableOnly = false, asSession = session)
+                        check(resp.fiction.id == entry.fiction.id) { "This book is no longer available." }
                         onScreenChange(AppScreen.Fiction(resp.fiction))
                     },
                 ) else {
@@ -1390,7 +1432,7 @@ private fun FictionScreen(
     padding: PaddingValues,
     fiction: FictionSummary,
     session: SessionState,
-    onNotificationSettingsSaved: () -> Unit,
+    onBookNoticesChanged: () -> Unit,
     repository: TtsRoadRepository,
     playbackController: PlaybackController,
     isAdmin: Boolean = false,
@@ -1444,7 +1486,7 @@ private fun FictionScreen(
     val browseState by cache.browseAll.collectAsStateWithLifecycle()
     val isFollowing = remember(libraryState, browseState, fiction.id) {
         browseState.value?.fictions?.firstOrNull { it.id == fiction.id }?.following
-            ?: libraryState.value?.followingIds?.contains(fiction.id)
+            ?: libraryState.value?.followedBooks()?.contains(fiction.id)
             ?: fiction.following
     }
     // The fiction as of the last chapter pull (#562). `fiction` is the row this screen was opened
@@ -1463,6 +1505,12 @@ private fun FictionScreen(
     // is the only time it can be a stopped book: following it is listening to it, whatever Hunt
     // says. A failed lookup keeps whatever was known — the banner is news, not a gate.
     val canStopBooks = capabilities.canStopBooks
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    val reviewUrl = remember(session.serverUrl, fiction.id, capabilities.fictionHunt) {
+        if (capabilities.fictionHunt) huntReviewUrl(session.serverUrl, fiction.id) else null
+    }
+    var huntMemoryAnswered by remember(fiction.id, isFollowing) { mutableStateOf(false) }
+    var stopReceipt by remember(fiction.id) { mutableStateOf<FictionEndingResponse?>(null) }
     var huntMemory by remember(fiction.id) { mutableStateOf<HuntMemory?>(null) }
     var huntMemoryRefresh by remember(fiction.id) { mutableIntStateOf(0) }
     var showStopListening by remember(fiction.id) { mutableStateOf(false) }
@@ -1471,17 +1519,23 @@ private fun FictionScreen(
     LaunchedEffect(fiction.id, canStopBooks, isFollowing, huntMemoryRefresh) {
         if (!canStopBooks || isFollowing) return@LaunchedEffect
         try {
-            huntMemory = repository.huntMemory(fiction.id)
+            val current = repository.huntMemory(fiction.id)
+            huntMemory = current
+            huntMemoryAnswered = true
+            cache.applyEnding(fiction.id, stoppedEnding(current, isFollowing = false))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // Unknown is not "not stopped": leave the last answer on screen.
         }
     }
-    // Browse already knows the ending. Keep Pick back up available while the note loads.
-    val stopped = browseState.value?.browseEndings?.get(fiction.id)
-        ?: if (canStopBooks) stoppedEnding(huntMemory, isFollowing) else null
-    var didAutoScroll by remember(fiction.id) { mutableStateOf(false) }
+    // Browse knows the last answer while the note loads. A fresh pickup always wins.
+    val stopped = displayedEnding(
+        following = isFollowing,
+        cached = browseState.value?.browseEndings?.get(fiction.id),
+        memory = huntMemory,
+        answered = huntMemoryAnswered,
+    )
     // Held here so an in-place row update cannot scroll a 500-row list back to the top.
     val listState = rememberLazyListState()
     val playerState by playbackController.state.collectAsStateWithLifecycle()
@@ -1687,6 +1741,7 @@ private fun FictionScreen(
     fun bookDeleted(ending: BookEnding? = null) {
         cache.removeFiction(fiction.id, session, ending)
         playbackController.fictionDeleted(fiction.id, session)
+        onBookNoticesChanged()
         onDeleted()
     }
 
@@ -1716,19 +1771,23 @@ private fun FictionScreen(
                     playbackController.pause()
                 }
                 cache.applyFollowing(fiction.id, response.following, choice.ending)
+                onBookNoticesChanged()
                 // Shown at once, then replaced by the server's own record of it.
                 huntMemory = HuntMemory(
                     feedback = HuntFeedback(
                         status = if (choice.ending == BookEnding.Dnf) BookEnding.Dnf.wire else huntMemory?.feedback?.status,
-                        doNotRecommend = choice.ending == BookEnding.NeverAgain,
+                        doNotRecommend = choice.ending == BookEnding.NeverAgain || huntMemory?.feedback?.doNotRecommend == true,
                         notes = HuntNotes(stopped = choice.request.note ?: huntMemory?.feedback?.notes?.stopped),
                     ),
                     updatedAt = java.time.Instant.now().toString(),
                 )
+                huntMemoryAnswered = false
                 huntMemoryRefresh++
                 // A stop for everyone changed the book itself: pull it so its pause shows.
                 if (choice.request.stopForEveryone) cache.refreshChapters(fiction.id, quiet = true)
-                maintenanceNote = endingDoneMessage(choice.ending, response)
+                // DNF can retain an earlier Do not recommend flag. Let the server name the list.
+                stopReceipt = response
+                maintenanceNote = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1746,8 +1805,14 @@ private fun FictionScreen(
             error = null
             maintenanceNote = null
             try {
-                val response = repository.pickUpBook(fiction.id, resumeDownloads) ?: return@launch
+                val response = repository.pickUpBook(fiction.id, resumeDownloads, owner = session)
+                if (!session.isSameSession(repository.currentSession())) return@launch
+                if (response == null) {
+                    error = "This server cannot pick books back up."
+                    return@launch
+                }
                 huntMemory = null
+                stopReceipt = null
                 cache.applyFollowing(fiction.id, response.following)
                 if (resumeDownloads) cache.refreshChapters(fiction.id, quiet = true)
                 maintenanceNote = pickUpDoneMessage(response)
@@ -1862,14 +1927,10 @@ private fun FictionScreen(
                 }
             }
 
-            // Land on the chapter that is playing when the fiction is opened, then leave the list
-            // alone — re-scrolling on every chapter change would fight the user.
-            LaunchedEffect(currentRow) {
-                if (!didAutoScroll && currentRow >= 0) {
-                    didAutoScroll = true
-                    listState.scrollToItem(currentRow + 1)
-                }
-            }
+            ChapterListOpeningEffect(
+                fiction.id, listState, currentRow, stopped,
+                statusKnown = isFollowing || !canStopBooks || huntMemoryAnswered,
+            )
 
             // Results start at the top. A chapter list is often scrolled hundreds of rows down, and
             // LazyColumn clamps rather than resets when the list shrinks under it — so without this
@@ -1878,6 +1939,10 @@ private fun FictionScreen(
                 if (chapterQuery.isNotBlank()) listState.scrollToItem(0)
             }
 
+            val stoppingNote = stopReceipt?.takeUnless { isFollowing }?.let { receipt ->
+                if (huntMemoryAnswered && stopped != null) endingDoneMessage(stopped, receipt)
+                else "Removed from your shelf."
+            }
             RefreshablePane(
                 padding = padding,
                 isRefreshing = chapterState.isRefreshing,
@@ -1885,17 +1950,19 @@ private fun FictionScreen(
                 errorDetails = chapterState.errorDetails,
                 onRefresh = {
                     cache.refreshChapters(fiction.id)
+                    huntMemoryRefresh++
                     // HOME's and BROWSE's cards carry this book's progress too; leaving them for a
                     // separate pull there is what sent people out of the book to refresh (#562).
                     cache.refreshLibrary()
                     if (cache.browseAll.value.hasContent) cache.refreshBrowseAll()
                 },
             ) {
-                val feedback = error ?: maintenanceNote
+                val feedback = error ?: maintenanceNote ?: stoppingNote
                 if (feedback != null) {
                     ActionNotice(feedback, error = error != null) {
                         error = null
                         maintenanceNote = null
+                        stopReceipt = null
                     }
                 }
                 LazyColumn(
@@ -1939,6 +2006,12 @@ private fun FictionScreen(
                                     )
                                 }
                             },
+                            onReview = reviewUrl?.let { url ->
+                                {
+                                    runCatching { uriHandler.openUri(url) }
+                                        .onFailure { error = "Could not open the review in a browser." }
+                                }
+                            },
                             isFollowing = isFollowing,
                             isFollowBusy = isFollowBusy,
                             notificationSettings = notificationState.settings,
@@ -1956,17 +2029,28 @@ private fun FictionScreen(
                                     scope.launch {
                                         isFollowBusy = true
                                         error = null
-                                        runCatching { repository.setFollowing(fiction.id, wanted) }
-                                            .onSuccess { result ->
-                                                // Trust the server's answer, not the request: a
-                                                // fiction deleted since the screen loaded comes
-                                                // back as not followed rather than as an error.
-                                                result?.let { cache.applyFollowing(fiction.id, it) }
+                                        try {
+                                            val result = repository.setFollowing(fiction.id, wanted, owner = session)
+                                            if (!session.isSameSession(repository.currentSession())) return@launch
+                                            if (result == null) {
+                                                error = "This server cannot update your shelf."
+                                            } else {
+                                                // A book may have disappeared while its page was open.
+                                                cache.applyFollowing(fiction.id, result)
+                                                if (!result) onBookNoticesChanged()
+                                                if (wanted != result) error = if (wanted) {
+                                                    "The book is unavailable and was not added to your shelf."
+                                                } else {
+                                                    "This book is still on your shelf."
+                                                }
                                             }
-                                            .onFailure {
-                                                error = it.userMessage("Could not update your library")
-                                            }
-                                        isFollowBusy = false
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            error = e.userMessage("Could not update your library")
+                                        } finally {
+                                            isFollowBusy = false
+                                        }
                                     }
                                 }
                             } else {
@@ -2479,7 +2563,7 @@ private fun FictionScreen(
                     onSaved = {
                         showNotificationSettings = false
                         maintenanceNote = "Chapter notification settings saved."
-                        onNotificationSettingsSaved()
+                        onBookNoticesChanged()
                     },
                 )
             }
@@ -4393,6 +4477,7 @@ internal fun SettingsScreen(
     repository: TtsRoadRepository,
     category: SettingsCategory,
     onOpenDevices: () -> Unit,
+    onShelfCleared: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -5345,6 +5430,7 @@ internal fun SettingsScreen(
                             onSuccess = { removed ->
                                 if (removed != null) {
                                     ServiceLocator.libraryCache(context).invalidateFollowing()
+                                    onShelfCleared()
                                 }
                                 when (removed) {
                                     null -> "This server cannot empty a shelf in one call."
@@ -6662,26 +6748,13 @@ internal fun FictionsScreen(
     val browseAll = capabilities.follows
     val state by (if (browseAll) cache.browseAll else cache.library)
         .collectAsStateWithLifecycle()
-    // Server search is a *second* path, never a replacement. The local filter below is instant and
-    // works offline; this one can match narration text, which the local filter structurally cannot.
-    var serverResults by remember { mutableStateOf<SearchResponse?>(null) }
-    var isSearching by remember { mutableStateOf(false) }
-    var searchError by remember { mutableStateOf<String?>(null) }
-    var searchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    fun clearSearch() {
-        searchJob?.cancel()
-        searchJob = null
-        isSearching = false
-        serverResults = null
-        searchError = null
-    }
-    // Saveable so the browse position and filter survive a trip into a fiction and back. The text
-    // stays session state, unlike the three settings below it: a search is a question being asked
-    // now, and restoring last week's would open browse onto a near-empty grid with no visible cause.
+    // The local query and server search have different owners in regular and stopped views.
     val hasEndings = capabilities.hasBrowseEndings
     val stopped = stoppedBrowse.ending.takeIf { hasEndings }
-    val normalQuery = rememberSaveable { mutableStateOf("") }
-    var query by (if (stopped == null) normalQuery else stoppedBrowse.query)
+    val search = if (stopped == null) stoppedBrowse.regular else stoppedBrowse.stopped
+    val query = search.query
+    val isSearching = search.pending != null
+    var openImport by rememberSaveable { mutableStateOf(false) }
     // Order, tags and scope are *stored* rather than remembered, which is what the web console has
     // always done with the same three (localStorage, `ttsroadInitLibraryControls`). See
     // BrowsePreferences for why rememberSaveable was not enough.
@@ -6699,18 +6772,33 @@ internal fun FictionsScreen(
         if (stopped == null) browsePrefs.setSources(next) else stoppedBrowse.sources = next
     }
     var sortSheetOpen by rememberSaveable { mutableStateOf(false) }
-    var tagSheetOpen by rememberSaveable { mutableStateOf(false) }
-    var sourceSheetOpen by rememberSaveable { mutableStateOf(false) }
+    val filterOwner = stopped?.name ?: "regular"
+    var tagSheetOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var sourceSheetOwner by rememberSaveable { mutableStateOf<String?>(null) }
     // Hoisted so the browse position survives the round trip into a fiction, alongside the
     // SaveableStateProvider keyed per back-stack entry. `appliedBrowseSort` makes a real shared
     // preference change reset it without treating that round trip as one.
-    val normalGrid = rememberLazyGridState()
-    val gridState = if (stopped == null) normalGrid else stoppedBrowse.grid
+    val allGrid = rememberLazyGridState()
+    val followingGrid = rememberLazyGridState()
+    val gridState = when {
+        stopped != null -> stoppedBrowse.gridFor(stopped)
+        browseAll && settings.scope == BrowseScope.Following -> followingGrid
+        else -> allGrid
+    }
+    val awayFromTop by remember(gridState) { derivedStateOf { gridState.firstVisibleItemIndex > 0 } }
+    LaunchedEffect(gridState, stoppedBrowse) {
+        stoppedBrowse.returnToTop.collect { gridState.scrollToItem(0) }
+    }
     var appliedBrowseSort by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(loadedSettings?.sort) {
         val next = loadedSettings?.sort?.name ?: return@LaunchedEffect
-        if (appliedBrowseSort != null && appliedBrowseSort != next) gridState.scrollToItem(0)
+        if (appliedBrowseSort != null && appliedBrowseSort != next) {
+            // An off-screen grid has no layout yet. Reset its anchor on the next measure.
+            allGrid.requestScrollToItem(0)
+            followingGrid.requestScrollToItem(0)
+            BookEnding.entries.forEach { stoppedBrowse.gridFor(it).requestScrollToItem(0) }
+        }
         appliedBrowseSort = next
     }
 
@@ -6732,9 +6820,12 @@ internal fun FictionsScreen(
             ?.let { BrowseCatalogue(it.fictions, it.browseEndings) }
     }
     fun showShelf(ending: BookEnding?) {
-        if ((stopped == null) != (ending == null)) clearSearch()
         stoppedBrowse.ending = ending
-        if (ending != null) scope.launch { stoppedBrowse.grid.scrollToItem(0) }
+    }
+    fun chooseScope(chosen: BrowseScope) {
+        if (chosen == settings.scope && stopped == null) return
+        showShelf(null)
+        if (chosen != settings.scope) scope.launch { browsePrefs.setScope(chosen) }
     }
     BackHandler(enabled = stopped != null) { showShelf(null) }
     when {
@@ -6800,8 +6891,22 @@ internal fun FictionsScreen(
             val filtered = remember(candidates, query, settings.sort) {
                 candidates.browseView(query = query, sort = settings.sort)
             }
-            val visibleResults = remember(serverResults, candidates, browseAll) {
-                if (browseAll) serverResults?.forBrowse(candidates) else serverResults
+            fun resetFilters() {
+                search.edit("")
+                scope.launch {
+                    if (stopped == null) {
+                        browsePrefs.clearFilters()
+                    } else {
+                        stoppedBrowse.tags = emptySet()
+                        stoppedBrowse.sources = emptySet()
+                    }
+                    gridState.scrollToItem(0)
+                }
+            }
+            val canImport = isAdmin && (capabilities.fictionManagement || capabilities.epubUpload)
+            val visibleResults by remember(search, candidates) { derivedStateOf { search.visible(candidates) } }
+            LaunchedEffect(search, search.pending, capabilities.search) {
+                if (capabilities.search && search.pending != null) search.load(repository, candidates)
             }
             RefreshablePane(
                 padding = padding,
@@ -6810,6 +6915,17 @@ internal fun FictionsScreen(
                 errorDetails = state.errorDetails,
                 onRefresh = refresh,
             ) {
+                if (awayFromTop) {
+                    BrowseShelfShortcut(
+                        scope = browseScope,
+                        stopped = stopped,
+                        showScopes = browseAll,
+                        showStopped = hasEndings,
+                        chooseScope = ::chooseScope,
+                        chooseEnding = ::showShelf,
+                        onTop = { scope.launch { gridState.scrollToItem(0) } },
+                    )
+                }
                 // One scrolling owner for the whole screen (#100). Everything above the grid used
                 // to be eager content in a Column that could not scroll, so a search answering in
                 // three groups pushed its own later hits — and the entire catalogue — past the
@@ -6825,14 +6941,11 @@ internal fun FictionsScreen(
                     // The launcher stays in the first item, where a shared link can always reach it.
                     // URL imports and EPUB uploads have separate server permissions.
                     fullWidthItem(key = "find-books") {
-                        val search: @Composable () -> Unit = {
-                            BrowseSearchField(query) {
-                                query = it
-                                clearSearch()
-                            }
-                        }
-                        if (isAdmin && (capabilities.fictionManagement || capabilities.epubUpload)) {
+                        val searchField: @Composable () -> Unit = { BrowseSearchField(query, search::edit) }
+                        if (canImport) {
                             AddFictionSection(
+                                openRequested = openImport,
+                                onOpened = { openImport = false },
                                 canAddByUrl = capabilities.fictionManagement,
                                 canUploadEpub = capabilities.epubUpload,
                                 maxEpubBytes = capabilities.effectiveMaxEpubBytes,
@@ -6850,11 +6963,11 @@ internal fun FictionsScreen(
                                 },
                                 checkKnown = { url -> repository.knownBook(url, importSession) },
                                 onUploadEpub = { book, strip -> repository.uploadEpub(book, strip, importSession) },
-                                onAdded = refresh,
-                                searchField = search,
+                                onAdded = cache::refreshAfterImport,
+                                searchField = searchField,
                             )
                         } else {
-                            search()
+                            searchField()
                         }
                     }
                     if (browseAll) {
@@ -6865,17 +6978,7 @@ internal fun FictionsScreen(
                                 stoppedCounts = catalogue.stoppedCounts,
                                 stopped = stopped,
                                 onStopped = { if (it != stopped) showShelf(it) },
-                                onSelect = { chosen ->
-                                    if (chosen != settings.scope || stopped != null) {
-                                        scope.launch {
-                                            showShelf(null)
-                                            if (chosen != settings.scope) {
-                                                browsePrefs.setScope(chosen)
-                                                normalGrid.scrollToItem(0)
-                                            }
-                                        }
-                                    }
-                                },
+                                onSelect = ::chooseScope,
                             )
                         }
                     }
@@ -6884,27 +6987,9 @@ internal fun FictionsScreen(
                             query = query,
                             results = visibleResults,
                             isSearching = isSearching,
-                            error = searchError,
-                            onSearch = {
-                                val term = query
-                                clearSearch()
-                                isSearching = true
-                                searchJob = scope.launch {
-                                    try {
-                                        val owner = repository.currentSession()
-                                        val result = runCatching { repository.search(term) }
-                                        if (term == query && owner.isSameSession(repository.currentSession()) && isActive) {
-                                            result.onSuccess { serverResults = it }
-                                                .onFailure {
-                                                    if (it is CancellationException) throw it
-                                                    searchError = it.userMessage("Search failed")
-                                                }
-                                        }
-                                    } finally {
-                                        if (isActive) isSearching = false
-                                    }
-                                }
-                            },
+                            error = search.error,
+                            onSearch = { search.request() },
+                            onMore = if (search.more) ({ search.request(next = true) }) else null,
                             onOpenFiction = { fictionId ->
                                 fictions.firstOrNull { it.id == fictionId }?.let(onOpenFiction)
                             },
@@ -6917,6 +7002,7 @@ internal fun FictionsScreen(
                                             AppScreen.Reader(
                                                 chapterId = chapterId,
                                                 title = hit.resolvedTitle,
+                                                searchOffset = hit.charOffset?.takeIf { it >= 0 },
                                             ),
                                         )
                                     }
@@ -6936,32 +7022,34 @@ internal fun FictionsScreen(
                             sort = settings.sort,
                             onSort = { sortSheetOpen = true },
                             tags = activeTagLabels.takeIf { tagChoices.isNotEmpty() },
-                            onTags = { tagSheetOpen = true },
+                            onTags = { tagSheetOwner = filterOwner },
                             onClearTags = { scope.launch { setTags(emptySet()) } },
                             sources = activeSourceLabels.takeIf { sourceChoices.size > 1 || activeSources.isNotEmpty() },
-                            onSources = { sourceSheetOpen = true },
+                            onSources = { sourceSheetOwner = filterOwner },
                             onClearSources = { scope.launch { setSources(emptySet()) } },
-                            onReset = if (activeFilters.count { it } > 1) {
-                                {
-                                    query = ""
-                                    clearSearch()
-                                    scope.launch {
-                                        if (stopped == null) {
-                                            browsePrefs.clearFilters()
-                                        } else {
-                                            stoppedBrowse.tags = emptySet()
-                                            stoppedBrowse.sources = emptySet()
-                                        }
-                                        gridState.scrollToItem(0)
-                                    }
-                                }
-                            } else null,
+                            onReset = if (activeFilters.count { it } > 1) ::resetFilters else null,
                         )
                     }
                     if (filtered.isEmpty()) {
                         // A matching chapter or passage can have no matching title in the local grid.
                         if (visibleResults == null && !isSearching) fullWidthItem(key = "empty") {
-                            EmptyCard(browseEmptyMessage(query, activeTagLabels, browseScope, activeSourceLabels, stopped))
+                            BrowseEmptyCard(
+                                query = query,
+                                tags = activeTagLabels,
+                                sources = activeSourceLabels,
+                                scope = browseScope,
+                                stopped = stopped,
+                                regularEmpty = catalogue.books(null).isEmpty(),
+                                firstStopped = BookEnding.entries.firstOrNull { catalogue.books(it).isNotEmpty() },
+                                onClear = ::resetFilters,
+                                onRefresh = refresh,
+                                onAll = { chooseScope(BrowseScope.All) },
+                                onStopped = ::showShelf,
+                                onImport = if (canImport) ({
+                                    openImport = true
+                                    scope.launch { gridState.scrollToItem(0) }
+                                }) else null,
+                            )
                         }
                     } else {
                         items(filtered, key = { it.id }) { fiction ->
@@ -6994,7 +7082,7 @@ internal fun FictionsScreen(
                     onDismiss = { sortSheetOpen = false },
                 )
             }
-            if (tagSheetOpen) {
+            if (tagSheetOwner == filterOwner) {
                 TagFilterSheet(
                     tags = tagChoices,
                     selected = activeTags,
@@ -7003,10 +7091,10 @@ internal fun FictionsScreen(
                         scope.launch { setTags(next) }
                     },
                     onClear = { scope.launch { setTags(emptySet()) } },
-                    onDismiss = { tagSheetOpen = false },
+                    onDismiss = { tagSheetOwner = null },
                 )
             }
-            if (sourceSheetOpen) {
+            if (sourceSheetOwner == filterOwner) {
                 SourceFilterSheet(
                     sources = sourceChoices,
                     selected = activeSources,
@@ -7017,7 +7105,7 @@ internal fun FictionsScreen(
                         }
                     },
                     onClear = { scope.launch { setSources(emptySet()) } },
-                    onDismiss = { sourceSheetOpen = false },
+                    onDismiss = { sourceSheetOwner = null },
                 )
             }
         }
@@ -7316,6 +7404,8 @@ internal fun AddFictionSection(
         { _, _ -> FictionAddResult.Unsupported },
     onAdded: () -> Unit = {},
     searchField: (@Composable () -> Unit)? = null,
+    openRequested: Boolean = false,
+    onOpened: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val importOwner = rememberBookImportOwner()
@@ -7356,6 +7446,13 @@ internal fun AddFictionSection(
             knownFor = null
             preferFile = false
             showAddSheet = true
+        }
+    }
+
+    LaunchedEffect(openRequested) {
+        if (openRequested) {
+            showAddSheet = true
+            onOpened()
         }
     }
 
@@ -7949,6 +8046,7 @@ internal fun LazyGridScope.serverSearchSection(
     onOpenFiction: (Int) -> Unit,
     /** Null when the server has no read-along, which is where a text hit would otherwise land. */
     onOpenChapter: ((SearchHit) -> Unit)?,
+    onMore: (() -> Unit)? = null,
 ) {
     fullWidthItem(key = "server-search-action") {
         TextButton(
@@ -7966,7 +8064,7 @@ internal fun LazyGridScope.serverSearchSection(
     }
 
     val found = results ?: return
-    if (found.total == 0) {
+    if (found.total == 0 && onMore == null && !isSearching && error == null) {
         fullWidthItem(key = "server-search-empty") {
             MetaText(
                 text = "No server matches for \"${found.query}\" in this view",
@@ -7995,6 +8093,17 @@ internal fun LazyGridScope.serverSearchSection(
         group = found.text,
         onOpen = onOpenChapter,
     )
+    if (onMore != null) {
+        fullWidthItem(key = "server-search-more") {
+            Column {
+                MetaText("More pages may contain matches in this view.")
+                TextButton(onClick = onMore, enabled = !isSearching,
+                    modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
+                    Text(if (isSearching) "Searching…" else "Search more")
+                }
+            }
+        }
+    }
     if (!found.indexed) {
         // Worth saying rather than quietly returning less than the server could.
         fullWidthItem(key = "server-search-unindexed") {
@@ -9043,6 +9152,7 @@ private fun ReaderScreen(
     // Seeded with whatever was playing when this entry was composed, which is what makes a reader
     // opened on an unrelated chapter stay there: it never matches, so it never follows. A re-target
     // recomposes this whole subtree under a new save key, and the seed matches again on the way in.
+    var followPlayback by rememberSaveable(screen.chapterId) { mutableStateOf(screen.searchOffset == null) }
     var previousPlayingChapterId by remember { mutableStateOf(playingChapterId) }
     LaunchedEffect(playingChapterId) {
         val target = readerFollowTarget(
@@ -9051,7 +9161,9 @@ private fun ReaderScreen(
             playingChapterId = playingChapterId,
         )
         previousPlayingChapterId = playingChapterId
-        if (target != null) {
+        // A drag only pauses scrolling within this chapter. An opened search passage stays put
+        // until the listener chooses to follow.
+        if ((screen.searchOffset == null || followPlayback) && target != null) {
             // The queue row is where the id came from, so its title describes the same chapter.
             // Keep it as a fallback for documents without a title.
             onFollowChapter(
@@ -9063,7 +9175,18 @@ private fun ReaderScreen(
     val highlight = rememberReaderHighlight(document, screen.chapterId, playbackController::readAlongSample)
 
     val listState = rememberLazyListState()
-    var followPlayback by remember(screen.chapterId) { mutableStateOf(true) }
+    // The chapter header occupies list index 0, so paragraph N is list item N + 1.
+    fun paragraphListIndex(paragraph: Int) = paragraph + 1
+
+    var searchPositioned by rememberSaveable(screen.chapterId, screen.searchOffset) { mutableStateOf(false) }
+    LaunchedEffect(screen.searchOffset, document) {
+        val offset = screen.searchOffset ?: return@LaunchedEffect
+        val loaded = document ?: return@LaunchedEffect
+        if (searchPositioned || followPlayback) return@LaunchedEffect
+        val paragraph = loaded.paragraphForSearch(offset)
+        if (paragraph >= 0) listState.scrollToItem(paragraphListIndex(paragraph))
+        searchPositioned = true
+    }
     val activeParagraph = remember(highlight, document) {
         val loaded = document
         val word = highlight.word
@@ -9101,9 +9224,6 @@ private fun ReaderScreen(
             if (interaction is DragInteraction.Start) followPlayback = false
         }
     }
-
-    // The chapter header occupies list index 0, so paragraph N is list item N + 1.
-    fun paragraphListIndex(paragraph: Int) = paragraph + 1
 
     /**
      * Put the line being spoken back near the top of the page, if it has drifted out of the band.

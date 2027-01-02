@@ -177,6 +177,7 @@ interface TtsRoadApi {
         @Query("q") query: String,
         @Query("fiction_id") fictionId: Int? = null,
         @Query("limit") limit: Int? = null,
+        @Query("offset") offset: Int? = null,
     ): SearchResponse
 
     /**
@@ -434,10 +435,6 @@ interface TtsRoadApi {
      */
     @POST("api/mobile/notifications/{notification_id}/dismiss")
     suspend fun dismissChapterNotification(@Path("notification_id") notificationId: Int)
-
-    /** Clears everything that plays, and deliberately nothing that does not. */
-    @POST("api/mobile/notifications/dismiss-read")
-    suspend fun dismissReadChapterNotifications()
 
     @GET("api/mobile/logs")
     suspend fun serverLogs(

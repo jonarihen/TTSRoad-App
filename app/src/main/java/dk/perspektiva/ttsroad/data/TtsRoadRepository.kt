@@ -952,7 +952,8 @@ class TtsRoadRepository(
     suspend fun library(
         scope: String = LibraryScopeFollowed,
         updatedSince: String? = null,
-    ): LibraryResponse = withAuthorizedApi { it.library(scope, updatedSince) }
+        asSession: SessionState? = null,
+    ): LibraryResponse = withOwnedApi(asSession) { it.library(scope, updatedSince) }
 
     /**
      * Publish one catalogue for one listener. A stop can change without a fiction row changing,
@@ -1019,12 +1020,14 @@ class TtsRoadRepository(
      * A 404 means the fiction is gone from the server — not a failure to report as one, but it
      * cannot be followed either, so the caller is told what is true: it is not followed.
      */
-    suspend fun setFollowing(fictionId: Int, following: Boolean): Boolean? {
+    suspend fun setFollowing(fictionId: Int, following: Boolean, owner: SessionState? = null): Boolean? {
         if (!_currentCapabilities.value.follows) return null
         return try {
-            withAuthorizedApi {
+            val result = withBookSession(owner) {
                 if (following) it.followFiction(fictionId) else it.unfollowFiction(fictionId)
-            }.following
+            }
+            check(result.fictionId == fictionId) { "The server did not confirm the shelf change for this book." }
+            result.following
         } catch (e: HttpException) {
             if (e.code() == 404) false else throw e
         }
@@ -1051,6 +1054,15 @@ class TtsRoadRepository(
         }
     }
 
+    /** The book's ID and an administrator's confirmation belong to one signed-in server. */
+    private suspend fun <T> withBookSession(
+        owner: SessionState?,
+        block: suspend (TtsRoadApi) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        check(owner == null || owner.isSameSession(currentSession())) { "Sign-in changed. Open the book again." }
+        authorizedWithSession(owner) { api, _ -> block(api) }
+    }
+
     suspend fun libraryEndings(): LibraryEndings? =
         if (_currentCapabilities.value.libraryEndings) withAuthorizedApi { it.libraryEndings() } else null
 
@@ -1061,11 +1073,13 @@ class TtsRoadRepository(
         owner: SessionState? = null,
     ): FictionEndingResponse? {
         if (!_currentCapabilities.value.canStopBooks && !_currentCapabilities.value.libraryEndings) return null
-        return withContext(Dispatchers.IO) {
-            authorizedWithSession(owner) { api, _ ->
-                api.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
-            }
+        val result = withBookSession(owner) { api ->
+            api.pickUpFiction(fictionId, FictionEndingRequest(resumeDownloads = resumeDownloads))
         }
+        check(result.fictionId == fictionId && result.following && !result.removed) {
+            "The server did not confirm that this book is on your shelf."
+        }
+        return result
     }
 
     /**
@@ -2173,9 +2187,9 @@ class TtsRoadRepository(
      * Gated on the capability the way [serverLogs] is: a client that asked anyway would get a 404
      * it has no better answer for than "hide the surface", which is what the null already says.
      */
-    suspend fun chapterNotifications(beforeId: Int? = null): ChapterNotificationsResponse? {
+    suspend fun chapterNotifications(beforeId: Int? = null, owner: SessionState? = null): ChapterNotificationsResponse? {
         if (!_currentCapabilities.value.notifications) return null
-        return withAuthorizedApi { it.chapterNotifications(beforeId) }
+        return withOwnedApi(owner) { it.chapterNotifications(beforeId) }
     }
 
     /**
@@ -2187,24 +2201,15 @@ class TtsRoadRepository(
      * gone. Both mean "the list you are looking at is out of date", which a refresh says better
      * than an error would. Everything else still propagates.
      */
-    suspend fun dismissChapterNotification(notificationId: Int): Boolean {
-        if (!_currentCapabilities.value.notifications) return false
-        return try {
-            withAuthorizedApi { it.dismissChapterNotification(notificationId) }
-            true
+    suspend fun dismissChapterNotification(notificationId: Int, owner: SessionState): Boolean = withContext(Dispatchers.IO) {
+        if (!_currentCapabilities.value.notifications || notificationId <= 0 ||
+            !owner.isLoggedIn || !owner.isSameSession(tokenStore.current())
+        ) return@withContext false
+        try {
+            authorizedWithSession(owner) { api, _ -> api.dismissChapterNotification(notificationId) }
+            owner.isSameSession(tokenStore.current())
         } catch (e: HttpException) {
             if (e.code() == 409 || e.code() == 404) false else throw e
-        }
-    }
-
-    /** Clears every notice whose chapter plays, leaving the converting ones. */
-    suspend fun dismissReadChapterNotifications(): Boolean {
-        if (!_currentCapabilities.value.notifications) return false
-        return try {
-            withAuthorizedApi { it.dismissReadChapterNotifications() }
-            true
-        } catch (e: HttpException) {
-            if (e.code() == 404) false else throw e
         }
     }
 
@@ -2487,6 +2492,15 @@ class TtsRoadRepository(
         if (!_currentCapabilities.value.search) return null
         return withAuthorizedApi { it.search(query = trimmed, fictionId = fictionId) }
     }
+
+    /** Every page of this search belongs to the account that submitted the term. */
+    internal suspend fun browseSearchPage(term: String, offset: Int, owner: SessionState): SearchResponse =
+        withContext(Dispatchers.IO) {
+            check(owner.isSameSession(currentSession())) { "Sign-in changed. Search again." }
+            authorizedWithSession(owner) { api, _ ->
+                api.search(query = term, offset = offset.takeIf { it > 0 })
+            }
+        }
 
     /**
      * The account's stored preference blob, or null when this server cannot hold one.

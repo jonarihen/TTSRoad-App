@@ -2,9 +2,13 @@ package dk.perspektiva.ttsroad.media
 
 import androidx.media3.common.MediaItem
 import androidx.media3.session.SessionError
+import dk.perspektiva.ttsroad.core.ServerUrls
 import dk.perspektiva.ttsroad.data.ChapterSummary
+import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.LibraryResponse
+import dk.perspektiva.ttsroad.data.UnsentPosition
 import dk.perspektiva.ttsroad.download.ChapterDownload
+import dk.perspektiva.ttsroad.download.downloadsByFiction
 
 /**
  * Framework playFromMediaId may return only the ID from a browse result. Remember its book
@@ -72,6 +76,55 @@ internal fun LibraryResponse.playableOffline(downloads: Map<String, ChapterDownl
     continueListening = continueListening.filter { it.availableIn(downloads) },
     recentChapters = recentChapters.filter { it.availableIn(downloads) },
 )
+
+/** Keep the catalogue and its download index together. Filtering Continue for display
+ * must not hide a missing resume chapter when deciding if a book itself can be played. */
+internal class CarShelf(
+    private val source: LibraryResponse,
+    private val downloads: Map<String, ChapterDownload>?,
+) {
+    val visible = if (downloads == null) source else source.playableOffline(downloads)
+
+    /** Both the Fictions menu and search use these rows. A saved excerpt is browsable even
+     * when the normal starting chapter is missing. Starting it requires a chapter selection. */
+    suspend fun folders(
+        fictions: List<FictionSummary>,
+        serverUrl: String,
+        positions: suspend () -> List<UnsentPosition>,
+        chapters: suspend (Int) -> Pair<FictionSummary, List<ChapterSummary>>?,
+    ): List<MediaItem> {
+        if (downloads == null) return fictions.map { TtsRoadMediaItems.fictionFolder(it, serverUrl) }
+        val finished = downloadsByFiction(downloads)
+        if (finished.isEmpty() || fictions.isEmpty()) return emptyList()
+        val known = finished.mapTo(mutableSetOf()) { it.fictionId }
+        // Older downloads have only a chapter ID. Look for each in the account's saved
+        // lists, stopping the extra disk reads once every such chapter has a book.
+        val unknown = finished.firstOrNull { it.fictionId == 0 }?.chapterIds.orEmpty().toMutableSet()
+        val local = positions()
+        val hints = source.continueListening.associateBy { it.resolvedFictionId }
+        return fictions.mapNotNull { fiction ->
+            if (fiction.id !in known && unknown.isEmpty()) return@mapNotNull null
+            val (owner, rows) = chapters(fiction.id) ?: return@mapNotNull null
+            if (owner.id != fiction.id) return@mapNotNull null
+            val book = PlaybackBook(owner, rows, local, hints[fiction.id], offline = true)
+            val available = book.chapters.mapNotNullTo(mutableSetOf()) { row ->
+                val audio = row.audio
+                val id = row.resolvedChapterId
+                val chapter = if (row.resolvedFictionId == 0) row.copy(fictionId = fiction.id) else row
+                if (id > 0 && !row.excluded && audio != null &&
+                    chapter.resolvedFictionId == fiction.id && chapter.availableIn(downloads) &&
+                    ServerUrls.rewriteAudioUrlOrNull(audio.url, serverUrl) != null
+                ) id else null
+            }
+            if (available.isEmpty()) return@mapNotNull null
+            unknown.removeAll(available)
+            val start = book.resume ?: book.chapters.firstOrNull()
+            TtsRoadMediaItems.fictionFolder(
+                fiction, serverUrl, downloaded = available.size, playable = start?.resolvedChapterId in available,
+            )
+        }
+    }
+}
 
 /** Filtering the folder must never remove a gap from the playback queue's source list. */
 internal fun PlaybackBook.browseRows(

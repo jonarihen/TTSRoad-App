@@ -67,11 +67,16 @@ internal fun StoppedBooksSheet(
         error = null
         try {
             val current = repository.currentSession()
+            val cache = ServiceLocator.libraryCache(context)
+            val request = cache.beginStoppedBooksRequest()
             val shelves = repository.libraryEndings() ?: error("Stopped books are unavailable")
-            if (!current.isSameSession(repository.currentSession())) return@LaunchedEffect onDismiss()
+            if (!cache.rememberStoppedBooks(current, shelves, request)) {
+                if (!current.isSameSession(repository.currentSession())) return@LaunchedEffect onDismiss()
+                data = null
+                error("Your shelf changed. Reload stopped books.")
+            }
             owner = current
             data = shelves
-            ServiceLocator.libraryCache(context).rememberStoppedBooks(current, shelves)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

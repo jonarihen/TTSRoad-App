@@ -8,8 +8,10 @@ import dk.perspektiva.ttsroad.data.ChapterSummary
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.LibraryResponse
 import dk.perspektiva.ttsroad.data.PlaybackInfo
+import dk.perspektiva.ttsroad.data.UnsentPosition
 import dk.perspektiva.ttsroad.download.ChapterDownload
 import dk.perspektiva.ttsroad.download.ChapterDownloadState
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -99,6 +101,66 @@ class CarSelectionTest {
         assertEquals(emptyList<ChapterSummary>(), filtered.continueListening)
         assertEquals(listOf(2, 4), filtered.recentChapters.map { it.resolvedChapterId })
         assertFalse(chapters.first().availableIn(mapOf("chapter:1" to downloads.getValue("chapter:1").copy(fictionId = 8))))
+    }
+
+    @Test
+    fun `offline folders and search omit undownloaded books and a missing resume stays browse only`() = runTest {
+        val missing = FictionSummary(7, "Clockwork two")
+        val response = LibraryResponse(
+            fictions = listOf(missing, fiction),
+            continueListening = listOf(chapters[2]),
+        )
+        val shelf = CarShelf(response, downloads + ("chapter:70" to ChapterDownload(ChapterDownloadState.Queued, fictionId = 7)))
+        assertEquals(emptyList<ChapterSummary>(), shelf.visible.continueListening)
+        for (candidates in listOf(response.fictions, searchFictions(response.fictions, "Clockwork"))) {
+            val rows = shelf.folders(candidates, server, positions = { emptyList() }) {
+                assertEquals(fiction.id, it)
+                fiction to chapters
+            }
+            val row = rows.single()
+            assertEquals("fiction:9", row.mediaId)
+            assertEquals(true, row.mediaMetadata.isBrowsable)
+            assertEquals(false, row.mediaMetadata.isPlayable)
+            assertEquals("3 downloaded", row.mediaMetadata.subtitle.toString())
+        }
+    }
+
+    @Test
+    fun `newer local playback and legacy chapter only downloads determine actual folder playback`() = runTest {
+        val response = LibraryResponse(fictions = listOf(fiction), continueListening = listOf(chapters[2]))
+        val legacy = mapOf("chapter:4" to ChapterDownload(ChapterDownloadState.Downloaded))
+        val shelf = CarShelf(response, legacy)
+        val local = UnsentPosition(4, 12.0, false, "2026-03-04T10:00:00Z", fiction.id)
+        val row = shelf.folders(response.fictions, server, positions = { listOf(local) }) { fiction to chapters }.single()
+        assertEquals(true, row.mediaMetadata.isPlayable)
+        assertEquals("1 downloaded", row.mediaMetadata.subtitle.toString())
+    }
+
+    @Test
+    fun `offline folders require a matching list and valid audio`() = runTest {
+        val response = LibraryResponse(fictions = listOf(fiction))
+        val shelf = CarShelf(response, downloads)
+        val invalid = listOf(
+            null,
+            fiction.copy(id = 99) to chapters,
+            fiction to chapters.map { it.copy(audio = null) },
+            fiction to chapters.map { it.copy(excluded = true) },
+            fiction to chapters.map { it.copy(fictionId = 99) },
+            fiction to chapters.filter { it.resolvedChapterId == 3 },
+        )
+        for (savedRows in invalid) {
+            assertEquals(emptyList<MediaItem>(), shelf.folders(response.fictions, server, { emptyList() }) { savedRows })
+        }
+    }
+
+    @Test
+    fun `online folders keep their streaming defaults without reading local lists`() = runTest {
+        val response = LibraryResponse(fictions = listOf(fiction))
+        val rows = CarShelf(response, downloads = null).folders(
+            response.fictions, server, positions = { error("No local lookups") },
+        ) { error("No saved lists") }
+        assertEquals(true, rows.single().mediaMetadata.isPlayable)
+        assertEquals("0/0 ready", rows.single().mediaMetadata.subtitle.toString())
     }
 
     @Test

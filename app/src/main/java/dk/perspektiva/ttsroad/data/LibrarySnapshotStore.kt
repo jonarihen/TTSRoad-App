@@ -45,12 +45,15 @@ internal fun LibraryResponse?.withSavedLibrary(saved: LibraryResponse?): Library
 }
 
 /** A server deletion is authoritative even when the next library request fails. */
-internal fun LibraryResponse.withoutFiction(id: Int) = copy(
-    fictions = fictions.filterNot { it.id == id },
-    followingIds = followingIds - id,
-    continueListening = continueListening.filterNot { it.resolvedFictionId == id },
-    recentChapters = recentChapters.filterNot { it.resolvedFictionId == id },
-    browseEndings = browseEndings?.minus(id),
+internal fun LibraryResponse.withoutFiction(id: Int) = withoutFictions(setOf(id))
+
+/** One pass over even a large shelf for both stopped lists. */
+internal fun LibraryResponse.withoutFictions(ids: Set<Int>) = copy(
+    fictions = fictions.filterNot { it.id in ids },
+    followingIds = followingIds.filterNot { it in ids },
+    continueListening = continueListening.filterNot { it.resolvedFictionId in ids },
+    recentChapters = recentChapters.filterNot { it.resolvedFictionId in ids },
+    browseEndings = browseEndings?.minus(ids),
 )
 
 /**
@@ -112,11 +115,15 @@ class LibrarySnapshotStore internal constructor(file: File) {
     }
 
     /** Edit the account's own saved copy atomically. Keep its original age and cursor. */
-    internal fun removeFiction(accountKey: String, formerKeys: Collection<String>, fictionId: Int) {
+    internal fun removeFiction(accountKey: String, formerKeys: Collection<String>, fictionId: Int) =
+        removeFictions(accountKey, formerKeys, setOf(fictionId))
+
+    internal fun removeFictions(accountKey: String, formerKeys: Collection<String>, ids: Set<Int>) {
         synchronized(lock) {
             removalGeneration++
             val stored = read(accountKey, formerKeys) ?: return
-            write(accountKey, stored.library.withoutFiction(fictionId), stored.savedAt)
+            val updated = stored.library.withoutFictions(ids)
+            if (updated != stored.library) write(accountKey, updated, stored.savedAt)
         }
     }
 

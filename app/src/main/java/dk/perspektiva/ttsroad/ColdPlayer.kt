@@ -98,7 +98,7 @@ internal fun ColdPlayer(
                     val book = lastHeardBook(
                         id = target.fictionId,
                         connected = context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null,
-                        load = { repository.chapters(it).fiction },
+                        load = { repository.chapters(it, asSession = session).fiction },
                         saved = { ServiceLocator.libraryCache(context).savedBooks(session, listOf(it)).singleOrNull()?.fiction },
                     )
                     if (!session.isSameSession(repository.currentSession())) return@launch

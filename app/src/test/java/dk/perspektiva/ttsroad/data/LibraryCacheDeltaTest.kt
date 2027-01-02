@@ -164,6 +164,71 @@ class LibraryCacheDeltaTest {
         assertEquals("t2", retry.serverTime)
     }
 
+    private fun enqueueBrowse(serverTime: String, following: Boolean) {
+        server.enqueue(json("""{"scope":"all","server_time":"$serverTime",
+            "following_ids":${if (following) "[7,8]" else "[8]"},
+            "fictions":[{"id":7,"title":"Left","following":$following},{"id":8,"title":"Kept","following":true}]}"""))
+        server.enqueue(json("{}"))
+    }
+
+    /** Home already knows that book 7 was unfollowed in the browser. Browse has not loaded yet. */
+    private fun cacheWithNewerHome(): LibraryCache {
+        val cache = cache(endings = true)
+        server.enqueue(json("""{"scope":"followed","server_time":"2026-04-01T10:05:00Z","following_ids":[8],
+            "fictions":[{"id":8,"title":"Kept","following":true}]}"""))
+        assertNull(cache.refreshLibraryAndSettle().error)
+        assertEquals("followed", nextRequest().query("scope"))
+        return cache
+    }
+
+    @Test
+    fun `a stale Browse answer after a web unfollow keeps the book in All through an ordinary pull`() {
+        val cache = cacheWithNewerHome()
+        enqueueBrowse("2026-04-01T10:04:00Z", following = true)
+        enqueueBrowse("2026-04-01T10:06:00Z", following = false)
+        cache.refreshBrowseAll()
+        val recovered = runBlocking {
+            withTimeout(10_000) {
+                cache.browseAll.first { state -> !state.isRefreshing && state.value?.fictions?.any { it.id == 7 } == true }
+            }
+        }
+        assertNull(recovered.error)
+        assertEquals(listOf(7 to false, 8 to true), recovered.value!!.fictions.map { it.id to it.following })
+        repeat(2) {
+            assertNull(nextRequest().query("updated_since"))
+            assertEquals("/api/mobile/library/endings", nextRequest().path)
+        }
+
+        server.enqueue(json("""{"scope":"all","delta":true,"server_time":"2026-04-01T10:07:00Z",
+            "following_ids":[8],"fictions":[]}"""))
+        server.enqueue(json("{}"))
+        cache.refreshBrowseAll()
+        val pulled = cache.browseAll.settled()
+        assertEquals("2026-04-01T10:06:00Z", nextRequest().query("updated_since"))
+        assertNull(pulled.error)
+        assertEquals(setOf(7, 8), pulled.value!!.fictions.map { it.id }.toSet())
+        assertEquals(listOf(8), cache.library.value.value!!.followingIds)
+    }
+
+    @Test
+    fun `a Browse answer that stays older than Home is asked for once more and then left to the next pull`() {
+        val cache = cacheWithNewerHome()
+        repeat(2) { enqueueBrowse("2026-04-01T10:04:00Z", following = true) }
+        cache.refreshBrowseAll()
+        repeat(4) { nextRequest() }
+        // The retry has sent its last request, so the next settled state is its own answer.
+        val held = cache.browseAll.settled()
+        assertNull(held.error)
+        assertEquals(listOf(8), held.value!!.fictions.map { it.id })
+        assertNull(server.takeRequest(300, TimeUnit.MILLISECONDS))
+
+        enqueueBrowse("2026-04-01T10:06:00Z", following = false)
+        cache.refreshBrowseAll()
+        val pulled = cache.browseAll.settled()
+        assertNull(nextRequest().query("updated_since"))
+        assertEquals(listOf(7, 8), pulled.value!!.fictions.map { it.id })
+    }
+
     @Test
     fun `a new login cannot receive a catalogue or endings loaded for a previous listener`() {
         val url = server.url("/").toString()
@@ -246,6 +311,8 @@ class LibraryCacheDeltaTest {
                     }
                     request.query("scope") == "all" -> json("""{"scope":"all","fictions":[
                         {"id":7,"title":"Mine","following":false},{"id":8,"title":"Other","following":false}]}""")
+                    following -> json("""{"scope":"followed","following_ids":[7],"fictions":[
+                        {"id":7,"title":"Changed","following":true}]}""")
                     else -> json("""{"scope":"followed","fictions":[]}""")
                 }
             }

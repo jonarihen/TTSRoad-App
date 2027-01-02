@@ -114,6 +114,12 @@ data class ReadAlongDocument(
     /** Index of the paragraph covering [offset] — what auto-scroll scrolls to. */
     fun paragraphIndexAt(offset: Int): Int = spanIndexAt(paragraphs, offset)
 
+    /** Search uses Python code points. A stale hit need never seek audio or wrap onto another line. */
+    internal fun paragraphForSearch(codePoint: Int): Int {
+        if (codePoint < 0 || codePoint >= text.codePointCount(0, text.length)) return -1
+        return paragraphIndexAt(text.offsetByCodePoints(0, codePoint))
+    }
+
     /**
      * Media time to seek to for a tap at character [offset], or null when nothing is timed.
      *

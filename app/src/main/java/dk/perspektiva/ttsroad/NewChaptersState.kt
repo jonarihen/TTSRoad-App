@@ -15,6 +15,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dk.perspektiva.ttsroad.data.ChapterNotificationEntry
+import dk.perspektiva.ttsroad.data.ChapterNotificationState
+import dk.perspektiva.ttsroad.data.presentation
 import dk.perspektiva.ttsroad.data.ChapterNotificationsResponse
 import dk.perspektiva.ttsroad.data.ServerCapabilities
 import dk.perspektiva.ttsroad.data.SessionState
@@ -82,41 +84,74 @@ class NewChaptersState internal constructor() {
         unread = page.unread
         ready = page.ready
         cursor = page.nextBeforeId
-        if (cursor == null) older = emptyList()
-        pageError = null
+        pageError = if (cursor == null && page.notifications.distinctBy { it.id }.size < unread) {
+            "Could not load older chapters"
+        } else null
+        if (cursor == null && pageError == null) older = emptyList()
         pageGeneration++
     }
 
     // Only the visible list follows the cursor. Keep the previous tail while a refresh
     // is in flight so an open book on page two does not disappear on every poll.
-    suspend fun loadOlder(fetch: suspend (Int) -> ChapterNotificationsResponse?) {
+    suspend fun loadOlder(fetch: suspend (Int) -> ChapterNotificationsResponse?): List<ChapterNotificationEntry>? {
         val generation = pageGeneration
-        var next = cursor ?: return
+        var next = cursor ?: return null
         val remaining = (unread - notifications.size).coerceAtLeast(0)
         val loaded = mutableListOf<ChapterNotificationEntry>()
         val seen = mutableSetOf<Int>()
         try {
-            while (seen.add(next)) {
+            while (true) {
+                check(seen.add(next))
                 val page = fetch(next) ?: error("No chapter notices")
                 currentCoroutineContext().ensureActive()
-                if (pageGeneration != generation) return
+                if (pageGeneration != generation) return null
                 loaded.addAll(page.notifications)
-                next = page.nextBeforeId ?: break
-                // The first page bounds the work even if the server keeps sending a cursor.
-                if (page.notifications.isEmpty() || loaded.size >= remaining) break
+                // Duplicate IDs or a vanished cursor must never enable Play new from the
+                // middle of a book. A changed count needs a fresh first page, too.
+                if (page.nextBeforeId == null) {
+                    check((notifications + loaded).distinctBy { it.id }.size == unread)
+                    check(page.unread == 0 || page.unread == unread)
+                    break
+                }
+                next = page.nextBeforeId
+                // Bound the walk, even when the server keeps sending the same cursor.
+                check(page.notifications.isNotEmpty() && loaded.size < remaining)
             }
-            if (pageGeneration == generation) {
-                older = loaded
-                cursor = null
-            }
+            older = loaded
+            cursor = null
+            pageError = null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (pageGeneration == generation) pageError = "Could not load older chapters"
+            if (pageGeneration != generation) return null
+            // Page three failing must not throw away page two. Keep any older rows from
+            // the previous refresh on screen, but never treat them as freshly observed.
+            older = (loaded + older).distinctBy { it.id }
+            pageError = "Could not load older chapters"
         }
+        return (notifications + loaded).distinctBy { it.id }
     }
 
-    val hasClearable: Boolean get() = ready > 0
+    /** Local feedback after a successful scoped mutation, even when the refresh then fails. */
+    fun removeNotices(ids: Set<Int>) {
+        if (ids.isEmpty()) return
+        // A refresh may still be fetching a tail that contains the dismissed ID.
+        // Discard both success and partial results from that request, even if the
+        // next first-page refresh fails and we keep the rest of the previous tail.
+        pageGeneration++
+        val removed = rows.filter { it.id in ids }
+        notifications = notifications.filterNot { it.id in ids }
+        older = older.filterNot { it.id in ids }
+        unread = (unread - removed.size).coerceAtLeast(0)
+        ready = (ready - removed.count { it.presentation == ChapterNotificationState.Ready }).coerceAtLeast(0)
+    }
+
+    val canPlayGroup: Boolean
+        get() = !hasOlderPages && pageError == null && (unread == 0 || rows.size == unread)
+
+    val hasClearable: Boolean
+        get() = ready > 0 && !hasOlderPages && pageError == null && rows.size == unread
+
 }
 
 /**
@@ -250,7 +285,7 @@ internal fun rememberNewChapters(
             while (currentCoroutineContext().isActive) {
                 if (!ownsSession()) return@repeatOnLifecycle
                 state.isLoading = true
-                runCatching { repository.chapterNotifications() }
+                runCatching { repository.chapterNotifications(owner = session) }
                     .onSuccess { response ->
                         if (!ownsSession()) return@repeatOnLifecycle
                         if (response != null) {
@@ -264,14 +299,16 @@ internal fun rememberNewChapters(
                             // "follows something"; the next refresh tries again.
                             if (state.followsAnything == null && !followsAsked) {
                                 followsAsked = true
-                                state.followsAnything = runCatching { repository.library().fictions.isNotEmpty() }
+                                state.followsAnything = runCatching { repository.library(asSession = session).fictions.isNotEmpty() }
                                     .onFailure { if (it is CancellationException) throw it }
                                     .getOrNull()
                             }
                             if (!ownsSession()) return@repeatOnLifecycle
                             val owner = session ?: return@repeatOnLifecycle
-                            val fresh = announceNewlyReady(response.notifications, owner, seenStore, notifier) { ownsSession() }
-                            autoDownloadNewlyReady(context.applicationContext, fresh, owner) { ownsSession() }
+                            processChapterNotices(
+                                context.applicationContext, response.notifications, owner, seenStore, notifier,
+                                complete = response.nextBeforeId == null && response.notifications.distinctBy { it.id }.size == response.unread,
+                            ) { ownsSession() }
                         } else {
                             state.isUnsupported = true
                             state.error = null

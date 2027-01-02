@@ -110,7 +110,7 @@ class BrowseSearchTest {
         )
     }
 
-    private fun search(whileWaiting: () -> Unit = {}) {
+    private fun search(switchAccount: Boolean = false, whileWaiting: () -> Unit = {}) {
         val repo = ServiceLocator.repository(context)
         login(1)
         assertTrue(runBlocking { repo.refreshCurrentCapabilities().search })
@@ -131,7 +131,12 @@ class BrowseSearchTest {
         whileWaiting()
         release.countDown()
         compose.waitUntil(10_000) { replied.count == 0L }
-        waitForButton()
+        if (switchAccount) {
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("cedar", ignoreCase = true).fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithText(runLabel).assertDoesNotExist()
+        } else waitForButton()
         compose.waitForIdle()
     }
 
@@ -205,7 +210,7 @@ class BrowseSearchTest {
 
     @Test
     fun `a new login cannot see the previous listener's search`() {
-        search { login(2) }
+        search(switchAccount = true) { login(2) }
         compose.onNodeWithText("Old cedar result").assertDoesNotExist()
     }
 

@@ -126,6 +126,37 @@ class BookEndingsRepositoryTest {
     }
 
     @Test
+    fun `a different signed in account cannot use the previous follow or pickup action`() = runTest {
+        val repository = repository("1.12.0")
+        val owner = store.current()
+        store.replace(owner.copy(token = "another"))
+        val before = server.requestCount
+        assertTrue(runCatching { repository.pickUpBook(3, owner = owner) }.exceptionOrNull() is IllegalStateException)
+        for (wanted in listOf(true, false)) {
+            assertTrue(runCatching { repository.setFollowing(3, wanted, owner) }.exceptionOrNull() is IllegalStateException)
+        }
+        assertEquals(before, server.requestCount)
+    }
+
+    @Test
+    fun `a mismatched book or an unconfirmed pickup cannot be presented as a successful shelf change`() = runTest {
+        val repository = repository("1.12.0")
+        val owner = store.current()
+        for (response in listOf(
+            """{"fiction_id":5,"following":true}""",
+            """{"fiction_id":3,"following":false}""",
+            """{"fiction_id":3,"following":true,"removed":true}""",
+        )) {
+            server.enqueue(json(200, response))
+            val failure = runCatching { repository.pickUpBook(3, owner = owner) }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("did not confirm"))
+        }
+        server.enqueue(json(200, """{"fiction_id":5,"following":true}"""))
+        val failure = runCatching { repository.setFollowing(3, true, owner) }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("did not confirm"))
+    }
+
+    @Test
     fun `the server's refusal reaches the sheet`() = runTest {
         val repository = repository("1.12.0")
         server.enqueue(json(422, """{"detail":"This book's chapters are not downloaded from a source, so there is nothing to stop."}"""))

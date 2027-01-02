@@ -151,10 +151,18 @@ object TtsRoadMediaItems {
             .build()
     }
 
-    fun fictionFolder(fiction: FictionSummary, serverUrl: String? = null): MediaItem {
+    fun fictionFolder(fiction: FictionSummary, serverUrl: String? = null): MediaItem =
+        fictionFolder(fiction, serverUrl, downloaded = null, playable = true)
+
+    internal fun fictionFolder(
+        fiction: FictionSummary,
+        serverUrl: String?,
+        downloaded: Int?,
+        playable: Boolean,
+    ): MediaItem {
         val subtitle = listOfNotNull(
             fiction.author,
-            "${fiction.doneChapters}/${fiction.totalChapters} ready",
+            if (downloaded == null) "${fiction.doneChapters}/${fiction.totalChapters} ready" else "$downloaded downloaded",
         ).joinToString(" - ")
 
         val metadataBuilder = MediaMetadata.Builder()
@@ -164,7 +172,7 @@ object TtsRoadMediaItems {
             .setIsBrowsable(true)
             // Playable as well (#328): starting a book you are halfway through should not mean
             // scrolling a 400-chapter list from a driver's seat. Played, it resumes.
-            .setIsPlayable(true)
+            .setIsPlayable(playable)
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS)
 
         ServerUrls.resolveCoverOrNull(fiction.coverImageUrl, serverUrl)

@@ -915,8 +915,18 @@ successful poll. Keep using the server's `playable` and `dismissible` flags for 
 With server 1.15.1 and later, `GET /api/mobile/notifications` returns a nullable
 `next_before_id`. Send its value as `before_id` for the next page of up to 200 rows.
 The server sorts by descending creation time and notice ID. Each page carries the full
-`unread` and `ready` counts. A missing or null cursor ends the list. Only the open screen
-loads extra pages. The background poll still asks for the first page.
+`unread` and `ready` counts. A missing or null cursor ends the list. Check the distinct notice IDs
+against `unread` before offering Play new or Clear ready. The open screen and an explicit Play
+action from a notification may load additional pages. Background checks request just the first page.
+
+The nullable `ready_at` records when a notice became ready. Seeing an older ready ID for the first
+time after a page shift does not by itself establish a transition. A prior waiting state or a
+`ready_at` later than the first account poll does. Keep the notification and download acknowledgements
+separate so a failed chapter lookup can retry without another alert.
+
+Dismiss only reviewed, dismissible IDs using
+`POST /api/mobile/notifications/{notification_id}/dismiss` once per notice. A conversion in progress
+can return 409. Retain the failed notices and refresh after the batch.
 
 Group by `fiction.id` and use the included title and `cover_image_url`. For Play new,
 intersect the notice chapter IDs marked `playable` with the book's playable chapter
@@ -945,8 +955,7 @@ integer fields and required nulls in the v1 Hunt format.
 
 ### Fiction Hunt report
 
-Gate on `fiction_hunt`, treating a missing key as false. The app uses one Hunt route, and only reads
-it:
+Gate on `fiction_hunt`, treating a missing key as false. The app reads the report with this route.
 
 ```http
 GET /api/me/hunt/report?include_notes=true&include_timestamps=true&detailed=false&window_days=30
@@ -963,7 +972,9 @@ The app treats the report as opaque. It accepts the document only if `schema` is
 are arrays, which is the check the web export makes. It saves the document with two-space
 indentation and keeps every key, null and number literal as sent. It never caches the report.
 Editing the profile, ratings or notes, Forget, and activity capture (`hunt_activity`) all stay on
-the web. The full contract is in the backend's `build.md` under "Fiction Hunt".
+the web. The book page labels the source rating separately and opens the listener’s review at
+`/fiction/{id}#hunt-feedback-title`. The browser uses its own sign-in. The link carries no token.
+The full contract is in the backend's `build.md` under "Fiction Hunt".
 
 ### Stopping a book: DNF, Never again, Pick back up (server 1.8.0+)
 
@@ -1048,6 +1059,20 @@ Apply the feedback rule above to unfollowed books. For a memory with no linked
 `fiction_id`, resolve `identity` and its `aliases` by `(source_type, source_id)` against
 the catalogue's `(source_type, fiction_id)`. Only a unique match counts. Never match titles.
 Keep this lookup in memory for the current account and clear it on sign-out.
+
+### Search in Browse
+
+With the `search` capability, `GET /api/mobile/search?q=<term>&offset=<n>` pages across
+`fictions`, `chapters` and `text`. Each group has `items`, `total`, `capped` and `has_more`.
+The default page has up to 20 results **per group**. The common offset advances by a server
+page, including hits outside the current view. At the count cap, a full page can still have
+a successor even when `has_more` is false. Browse continues in bounded batches and offers
+Search more while further hits are possible. Only local eligible rows contribute to displayed
+counts. Returning from a book keeps the current search and scroll position for this login.
+
+A passage may have a zero-based `char_offset` in Unicode code points in the chapter’s cleaned
+text. Convert it to a UTF-16 index when looking up an Android paragraph. Opening the hit
+positions the reader without seeking the player. A missing offset opens the chapter normally.
 
 ### A book met before (server 1.8.0+)
 

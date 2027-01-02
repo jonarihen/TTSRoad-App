@@ -240,6 +240,32 @@ class LibraryCacheOfflineTest {
     }
 
     @Test
+    fun `Browse honours the newest reset or pause even without a Continue card`() {
+        val progress = LibraryProgress(
+            chaptersReady = 1, chaptersUnplayed = 1, durationSeconds = 900.0, remainingSeconds = 840.0,
+        )
+        val book = FictionSummary(7, "Book 7", following = false, progress = progress)
+        val all = LibraryResponse(scope = LibraryScopeAll, fictions = listOf(book))
+        val pause = UnsentPosition(42, 180.0, false, "2027-01-02T10:01:00Z", 7)
+        val reset = UnsentPosition(42, 0.0, false, null, 7, superseded = true, resetAt = "2027-01-02T10:02:00Z")
+        fun LibraryResponse.apply(entry: UnsentPosition) = withLocalListening(listOf(entry)) { listOf(savedRow) }
+        fun LibraryResponse.remaining() = requireNotNull(fictions.single().progress).remainingSeconds
+
+        val cleared = all.apply(reset)
+        assertEquals(900.0, cleared.apply(pause).remaining(), 0.0)
+        // A manual unmark carries the same ordering information even when the chapter list
+        // is evicted before an older pause settles on the shelf.
+        val manual = ChapterMark(7, setOf(42), false, requireNotNull(reset.resetAt)).applyTo(all, listOf(savedRow))
+        assertEquals(900.0, manual.remaining(), 0.0)
+        assertEquals(900.0, manual.apply(pause).remaining(), 0.0)
+        assertEquals(720.0, manual.apply(pause.copy(recordedAt = "2027-01-02T10:03:00Z")).remaining(), 0.0)
+        val later = cleared.apply(pause.copy(recordedAt = "2027-01-02T10:03:00Z"))
+        assertEquals(720.0, later.remaining(), 0.0)
+        assertEquals(720.0, later.apply(reset).remaining(), 0.0)
+        assertTrue(later.continueListening.isEmpty())
+    }
+
+    @Test
     fun `disk settlement returns the original contribution for shelf math and updates both variants`() {
         val rows = listOf(savedRow)
         for (playable in listOf(false, true)) {
@@ -253,6 +279,40 @@ class LibraryCacheOfflineTest {
             val after = chapterLists.read("account-a", 7, playable)!!.response.chapters.single()
             assertEquals(80.0, after.resolvedPositionSeconds, 0.0)
         }
+    }
+
+    @Test
+    fun `settling a completion already in the saved totals does not count it twice`() = runBlocking {
+        val owner = savedOwner()
+        val finished = UnsentPosition(42, 900.0, true, "2026-12-29T05:30:00Z", 7)
+        chapterLists.write("account-a", 7, false, ChaptersResponse(
+            fiction = FictionSummary(7, "Book"), chapters = listOf(savedRow),
+        ))
+        val repository = TtsRoadRepository(FakeSessionStore(owner))
+        server.enqueue(MockResponse().setBody("""{"capabilities":{"delta_sync":true}}"""))
+        repository.refreshCurrentCapabilities()
+        val cache = LibraryCache(
+            repository, snapshots = snapshots, chapterLists = chapterLists, accountKey = { "account-a" },
+            unsentPositions = { listOf(finished) },
+        )
+        server.enqueue(MockResponse().setBody(
+            """{"scope":"followed","following_ids":[7],"server_time":"2026-12-29T05:20:00Z",
+                "fictions":[{"id":7,"title":"Book","following":true,"progress":{"chapters_ready":2,
+                "chapters_unplayed":2,"duration_seconds":1800,"remaining_seconds":1740}}]}""",
+        ))
+        assertNull(cache.refreshAndSettle().error)
+        // Nothing moved on the server, so the shelf on screen is saved with the unsent completion.
+        server.enqueue(MockResponse().setBody(
+            """{"server_time":"2026-12-29T05:31:00Z","delta":true,"changed":{"library":false,"fictions":[]}}""",
+        ))
+        assertNull(cache.refreshAndSettle().error)
+        fun saved() = requireNotNull(snapshots.read("account-a")!!.library.fictions.single().progress)
+        assertEquals(900.0, saved().remainingSeconds, 0.0)
+
+        cache.settlePlayback(owner, listOf(finished))
+        assertEquals(900.0, saved().remainingSeconds, 0.0)
+        assertEquals(1, saved().chaptersPlayed)
+        assertTrue(chapterLists.read("account-a", 7, false)!!.response.chapters.single().resolvedIsPlayed)
     }
 
     @Test
@@ -404,12 +464,199 @@ class LibraryCacheOfflineTest {
         val first = cache()
         val second = cache()
         runBlocking {
-            first.rememberStoppedBooks(owner, LibraryEndings(dnf = listOf(stopped)))
-            first.rememberStoppedBooks(owner.copy(token = "other"), LibraryEndings(neverAgain = listOf(stopped)))
+            assertTrue(first.rememberStoppedBooks(owner, LibraryEndings(dnf = listOf(stopped)), first.beginStoppedBooksRequest()))
+            assertFalse(first.rememberStoppedBooks(
+                owner.copy(token = "other"), LibraryEndings(neverAgain = listOf(stopped)), first.beginStoppedBooksRequest(),
+            ))
             assertEquals(BookEnding.Dnf, second.savedBooks(owner, listOf(7)).single().ending)
-            first.rememberStoppedBooks(owner, LibraryEndings(neverAgain = listOf(stopped)))
+            assertTrue(first.rememberStoppedBooks(
+                owner, LibraryEndings(neverAgain = listOf(stopped)), first.beginStoppedBooksRequest(),
+            ))
             assertEquals(BookEnding.NeverAgain, second.savedBooks(owner, listOf(7)).single().ending)
         }
+    }
+
+    private fun savedOwner() = SessionState(serverUrl = server.url("/").toString(), token = "token")
+
+    private fun storeDownload(id: Int) {
+        val response = ChaptersResponse(
+            fiction = FictionSummary(id, "Book $id"),
+            chapters = listOf(savedRow.copy(fictionId = id)),
+        )
+        chapterLists.write("account-a", id, false, response)
+    }
+
+    @Test
+    fun `the latest stopped sheet reconciles Home and Browse but leaves older stops beyond its cap`() = runBlocking {
+        val owner = savedOwner()
+        val repository = TtsRoadRepository(FakeSessionStore(owner))
+        val current = LibraryCache(repository, snapshots, chapterLists, accountKey = { "account-a" })
+        for (id in 7..10) storeDownload(id)
+        server.enqueue(MockResponse().setBody("""{"capabilities":{"follows":true,"library_endings":true}}"""))
+        repository.refreshCurrentCapabilities()
+        val rows = (7..9).joinToString { """{"id":$it,"title":"Book $it","following":true}""" }
+        server.enqueue(MockResponse().setBody(
+            """{"scope":"followed","following_ids":[7,8,9],"fictions":[$rows],
+               "continue_listening":[{"chapter_id":70,"fiction_id":7},{"chapter_id":90,"fiction_id":9}],
+               "recent_chapters":[{"chapter_id":80,"fiction_id":8},{"chapter_id":91,"fiction_id":9}]}""",
+        ))
+        current.refreshLibrary()
+        withTimeout(10_000) { current.library.first { !it.isRefreshing } }
+        server.enqueue(MockResponse().setBody(
+            """{"scope":"all","following_ids":[7,8,9],
+               "fictions":[$rows,{"id":10,"title":"Book 10","following":false}]}""",
+        ))
+        server.enqueue(MockResponse().setBody(
+            """{"dnf":[{"memory_id":"older","fiction_id":10,"title":"Book 10","on_server":true}]}""",
+        ))
+        current.refreshBrowseAll()
+        val before = withTimeout(10_000) { current.browseAll.first { !it.isRefreshing } }
+        assertEquals(listOf(7, 8, 9), before.value?.followingIds)
+        val savedAt = requireNotNull(snapshots.read("account-a")).savedAt
+        val stops = LibraryEndings(
+            totals = mapOf("dnf" to 101, "never_again" to 1),
+            dnf = listOf(StoppedBook("seven", 7, "Book 7", onServer = true)) +
+                List(99) { StoppedBook("gone-$it", null, "Removed") },
+            neverAgain = listOf(StoppedBook("eight", 8, "Book 8", onServer = true)),
+        )
+        val old = current.beginStoppedBooksRequest()
+        val latest = current.beginStoppedBooksRequest()
+        assertFalse(current.rememberStoppedBooks(owner, stops, old))
+        assertEquals(before, current.browseAll.value)
+        assertTrue(current.rememberStoppedBooks(owner, stops, latest))
+
+        val home = requireNotNull(current.library.value.value)
+        assertEquals(listOf(9), home.followingIds)
+        assertEquals(listOf(9), home.fictions.map { it.id })
+        assertEquals(listOf(9), home.continueListening.map { it.resolvedFictionId })
+        assertEquals(listOf(9), home.recentChapters.map { it.resolvedFictionId })
+        val disk = requireNotNull(snapshots.read("account-a"))
+        assertEquals(savedAt, disk.savedAt)
+        assertEquals(home, disk.library)
+        val browse = requireNotNull(current.browseAll.value.value)
+        assertEquals(listOf(9), browse.followingIds)
+        assertEquals(listOf(9), browse.fictions.filter { it.following }.map { it.id })
+        val catalogue = BrowseCatalogue(browse.fictions, browse.browseEndings)
+        assertEquals(listOf(9), catalogue.books(null).map { it.id })
+        assertEquals(listOf(7, 10), catalogue.books(BookEnding.Dnf).map { it.id })
+        assertEquals(listOf(8), catalogue.books(BookEnding.NeverAgain).map { it.id })
+        assertEquals(
+            listOf(BookEnding.Dnf, BookEnding.NeverAgain, null, BookEnding.Dnf),
+            cache().savedBooks(owner, (7..10).toList()).map { it.ending },
+        )
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun `a local pickup supersedes an older stopped request even while it waits on disk`() = runBlocking {
+        val owner = savedOwner()
+        val received = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val current = LibraryCache(
+            TtsRoadRepository(FakeSessionStore(owner)), snapshots, chapterLists,
+            accountKey = {
+                if (received.complete(Unit)) resume.await()
+                "account-a"
+            },
+        )
+        storeDownload(7)
+        val request = current.beginStoppedBooksRequest()
+        val old = LibraryEndings(dnf = listOf(StoppedBook("seven", 7, "Book 7", onServer = true)))
+        val suspended = async(start = CoroutineStart.UNDISPATCHED) { current.rememberStoppedBooks(owner, old, request) }
+        try {
+            withTimeout(5_000) { received.await() }
+            server.enqueue(libraryJson())
+            current.applyFollowing(7, true)
+            withTimeout(10_000) { current.library.first { it.value?.followingIds == listOf(7) && !it.isRefreshing } }
+        } finally {
+            resume.complete(Unit)
+        }
+        assertFalse(suspended.await())
+        assertFalse(current.rememberStoppedBooks(owner, old, request))
+        assertEquals(listOf(7), current.library.value.value?.followingIds)
+        assertEquals(listOf(7), snapshots.read("account-a")?.library?.followingIds)
+        assertNull(cache().savedBooks(owner, listOf(7)).single().ending)
+
+        val beforeClear = current.beginStoppedBooksRequest()
+        current.clear()
+        assertFalse(current.rememberStoppedBooks(owner, old, beforeClear))
+        assertNull(cache().savedBooks(owner, listOf(7)).single().ending)
+    }
+
+    @Test
+    fun `a Home pickup clears a downloaded DNF without erasing a removed Never again book`() {
+        val owner = savedOwner()
+        val listening = cache()
+        val current = cache()
+        storeDownload(7)
+        storeDownload(8)
+        val initial = mapOf(7 to BookEnding.Dnf, 8 to BookEnding.NeverAgain)
+        chapterLists.updateEndings("account-a", emptyList()) { initial }
+        fun saved() = runBlocking {
+            listening.savedBooks(owner, listOf(7, 8)).associate { it.fiction.id to it.ending }
+        }
+        server.enqueue(MockResponse().setResponseCode(400))
+        assertNotNull(current.refreshAndSettle().error)
+        assertEquals(initial, saved())
+
+        server.enqueue(libraryJson())
+        assertNull(current.refreshAndSettle().error)
+        assertNull(current.browseAll.value.value)
+        assertEquals(mapOf(7 to null, 8 to BookEnding.NeverAgain), saved())
+    }
+
+    @Test
+    fun `an older Browse response cannot restore a stopped download after a newer Home pickup`() = runBlocking {
+        val owner = savedOwner()
+        val repository = TtsRoadRepository(FakeSessionStore(owner))
+        val current = LibraryCache(repository, chapterLists = chapterLists, accountKey = { "account-a" })
+        storeDownload(7)
+        storeDownload(8)
+        chapterLists.updateEndings("account-a", emptyList()) { mapOf(7 to BookEnding.Dnf, 8 to BookEnding.NeverAgain) }
+        server.enqueue(MockResponse().setBody(
+            """{"capabilities":{"follows":true,"library_endings":true}}""",
+        ))
+        repository.refreshCurrentCapabilities()
+        server.enqueue(MockResponse().setBody(
+            """{"scope":"followed","server_time":"2027-01-02T03:00:00Z","following_ids":[7],
+                "fictions":[{"id":7,"title":"Book 7","following":true}]}""",
+        ))
+        current.refreshLibrary()
+        withTimeout(10_000) { current.library.first { !it.isRefreshing } }
+        server.enqueue(MockResponse().setBody(
+            """{"scope":"all","server_time":"2027-01-02T02:00:00Z","following_ids":[],
+                "fictions":[{"id":7,"title":"Book 7","following":false}]}""",
+        ))
+        server.enqueue(MockResponse().setBody(
+            """{"dnf":[{"memory_id":"seven","fiction_id":7,"title":"Book 7","on_server":true}]}""",
+        ))
+        current.refreshBrowseAll()
+        val browse = withTimeout(10_000) { current.browseAll.first { !it.isRefreshing } }
+        assertNull(browse.error)
+        assertEquals(emptyMap<Int, BookEnding>(), browse.value?.browseEndings)
+        assertEquals(listOf(7), browse.value?.followingIds)
+        assertEquals(
+            listOf(null, BookEnding.NeverAgain),
+            cache().savedBooks(owner, listOf(7, 8)).map { it.ending },
+        )
+    }
+
+    @Test
+    fun `a fresh Hunt answer updates downloads even if neither shelf opened`() = runBlocking {
+        val owner = savedOwner()
+        val current = cache()
+        storeDownload(7)
+        val listening = cache()
+        for (verdict in listOf(BookEnding.Dnf, BookEnding.NeverAgain, null)) {
+            current.applyEnding(7, verdict)
+            withTimeout(5_000) {
+                while (listening.savedBooks(owner, listOf(7)).single().ending != verdict) {
+                    kotlinx.coroutines.delay(10)
+                }
+            }
+        }
+        assertNull(current.browseAll.value.value)
+        assertNull(current.library.value.value)
     }
 
     @Test

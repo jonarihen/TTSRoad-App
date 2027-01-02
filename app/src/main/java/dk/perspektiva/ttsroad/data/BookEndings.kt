@@ -1,6 +1,7 @@
 package dk.perspektiva.ttsroad.data
 
 import com.squareup.moshi.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /*
  * Stopping a book: DNF and Never again (server 1.8.0, #573).
@@ -115,6 +116,26 @@ data class HuntMemory(
     val feedback: HuntFeedback = HuntFeedback(),
     @param:Json(name = "updated_at") val updatedAt: String? = null,
 )
+
+/** Hunt feedback stays in the server's web editor. The browser uses its own login. */
+internal fun huntReviewUrl(server: String, fictionId: Int): String? {
+    if (fictionId <= 0) return null
+    return server.toHttpUrlOrNull()?.newBuilder()?.username("")?.password("")?.query(null)
+        ?.addPathSegment("fiction")?.addPathSegment(fictionId.toString())
+        ?.fragment("hunt-feedback-title")?.build()?.toString()
+}
+
+/** A recent Hunt answer, even a successful empty one, supersedes an older Browse verdict. */
+internal fun displayedEnding(
+    following: Boolean,
+    cached: BookEnding?,
+    memory: HuntMemory?,
+    answered: Boolean,
+): BookEnding? = when {
+    following -> null
+    answered -> memory?.feedback?.ending
+    else -> cached ?: memory?.feedback?.ending
+}
 
 /** How a listener ended a book. */
 enum class BookEnding(val wire: String, val title: String) {

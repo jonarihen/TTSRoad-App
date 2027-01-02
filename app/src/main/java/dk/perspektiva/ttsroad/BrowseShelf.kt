@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,8 +50,10 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dk.perspektiva.ttsroad.data.BookEnding
 import dk.perspektiva.ttsroad.data.BrowseScope
+import dk.perspektiva.ttsroad.data.browseEmptyMessage
 import dk.perspektiva.ttsroad.data.FictionSort
 import dk.perspektiva.ttsroad.data.FictionSummary
 import dk.perspektiva.ttsroad.data.LibraryProgress
@@ -80,13 +85,140 @@ import dk.perspektiva.ttsroad.ui.MinTouchTargetSize
 import dk.perspektiva.ttsroad.ui.ThinProgress
 import kotlinx.coroutines.launch
 
-/** Temporary filters for Stopped. They never replace this listener's ordinary Browse settings. */
-internal class StoppedBrowseState {
+/** A visit to Browse, including a trip into a book or passage, belongs to one login. */
+internal class StoppedBrowseState(
+    val regular: BrowseSearch = BrowseSearch(),
+    val stopped: BrowseSearch = BrowseSearch(),
+    private val dnfGrid: LazyGridState = LazyGridState(),
+    private val neverAgainGrid: LazyGridState = LazyGridState(),
+) {
+    fun gridFor(ending: BookEnding) = if (ending == BookEnding.Dnf) dnfGrid else neverAgainGrid
+
     var ending by mutableStateOf<BookEnding?>(null)
-    val query = mutableStateOf("")
     var tags by mutableStateOf(emptySet<String>())
     var sources by mutableStateOf(emptySet<String>())
-    val grid by lazy { LazyGridState() }
+    val returnToTop = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    companion object {
+        fun saver(owner: String) = mapSaver(
+            save = { visit: StoppedBrowseState ->
+                mapOf(
+                    "owner" to owner,
+                    "ending" to visit.ending?.name,
+                    "query" to visit.regular.query,
+                    "pages" to visit.regular.savedDepth,
+                    "stoppedQuery" to visit.stopped.query,
+                    "stoppedPages" to visit.stopped.savedDepth,
+                    "tags" to ArrayList(visit.tags),
+                    "sources" to ArrayList(visit.sources),
+                    "dnfIndex" to visit.dnfGrid.firstVisibleItemIndex,
+                    "dnfOffset" to visit.dnfGrid.firstVisibleItemScrollOffset,
+                    "neverIndex" to visit.neverAgainGrid.firstVisibleItemIndex,
+                    "neverOffset" to visit.neverAgainGrid.firstVisibleItemScrollOffset,
+                )
+            },
+            restore = { saved ->
+                if (saved["owner"] != owner) StoppedBrowseState()
+                else StoppedBrowseState(
+                    regular = BrowseSearch(saved["query"] as String, saved["pages"] as Int),
+                    stopped = BrowseSearch(saved["stoppedQuery"] as String, saved["stoppedPages"] as Int),
+                    dnfGrid = LazyGridState(saved["dnfIndex"] as Int, saved["dnfOffset"] as Int),
+                    neverAgainGrid = LazyGridState(saved["neverIndex"] as Int, saved["neverOffset"] as Int),
+                ).apply {
+                    ending = BookEnding.entries.find { it.name == saved["ending"] }
+                    tags = (saved["tags"] as List<*>).filterIsInstance<String>().toSet()
+                    sources = (saved["sources"] as List<*>).filterIsInstance<String>().toSet()
+                }
+            },
+        )
+    }
+}
+
+/** Only the shelf switch and jump back to search stay visible when the grid header scrolls off. */
+@Composable
+internal fun BrowseShelfShortcut(
+    scope: BrowseScope,
+    stopped: BookEnding?,
+    showScopes: Boolean,
+    showStopped: Boolean,
+    chooseScope: (BrowseScope) -> Unit,
+    chooseEnding: (BookEnding) -> Unit,
+    onTop: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    fun label(value: BrowseScope) = if (value == BrowseScope.All) "All books" else "Following"
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f, fill = false)) {
+            if (showScopes) {
+                TextButton(onClick = { expanded = true }, modifier = Modifier.heightIn(min = MinTouchTargetSize)) {
+                    Text(stopped?.title ?: label(scope))
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Switch shelf")
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    BrowseScope.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(label(option)) },
+                            onClick = { expanded = false; chooseScope(option) },
+                        )
+                    }
+                    if (showStopped) BookEnding.entries.forEach { ending ->
+                        DropdownMenuItem(
+                            text = { Text(ending.title) },
+                            onClick = { expanded = false; chooseEnding(ending) },
+                        )
+                    }
+                }
+            } else {
+                MetaText("All books")
+            }
+        }
+        IconButton(onClick = onTop, modifier = Modifier.size(MinTouchTargetSize)) {
+            Icon(Icons.Default.Search, contentDescription = "Back to search and filters")
+        }
+    }
+}
+
+@Composable
+internal fun BrowseEmptyCard(
+    query: String,
+    tags: Set<String>,
+    sources: Set<String>,
+    scope: BrowseScope,
+    stopped: BookEnding?,
+    regularEmpty: Boolean,
+    firstStopped: BookEnding?,
+    onClear: () -> Unit,
+    onRefresh: () -> Unit,
+    onAll: () -> Unit,
+    onStopped: (BookEnding) -> Unit,
+    onImport: (() -> Unit)?,
+) {
+    when {
+        query.isNotBlank() || tags.isNotEmpty() || sources.isNotEmpty() -> EmptyCard(
+            browseEmptyMessage(query, tags, scope, sources, stopped), "Clear filters", onClear,
+        )
+        stopped != null -> EmptyCard("No books in ${stopped.title}.", "See all books", onAll)
+        regularEmpty && firstStopped != null -> EmptyCard(
+            "Only stopped books are available. They stay separate until you choose to see them.",
+            "Show stopped books",
+            { onStopped(firstStopped) },
+        )
+        regularEmpty && onImport != null -> EmptyCard(
+            "This server has no books yet. Add the first book to start listening.", "Add a book", onImport,
+        )
+        regularEmpty -> EmptyCard(
+            "This server has no books yet. Ask the server owner to add a book, then refresh.",
+            "Refresh", onRefresh,
+        )
+        scope == BrowseScope.Following -> EmptyCard(
+            "You are not following anything yet. Open a book and choose Follow.", "See all books", onAll,
+        )
+        else -> EmptyCard("No books found", "Refresh", onRefresh)
+    }
 }
 
 @Composable

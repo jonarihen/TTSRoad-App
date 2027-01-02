@@ -188,6 +188,12 @@ data class LibraryProgress(
      * grouped query as the totals, so ordering a shelf by it does not fetch every chapter list.
      */
     @param:Json(name = "last_listened_at") val lastListenedAt: String? = null,
+    /**
+     * Chapter contributions already reflected in this local copy. A fresh aggregate replaces them.
+     * Never sent by the server. Saved with the offline shelf, whose totals can already include a
+     * position that is still waiting to sync, or settling it would subtract the same time twice.
+     */
+    @param:Json(name = "applied_playback") val appliedPlayback: Map<Int, PlaybackInfo> = emptyMap(),
 ) {
     /**
      * The share of known listening time still unheard, or null when there is no duration to divide.
@@ -1182,6 +1188,8 @@ data class SearchHit(
     /** The matching passage, for chapter-title and narration-text hits. */
     val snippet: String? = null,
     val playable: Boolean = false,
+    /** Zero-based Unicode code-point position in the same cleaned text used by read-along. */
+    @param:Json(name = "char_offset") val charOffset: Int? = null,
 ) {
     /** Never blank, so every row has something to show. */
     val resolvedTitle: String
@@ -1804,6 +1812,7 @@ data class ChapterNotificationEntry(
     val kind: String = "chapter",
     @param:Json(name = "backlog_seconds") val backlogSeconds: Double? = null,
     val message: String? = null,
+    @param:Json(name = "ready_at") val readyAt: String? = null,
 )
 
 data class ChapterNotificationFiction(
