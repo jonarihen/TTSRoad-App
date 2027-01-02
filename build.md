@@ -318,6 +318,18 @@ Authorization: Bearer <token>
 
 Use `playable_only=true` for Android Auto browse trees and playback queues.
 
+An administrator with `chapter_maintenance` can open **Excluded chapters**. It requests a fresh
+`include_excluded=true` list without a sync cursor and shows only excluded rows. This list is
+independent of the normal chapter cache, feed, queue and bulk actions. To include a chapter,
+send `POST /api/mobile/chapters/{chapter_id}/exclude` with `{"excluded":false}`, then refresh
+both lists. Setting the flag to true and reapplying a book’s title filter both require confirmation
+because they affect every listener. The filter leaves existing exclusions in place.
+
+Any listener can retry a failed conversion through `POST /api/mobile/chapters/{chapter_id}/retry`.
+A finished recording requires admin confirmation before it returns to processing and becomes
+unavailable for new playback. The app skips pending, processing and excluded chapters. A `409`
+includes a reason in `detail`. Show that reason and refresh the chapter list.
+
 Response:
 
 ```json
@@ -504,6 +516,12 @@ Content-Type: application/json
 presence. `skip_announcements` imports "Hiatus" and "New story is out" posts excluded rather than
 narrated; it defaults to on server-side and the app sends it either way. `voice` and `rate` are left
 out unless the user touched them, so `DEFAULT_VOICE` and `DEFAULT_RATE` stay the server's to decide.
+
+The phone restores the URL, count, direction, mode and narration options together. A partial count
+outside 1–9999 disables Add. A running submission survives activity recreation and is never replayed
+automatically. If the process was lost during submission, check the library before retrying. An
+incoming link waits for an open form to finish or close. A link received before discovery succeeds
+can be reviewed or cancelled after connectivity returns.
 
 On a server with Fiction Hunt (1.8.0+), the first press of Add asks
 `GET /api/me/hunt/known` before it sends this request. A book this account once DNF'd, swore off

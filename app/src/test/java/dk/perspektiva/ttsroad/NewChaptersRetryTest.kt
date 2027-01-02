@@ -63,6 +63,9 @@ class NewChaptersRetryTest {
                     "/api/mobile/capabilities" ->
                         json("""{"capabilities":{"notifications":true,"follows":true,"chapter_maintenance":$maintenance}}""")
                     "/api/mobile/chapters/101/retry" -> retryResponse()
+                    "/api/mobile/fictions/7/chapters" -> json(
+                        """{"fiction":{"id":7,"title":"Test Serial"},"chapters":[{"id":101,"status":"done"}]}""",
+                    )
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -120,8 +123,19 @@ class NewChaptersRetryTest {
         compose.onNodeWithText("Convert again").assertDoesNotExist()
     }
 
-    private fun show(): NewChaptersState {
-        val session = SessionState(serverUrl = server.url("/").toString(), token = "test-token")
+    @Test
+    fun `a stale admin notification cannot replace working audio`() {
+        show(isAdmin = true)
+        compose.onNodeWithText("Convert again").performClick()
+        compose.waitUntil(7_000) {
+            compose.onAllNodesWithText("This chapter is ready", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(requests.contains("GET /api/mobile/fictions/7/chapters"))
+        assertFalse(requests.any { it.startsWith("POST") })
+    }
+
+    private fun show(isAdmin: Boolean = false): NewChaptersState {
+        val session = SessionState(serverUrl = server.url("/").toString(), token = "test-token", isAdmin = isAdmin)
         val repository = TtsRoadRepository(FakeSessionStore(session))
         runBlocking { repository.refreshCurrentCapabilities() }
         val state = NewChaptersState().apply {
